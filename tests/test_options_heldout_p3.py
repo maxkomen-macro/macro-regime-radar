@@ -568,3 +568,24 @@ def test_the_committed_freeze_is_the_73133a3_freeze_with_only_the_cap_and_runner
     new["cpu"]["cap_hours"] = 130.0
     new["files_sha256"]["scripts/options_bench/heldout_p3.py"] = old["files_sha256"]["scripts/options_bench/heldout_p3.py"]
     assert new == old
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+def test_the_amendment_reads_the_run_s_freeze_from_git_whether_its_path_was_relative_or_absolute(absolute):
+    """No mock: the committed P3-A22 freeze applied to a manifest as the 73133a3 run wrote it (code review S-1)."""
+    import hashlib
+    import subprocess
+    head = "73133a3c3d14207a898e2fbe20eaa5f10a89a103"
+    rel = "scripts/options_bench/calibration/phase3-freeze.json"
+    r = subprocess.run(["git", "-C", str(F.REPO), "show", f"{head}:{rel}"], capture_output=True)
+    if r.returncode:
+        pytest.skip("the freeze commit is not in this checkout")
+    old = json.loads(r.stdout)
+    new = json.loads((F.REPO / rel).read_text())
+    prior = {"freeze": str(F.REPO / rel) if absolute else rel, "freeze_sha256": hashlib.sha256(r.stdout).hexdigest(),
+             "git_head": head, "files_sha256": old["files_sha256"]}
+    man = {"freeze_sha256": F.sha(F.REPO / rel), "git_head": "e" * 40, "files_sha256": new["files_sha256"]}
+    a = H.cap_amendment(new, prior, man)
+    assert a["id"] == "P3-A22" and a["cap_hours"] == [130.0, 165.0]
+    assert a["files_changed"] == ["scripts/options_bench/heldout_p3.py"]
+    assert H.repo_path("/elsewhere/freeze.json") is None

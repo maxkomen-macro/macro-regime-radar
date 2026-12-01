@@ -388,8 +388,21 @@ AMENDABLE = ("freeze_sha256", "files_sha256", "git_head")
 RUNNER = "scripts/options_bench/heldout_p3.py"
 
 
-def prior_freeze_bytes(head: str, rel: str) -> bytes | None:
+def repo_path(path: str) -> str | None:
+    """`path` as the manifest records it (relative to the directory the run started from, the repository root as
+    the usage line runs it, or absolute) as a repository-relative Git path; None when it lies outside the checkout."""
+    p = Path(path)
+    try:
+        return (p if p.is_absolute() else F.REPO / p).resolve().relative_to(F.REPO.resolve()).as_posix()
+    except ValueError:
+        return None
+
+
+def prior_freeze_bytes(head: str, path: str) -> bytes | None:
     """The freeze file as committed at `head`, or None when the checkout cannot read it."""
+    rel = repo_path(path)
+    if rel is None:
+        return None
     r = subprocess.run(["git", "-C", str(F.REPO), "show", f"{head}:{rel}"], capture_output=True)
     return r.stdout if r.returncode == 0 else None
 

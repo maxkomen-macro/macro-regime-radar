@@ -304,7 +304,7 @@
   "scripts/options_bench/freeze_p3.py": "0273429837369d8eb30974c2a40e68f9e239dc0596f99d6d3fb1c35858cd2369",
   "scripts/options_bench/golden.py": "90badcb0d9dddd5b7cdb3017beb7c6caa8cda39f632983d4ac63a5d341214171",
   "scripts/options_bench/greek_reference.py": "a425768286f0bcd465973ffd71ea0dddc4c37337ebdd1f74c310f834e46826da",
-  "scripts/options_bench/heldout_p3.py": "d06d0d33e9a92a03515ba392740ddce22279a315554a702eecc727d17919d50e",
+  "scripts/options_bench/heldout_p3.py": "667a1f08d372ad5f4725db6e6b3a42b2ad902a4b380fd44e4be5f0154acd8efa",
   "scripts/options_bench/phase2.py": "d60d93eb1501da0456f81c03825c7d944c5203f33b45b63696ecb5d21a32f94f",
   "scripts/options_bench/pilot_p3.py": "87d5b7b20e30fe52ce32818201218490cb4ca7e556564f6e542f349dba3434fc",
   "scripts/options_bench/ql_escrowed.py": "9324c6b4cc57dfc1d12e12686970b9a9e10e4f969adc85ae343bba3bf4ababab",
