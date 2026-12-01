@@ -30,8 +30,9 @@ Market alerts (from derived_metrics):
                     and the message names both closes, the NYSE sessions between them and
                     whether the week is complete (only where api/calendar knows the year)
     credit_stress:  HYG_weekly_ret - SPY_weekly_ret < -3% → watch, only when both returns are
-                    the same W-FRI week over the same two closes; dated by that close and the
-                    message names the span like SPY_drawdown's (no observation rows → not raised)
+                    the same W-FRI week over the same two closes, as stored with each return
+                    (_weekly_ret_from, _weekly_ret_obs) and still in market_daily; dated by that
+                    close and the message names the span like SPY_drawdown's (no rows → not raised)
     VIX_shock:     VIX_weekly_chg_z > 3 → risk; > 2 → watch (week-over-week, daily closes),
                     only when the VIX rose that week; dated by VIX_weekly_chg_obs
     VIX_daily_jump: VIX_daily_chg_z > 3 → risk; > 2 → watch (one session, dated by it),
@@ -189,7 +190,11 @@ def weekly_return_period(conn: sqlite3.Connection, sym: str, week: str) -> tuple
     if end is None:
         logger.warning("[alerts] %s_weekly_ret_obs missing at %s: period not stated.", sym, week)
         return None, f"for the W-FRI week labelled {week} (its observation dates are not on file)"
-    start = _obs_before(conn, f"{sym}_weekly_ret_obs", week)
+    # the starting close the return was computed from (`{sym}_weekly_ret_from`); a store written
+    # before that row existed falls back to the previous provenance row
+    start = date_from_ordinal(_derived_at(conn, f"{sym}_weekly_ret_from", week))
+    if start is None:
+        start = _obs_before(conn, f"{sym}_weekly_ret_obs", week)
     known = start is not None and start < end
     since = f"the {_session_day(start)} close" if known else "the previous week's last stored close"
     span = f"from {since} to the {_session_day(end)} close"
@@ -208,23 +213,43 @@ def weekly_return_period(conn: sqlite3.Connection, sym: str, week: str) -> tuple
     return end, f"over {n} NYSE session{'' if n == 1 else 's'}, {span} ({status})"
 
 
+def _stored_close(conn: sqlite3.Connection, sym: str, d: date) -> bool:
+    """Whether market_daily still holds sym's close on d."""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='market_daily'").fetchone() is None:
+        return False
+    return conn.execute("SELECT 1 FROM market_daily WHERE symbol=? AND date=?", (sym, d.isoformat())).fetchone() is not None
+
+
 def _shared_weekly_span(conn: sqlite3.Connection, spy_week: str | None,
                         hyg_week: str | None) -> tuple[date, str] | None:
     """(the close, the span phrase) when SPY's and HYG's newest weekly returns are the same
-    W-FRI week and read the same two closes, else None (logged): a spread of two returns over
-    different sessions measures nothing, and without observation rows the only date is the
-    bucket label, which runs ahead of a week still under way."""
+    W-FRI week and were computed over the same two closes, else None (logged): a spread of
+    two returns over different sessions measures nothing, and without observation rows the
+    only date is the bucket label, which runs ahead of a week still under way.
+
+    Both ends are the ones stored with each return (`_weekly_ret_from`, `_weekly_ret_obs`),
+    never inferred from an older provenance row, which can outlive the bars it described; a
+    missing end on either side is a mismatch, never a match; and both closes must still be in
+    market_daily for both symbols, so a row left by an earlier run over a bar since removed
+    is not compared (review of PR #75, P2)."""
     if spy_week is None or spy_week != hyg_week:
         logger.warning("[alerts] SPY and HYG weekly returns are different weeks (%s, %s): credit_stress not raised.",
                        spy_week, hyg_week)
         return None
-    spy_end = date_from_ordinal(_derived_at(conn, "SPY_weekly_ret_obs", spy_week))
-    hyg_end = date_from_ordinal(_derived_at(conn, "HYG_weekly_ret_obs", hyg_week))
-    spy_start = _obs_before(conn, "SPY_weekly_ret_obs", spy_week)
-    hyg_start = _obs_before(conn, "HYG_weekly_ret_obs", hyg_week)
-    if spy_end is None or hyg_end is None or (spy_start, spy_end) != (hyg_start, hyg_end):
-        logger.warning("[alerts] SPY and HYG weekly returns do not read the same closes (SPY %s-%s, HYG %s-%s): "
+    ends = {}
+    for sym in ("SPY", "HYG"):
+        start = date_from_ordinal(_derived_at(conn, f"{sym}_weekly_ret_from", spy_week))
+        end = date_from_ordinal(_derived_at(conn, f"{sym}_weekly_ret_obs", spy_week))
+        ends[sym] = (start, end)
+    (spy_start, spy_end), (hyg_start, hyg_end) = ends["SPY"], ends["HYG"]
+    if None in (spy_start, spy_end, hyg_start, hyg_end) or (spy_start, spy_end) != (hyg_start, hyg_end):
+        logger.warning("[alerts] SPY and HYG weekly returns do not read the same stored closes (SPY %s-%s, HYG %s-%s): "
                        "credit_stress not raised.", spy_start, spy_end, hyg_start, hyg_end)
+        return None
+    gone = [f"{sym} {d}" for sym in ("SPY", "HYG") for d in (spy_start, spy_end) if not _stored_close(conn, sym, d)]
+    if gone:
+        logger.warning("[alerts] closes behind the weekly returns are no longer stored (%s): credit_stress not raised.",
+                       ", ".join(gone))
         return None
     close, period = weekly_return_period(conn, "SPY", spy_week)
     return (close, period) if close is not None else None

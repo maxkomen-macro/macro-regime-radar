@@ -447,8 +447,23 @@ def test_a_stored_jump_is_cleared_when_the_newest_move_is_ineligible(tmp_path, m
 # "alert_feed: max date 2026-11-27 is in the future": the week of Monday 2026-11-23 is
 # labelled by Friday 2026-11-27, and credit_stress took that label as its date.
 
-def _market_alert(path, rows, name):
+MARKET = "CREATE TABLE market_daily (symbol TEXT NOT NULL, date TEXT NOT NULL, close REAL NOT NULL, UNIQUE(symbol, date))"
+
+
+def _derived_with_closes(path, rows):
+    """_derived, plus a stored close (an invented price) on every date a weekly return's
+    provenance names, as the pipeline that wrote those rows would have."""
     _derived(path, rows)
+    with sqlite3.connect(path) as conn:
+        conn.execute(MARKET)
+        sym_dates = {(n.split("_weekly_ret_")[0], date.fromordinal(int(v)).isoformat()) for n, _, v in rows
+                     if n.endswith(("_weekly_ret_obs", "_weekly_ret_from"))}
+        conn.executemany("INSERT INTO market_daily VALUES (?, ?, 100.0)", sorted(sym_dates))
+    conn.close()
+
+
+def _market_alert(path, rows, name):
+    _derived_with_closes(path, rows)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     try:
@@ -457,8 +472,10 @@ def _market_alert(path, rows, name):
         conn.close()
 
 
-def _week(sym, label, ret, obs):
-    return [(f"{sym}_weekly_ret", label, ret), (f"{sym}_weekly_ret_obs", label, ORD(obs))]
+def _week(sym, label, ret, obs, frm=None):
+    """A weekly return row, its close (`_obs`) and, when given, the close it started from (`_from`)."""
+    rows = [(f"{sym}_weekly_ret", label, ret), (f"{sym}_weekly_ret_obs", label, ORD(obs))]
+    return rows + ([(f"{sym}_weekly_ret_from", label, ORD(frm))] if frm else [])
 
 
 PRIOR_WEEK = _week("SPY", "2026-11-20", -0.0856, "2026-11-20") + _week("HYG", "2026-11-20", -0.0079, "2026-11-20")
@@ -466,8 +483,8 @@ PRIOR_WEEK = _week("SPY", "2026-11-20", -0.0856, "2026-11-20") + _week("HYG", "2
 
 def test_credit_stress_in_a_week_under_way_is_dated_by_its_close_not_the_coming_friday(tmp_path):
     # the #2501 numbers: Monday's SPY +4.71%, HYG +0.25%, spread -4.46%
-    rows = PRIOR_WEEK + _week("SPY", "2026-11-27", 0.04708540117380822, "2026-11-23") \
-        + _week("HYG", "2026-11-27", 0.002489123640167623, "2026-11-23")
+    rows = PRIOR_WEEK + _week("SPY", "2026-11-27", 0.04708540117380822, "2026-11-23", "2026-11-20") \
+        + _week("HYG", "2026-11-27", 0.002489123640167623, "2026-11-23", "2026-11-20")
     got = _market_alert(tmp_path / "a.db", rows, "credit_stress")
     assert len(got) == 1
     when, level, value, threshold, message = got[0]
@@ -479,7 +496,8 @@ def test_credit_stress_in_a_week_under_way_is_dated_by_its_close_not_the_coming_
 
 def test_credit_stress_threshold_is_unchanged(tmp_path):
     def level(name, spy, hyg):
-        rows = PRIOR_WEEK + _week("SPY", "2026-11-27", spy, "2026-11-23") + _week("HYG", "2026-11-27", hyg, "2026-11-23")
+        rows = PRIOR_WEEK + _week("SPY", "2026-11-27", spy, "2026-11-23", "2026-11-20") \
+            + _week("HYG", "2026-11-27", hyg, "2026-11-23", "2026-11-20")
         return [a[1] for a in _market_alert(tmp_path / name, rows, "credit_stress")]
     assert level("a.db", 0.03, 0.0) == []        # -3.00%: strictly below the line only
     assert level("b.db", 0.0301, 0.0) == ["watch"]
@@ -487,19 +505,113 @@ def test_credit_stress_threshold_is_unchanged(tmp_path):
 
 
 def test_credit_stress_needs_both_returns_over_the_same_closes(tmp_path):
-    spy = _week("SPY", "2026-11-27", 0.05, "2026-11-23")
+    spy = _week("SPY", "2026-11-27", 0.05, "2026-11-23", "2026-11-20")
     # HYG's newest week is an older bucket
     assert _market_alert(tmp_path / "a.db", PRIOR_WEEK + spy, "credit_stress") == []
     # same bucket, different newest close
-    assert _market_alert(tmp_path / "b.db", PRIOR_WEEK + spy + _week("HYG", "2026-11-27", 0.0, "2026-11-24"),
+    assert _market_alert(tmp_path / "b.db", PRIOR_WEEK + spy + _week("HYG", "2026-11-27", 0.0, "2026-11-24", "2026-11-20"),
                          "credit_stress") == []
     # same bucket and close, different starting close
-    other_start = _week("SPY", "2026-11-20", -0.0856, "2026-11-20") + _week("HYG", "2026-11-20", -0.0079, "2026-11-19")
-    assert _market_alert(tmp_path / "c.db", other_start + spy + _week("HYG", "2026-11-27", 0.0, "2026-11-23"),
+    assert _market_alert(tmp_path / "c.db", PRIOR_WEEK + spy + _week("HYG", "2026-11-27", 0.0, "2026-11-23", "2026-11-19"),
                          "credit_stress") == []
     # no observation rows (an older store): the only date would be the label, so no alert
     bare = [("SPY_weekly_ret", "2026-11-27", 0.05), ("HYG_weekly_ret", "2026-11-27", 0.0)]
     assert _market_alert(tmp_path / "d.db", bare, "credit_stress") == []
+
+
+# Review of PR #75, P2: with a week of HYG bars removed, a recompute left that week's provenance
+# rows in derived_metrics, the start was inferred from them, and a -5.25% credit_stress said
+# both returns started at the Fri 2026-11-20 close although HYG's started at 2026-11-13's.
+# Invented prices on the NYSE sessions to Mon 2026-11-23, through the pipeline's own code.
+
+def _closes(spy_monday, hyg):
+    """(symbol, date, close) rows: SPY 100 and HYG 50 on every NYSE session from 2026-04-01,
+    SPY `spy_monday` on Mon 2026-11-23, HYG's own closes from 2026-11-16 (`hyg`: date -> close)."""
+    from api import calendar as cal
+    rows, d = [], date(2026, 4, 1)
+    while d <= date(2026, 11, 23):
+        if cal.is_trading_day(d):
+            iso = d.isoformat()
+            rows.append(("SPY", iso, spy_monday if iso == "2026-11-23" else 100.0))
+            if iso < "2026-11-16":
+                rows.append(("HYG", iso, 50.0))
+        d = date.fromordinal(d.toordinal() + 1)
+    return rows + [("HYG", iso, c) for iso, c in hyg.items()]
+
+
+def _refresh(conn):
+    """One full refresh's market metrics: computed and upserted as the pipeline does."""
+    surprise.upsert_derived_metrics(conn, surprise.build_market_metrics(conn, ["SPY", "HYG"]))
+
+
+def _market_store(path, closes):
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(DERIVED + ";" + ALERTS + ";" + MARKET)
+    conn.executemany("INSERT INTO market_daily VALUES (?, ?, ?)", closes)
+    conn.commit()
+    return conn
+
+
+def _credit(conn):
+    return [(r[0], round(r[4], 4), r[7]) for r in alerts.build_market_alerts(conn) if r[2] == "credit_stress"]
+
+
+HYG_WEEK = {"2026-11-16": 48.0, "2026-11-17": 48.0, "2026-11-18": 48.0, "2026-11-19": 48.0, "2026-11-20": 48.0}
+
+
+def test_each_weekly_return_stores_the_close_it_started_from(tmp_path):
+    conn = _market_store(tmp_path / "a.db", _closes(105.0, {**HYG_WEEK, "2026-11-23": 48.0}))
+    try:
+        _refresh(conn)
+        at = lambda name: date_from_ordinal(alerts._derived_at(conn, name, "2026-11-27"))  # noqa: E731
+        assert [at("SPY_weekly_ret_from"), at("SPY_weekly_ret_obs")] == [date(2026, 11, 20), date(2026, 11, 23)]
+        assert [at("HYG_weekly_ret_from"), at("HYG_weekly_ret_obs")] == [date(2026, 11, 20), date(2026, 11, 23)]
+        # the real comparison still raises: SPY +5%, HYG flat over the same two closes
+        assert _credit(conn) == [("2026-11-23", -0.05,
+                                  "HYG underperformed SPY by -5.00% over 1 NYSE session, from the Fri 2026-11-20 close "
+                                  "to the Mon 2026-11-23 close (partial week, later sessions not stored) — "
+                                  "credit stress watch.")]
+    finally:
+        conn.close()
+
+
+def test_credit_stress_is_not_raised_when_a_removed_week_left_its_provenance_behind(tmp_path):
+    # first refresh: every bar; SPY +5%, HYG +5.21% from Friday's 48: no alert
+    conn = _market_store(tmp_path / "a.db", _closes(105.0, {**HYG_WEEK, "2026-11-23": 50.5}))
+    try:
+        _refresh(conn)
+        assert _credit(conn) == []
+        # HYG's bars for the week of 2026-11-20 disappear; the recompute leaves that week's rows
+        conn.execute("DELETE FROM market_daily WHERE symbol = 'HYG' AND date BETWEEN '2026-11-16' AND '2026-11-20'")
+        _refresh(conn)
+        assert alerts._derived_at(conn, "HYG_weekly_ret_obs", "2026-11-20") is not None  # the stale row is there
+        # HYG +1% from 2026-11-13 against SPY +5% from 2026-11-20: different spans, no comparison
+        assert _credit(conn) == []
+        assert date_from_ordinal(alerts._derived_at(conn, "HYG_weekly_ret_from", "2026-11-27")) == date(2026, 11, 13)
+    finally:
+        conn.close()
+
+
+def test_credit_stress_is_not_raised_on_a_close_no_longer_stored(tmp_path):
+    # first refresh raises it (SPY +5%, HYG flat from Friday); then HYG's Monday bar is removed,
+    # so HYG's newest bucket rows are an earlier run's, over a close that is gone
+    conn = _market_store(tmp_path / "a.db", _closes(105.0, {**HYG_WEEK, "2026-11-23": 48.0}))
+    try:
+        _refresh(conn)
+        assert len(_credit(conn)) == 1
+        conn.execute("DELETE FROM market_daily WHERE symbol = 'HYG' AND date = '2026-11-23'")
+        _refresh(conn)
+        assert _credit(conn) == []
+    finally:
+        conn.close()
+
+
+def test_credit_stress_never_matches_two_missing_starting_closes(tmp_path):
+    # both returns end at the same close but neither has a stored start (and no earlier row):
+    # two unknowns are not a match
+    rows = _week("SPY", "2026-11-27", 0.05, "2026-11-23") + _week("HYG", "2026-11-27", 0.0, "2026-11-23")
+    assert _market_alert(tmp_path / "a.db", rows, "credit_stress") == []
 
 
 def test_usd_breakout_is_dated_by_its_close_not_the_coming_friday(tmp_path):
@@ -519,13 +631,13 @@ def test_usd_breakout_is_dated_by_its_close_not_the_coming_friday(tmp_path):
 def test_no_market_alert_is_dated_after_the_close_it_read(tmp_path):
     """Every market alert a Monday-of-the-week store can raise is dated on or before Monday,
     so validate_db's future-date check cannot fail on a W-FRI label again."""
-    week = lambda sym, ret: _week(sym, "2026-11-27", ret, "2026-11-23")  # noqa: E731
+    week = lambda sym, ret: _week(sym, "2026-11-27", ret, "2026-11-23", "2026-11-20")  # noqa: E731
     rows = (PRIOR_WEEK + _week("UUP", "2026-11-20", 0.004, "2026-11-20")
             + week("SPY", -0.08) + week("HYG", -0.12) + week("UUP", 0.03)
             + [("UUP_weekly_ret_z", "2026-11-27", 2.5),
                ("VIX_weekly_chg_z", "2026-11-27", 3.5), ("VIX_weekly_chg", "2026-11-27", 8.0),
                ("VIX_weekly_chg_obs", "2026-11-27", ORD("2026-11-23"))])
-    _derived(tmp_path / "a.db", rows)
+    _derived_with_closes(tmp_path / "a.db", rows)
     conn = sqlite3.connect(tmp_path / "a.db")
     conn.row_factory = sqlite3.Row
     try:
