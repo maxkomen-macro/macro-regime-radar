@@ -20,7 +20,7 @@ beforeEach(() => {
     let runs;
     if (u.searchParams.get("status")) runs = answers.waiting.filter((r) => r.wf === wf && r.status === u.searchParams.get("status"));
     else runs = answers.dispatched;
-    return Response.json({ workflow_runs: runs.map((r) => ({ id: r.id ?? 1, path: `.github/workflows/${r.wf}`, event: r.event ?? "schedule",
+    return Response.json({ workflow_runs: runs.map((r) => ({ id: r.id ?? 1, head_branch: r.branch ?? "main", path: `.github/workflows/${r.wf}`, event: r.event ?? "schedule",
       status: r.status ?? "completed", conclusion: r.conclusion ?? null, created_at: r.created ?? "2026-12-01T11:16:00Z" })) });
   };
 });
@@ -69,6 +69,15 @@ test("a hand-started full in the window satisfies the slot", async () => {
   const plan = await tick(new Date("2026-12-01T11:20:00Z"), ENV);
   assert.equal(plan.dispatch, null);
   assert.equal(dispatches().length, 0);
+});
+
+test("a full refresh on another branch does not satisfy the slot, and its jobs are not read", async () => {
+  answers.dispatched = [{ id: 43, branch: "feature/test", wf: "refresh-data.yml", event: "workflow_dispatch",
+    status: "completed", conclusion: "success" }];
+  answers.jobs = { 43: jobsFor("full") };
+  const plan = await tick(new Date("2026-12-01T11:20:00Z"), ENV);
+  assert.equal(plan.dispatch.job, "full");
+  assert.ok(!calls.some((c) => c.url.includes("/actions/runs/43/jobs")));
 });
 
 test("a Refresh Data run in progress holds news and intraday", async () => {

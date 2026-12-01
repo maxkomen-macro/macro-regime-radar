@@ -85,12 +85,14 @@ export function provenNotFull(jobs) {
 }
 
 /**
- * The Refresh Data runs started through the API at or after `slot` that were
- * not cancelled: the candidates for this slot's full refresh. Their mode is not
+ * The Refresh Data runs started through the API on main at or after `slot` that
+ * were not cancelled: the candidates for this slot's full refresh. A run on
+ * another branch never counts: only main's run publishes the playbook and wakes
+ * the memo queues. Their mode is not
  * in GitHub's run object, so each is read from its jobs (`fullDispatchedSince`).
  */
 export function fullCandidates(runs, slot) {
-  return runs.filter((r) => workflowFile(r) === REFRESH && r.event === "workflow_dispatch"
+  return runs.filter((r) => workflowFile(r) === REFRESH && r.event === "workflow_dispatch" && r.head_branch === "main"
     && r.conclusion !== "cancelled" && new Date(r.created_at).getTime() >= slot.getTime());
 }
 

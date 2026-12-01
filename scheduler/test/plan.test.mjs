@@ -85,7 +85,7 @@ test("a whole weekday starts the expected number of runs when GitHub is idle", (
   assert.deepEqual(counts, { full: 2, "news-only": 24, intraday: 99 });
 });
 
-const run = (o) => ({ id: o.id ?? 1, path: `.github/workflows/${o.wf}`, event: o.event ?? "schedule",
+const run = (o) => ({ id: o.id ?? 1, head_branch: o.branch ?? "main", path: `.github/workflows/${o.wf}`, event: o.event ?? "schedule",
   status: o.status ?? "completed", conclusion: o.conclusion ?? null, created_at: o.created ?? "2026-12-01T11:16:00Z" });
 // The jobs GitHub lists for a Refresh Data run whose mode step has resolved `mode`.
 const jobsFor = (mode) => [{ name: "refresh", steps: [
@@ -151,6 +151,20 @@ test("only a resolved mode with the full-only step skipped proves a run is not a
     { name: FULL_ONLY_STEP, conclusion: "skipped" },
   ] }];
   for (const failing of ["checkout", "python", "mode"]) assert.equal(provenNotFull(failedEarly(failing)), false, failing);
+});
+
+test("a full refresh on another branch is not main's full refresh for the slot", () => {
+  // Codex S-04: a successful full dispatched by hand on a feature branch at 11:16
+  const slot = at("2026-12-01T11:15:00Z");
+  const other = [run({ id: 5, wf: "refresh-data.yml", event: "workflow_dispatch", status: "completed", conclusion: "success",
+    branch: "feature/test" })];
+  const done = fullDispatchedSince(other, slot, { 5: jobsFor("full") });
+  assert.equal(done, false);
+  assert.equal(decide(at("2026-12-01T11:20:00Z"), { ...idle, fullDone: done }).dispatch.job, "full");
+  const onMain = [{ ...other[0], head_branch: "main" }];
+  assert.equal(fullDispatchedSince(onMain, slot, { 5: jobsFor("full") }), true);
+  // a run whose branch GitHub does not report is not trusted either
+  assert.equal(fullDispatchedSince([{ ...other[0], head_branch: undefined }], slot, { 5: jobsFor("full") }), false);
 });
 
 test("a full dispatch that failed before its mode was resolved is not dispatched again in its window", () => {
