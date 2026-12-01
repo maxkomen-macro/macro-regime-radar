@@ -598,3 +598,168 @@ def test_the_import_walk_reaches_httpx_through_the_pin_step():
     # (close_sentinel.asset_symbols -> asset_history -> api.providers.eodhd).
     reached = _third_party_reached([ROOT / "scripts/memo_queue.py"])
     assert "httpx" in reached, reached
+
+
+# ── release I/O retries, fail-closed fetch, Node 24 artifact actions (2026-12-01) ──
+# Refresh Data #2465 (2026-11-17) failed once on "release not found" from a release that
+# existed, and every gh release call had one attempt. The fetch step treated an unreadable
+# release on this repo as "no release yet" and built without data/previous.db, which turns
+# off the validator's row-loss and regression checks. The artifact actions at @v4 ran on
+# Node 20 and warned on every run.
+
+import subprocess  # noqa: E402
+
+DATA_WORKFLOWS = ("refresh-data.yml", "intraday-refresh.yml", "daily-memo.yml", "weekly-memo.yml")
+RETRY = ROOT / "scripts" / "gh_retry.sh"
+SOURCE = ". scripts/gh_retry.sh"
+GH_RELEASE = re.compile(r"\bgh release (view|create|download|upload)\b")
+# the waits between attempts with the defaults (4 attempts, first wait 5 s, doubling)
+MAX_WAIT_PER_CALL = 5 + 10 + 20
+
+
+def _all_steps(name: str) -> list[dict]:
+    return [s for job in _load(name)["jobs"].values() for s in job["steps"]]
+
+
+@pytest.mark.parametrize("name", DATA_WORKFLOWS)
+def test_every_release_read_and_write_is_retried(name):
+    seen = 0
+    for step in _all_steps(name):
+        run = step.get("run") or ""
+        calls = [ln.strip() for ln in run.splitlines() if GH_RELEASE.search(ln)]
+        if not calls:
+            continue
+        seen += 1
+        for ln in calls:
+            verb = GH_RELEASE.search(ln).group(1)
+            if verb == "create":
+                # creating the release is not repeatable; it only follows a failed (retried) view
+                assert "gh_retry" not in ln, (step["name"], ln)
+                continue
+            assert re.search(r"\bgh_retry gh release " + verb + r"\b", ln), (step["name"], ln)
+        lines = [ln.strip() for ln in run.splitlines()]
+        assert SOURCE in lines, f"{step['name']}: sources the helper"
+        first_call = min(i for i, ln in enumerate(lines) if GH_RELEASE.search(ln))
+        assert lines.index(SOURCE) < first_call, f"{step['name']}: the helper is sourced before the first call"
+        # a bounded step still has room for every retry it can make
+        if step.get("timeout-minutes"):
+            retried = sum(1 for ln in calls if "gh_retry" in ln)
+            assert retried * MAX_WAIT_PER_CALL < int(step["timeout-minutes"]) * 60, step["name"]
+    assert seen >= 1, name
+    # the job checks the repo out before any step sources the helper
+    for job in _load(name)["jobs"].values():
+        names = [s.get("uses", "") for s in job["steps"]]
+        first_source = next((i for i, s in enumerate(job["steps"]) if SOURCE in (s.get("run") or "")), None)
+        if first_source is not None:
+            assert any(u.startswith("actions/checkout@") for u in names[:first_source]), name
+
+
+def _retry(script: str, tmp_path: Path, **env) -> subprocess.CompletedProcess:
+    """Source the helper with a recording `sleep`, then run `script` under the runner's `bash -e`."""
+    prelude = f". {RETRY}\nsleep() {{ echo \"$1\" >> {tmp_path}/slept; }}\n"
+    full_env = {"PATH": "/usr/bin:/bin", **env}
+    return subprocess.run(["bash", "-e", "-c", prelude + script], cwd=tmp_path, env=full_env,
+                          capture_output=True, text=True, timeout=30)
+
+
+def _flaky(tmp_path: Path, failures: int, code: int = 1) -> str:
+    """A command that fails `failures` times with `code`, then succeeds, counting its calls."""
+    cmd = tmp_path / "flaky"
+    cmd.write_text("#!/usr/bin/env bash\n"
+                   f"n=$(( $(cat {tmp_path}/calls 2>/dev/null || echo 0) + 1 )); echo $n > {tmp_path}/calls\n"
+                   f"[ $n -gt {failures} ] && {{ echo ok; exit 0; }}; exit {code}\n")
+    cmd.chmod(0o755)
+    return str(cmd)
+
+
+def _read(path: Path) -> list[str]:
+    return path.read_text().split() if path.exists() else []
+
+
+@pytest.mark.parametrize("failures", [0, 1, 3])
+def test_gh_retry_returns_on_the_first_success(tmp_path, failures):
+    done = _retry(f"gh_retry {_flaky(tmp_path, failures)} release download x\necho after", tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == ["ok", "after"]
+    assert _read(tmp_path / "calls") == [str(failures + 1)]
+    assert _read(tmp_path / "slept") == ["5", "10", "20"][:failures]
+
+
+def test_gh_retry_gives_up_after_four_attempts_with_the_last_exit_code_and_stops_a_bash_e_step(tmp_path):
+    done = _retry(f"gh_retry {_flaky(tmp_path, 99, code=7)} release upload x\necho after", tmp_path)
+    assert done.returncode == 7 and "after" not in done.stdout
+    assert _read(tmp_path / "calls") == ["4"]
+    assert _read(tmp_path / "slept") == ["5", "10", "20"]
+    assert "failed 4 times (last exit 7); giving up" in done.stderr
+    # the arguments after the subcommand (asset paths, --repo) are never printed
+    assert "--repo" not in done.stderr
+
+
+def test_gh_retry_failure_is_visible_to_if_and_or(tmp_path):
+    flaky = _flaky(tmp_path, 99)
+    done = _retry(f"if ! gh_retry {flaky} a b; then echo caught; fi\n"
+                  f"gh_retry {flaky} a b || echo fallback\necho end", tmp_path, GH_RETRY_DELAY="0")
+    assert done.returncode == 0 and done.stdout.split() == ["caught", "fallback", "end"]
+
+
+def test_gh_retry_attempts_can_be_lowered_only_by_the_environment(tmp_path):
+    done = _retry(f"gh_retry {_flaky(tmp_path, 99)} a b || true", tmp_path, GH_RETRY_ATTEMPTS="2")
+    assert _read(tmp_path / "calls") == ["2"] and _read(tmp_path / "slept") == ["5"]
+    for name in DATA_WORKFLOWS:
+        text = (WF / name).read_text()
+        assert "GH_RETRY_ATTEMPTS" not in text and "GH_RETRY_DELAY" not in text, name
+
+
+@pytest.mark.parametrize("name", ["refresh-data.yml", "intraday-refresh.yml"])
+@pytest.mark.parametrize("failures, ok", [(0, True), (3, True), (4, False)])
+def test_the_db_fetch_retries_then_stops_the_run_without_a_previous_database(tmp_path, name, failures, ok):
+    step = next(s for s in _all_steps(name) if s["name"] == "Fetch current DB snapshot from data-latest release")
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "gh_retry.sh").write_text(RETRY.read_text())
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "gh").write_text(
+        "#!/usr/bin/env bash\n"
+        f"n=$(( $(cat {tmp_path}/calls 2>/dev/null || echo 0) + 1 )); echo $n > {tmp_path}/calls\n"
+        f'if [ "$1 $2" = "release download" ] && [ $n -gt {failures} ]; then mkdir -p data && printf db > data/macro_radar.db; exit 0; fi\n'
+        "echo 'release not found' >&2; exit 1\n")
+    (bindir / "gh").chmod(0o755)
+    env = {"PATH": f"{bindir}:/usr/bin:/bin", "DATA_RELEASE_REPO": "o/r", "GITHUB_REPOSITORY": "o/r",
+           "GH_TOKEN": "t", "GH_RETRY_DELAY": "0"}
+    done = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)
+    if ok:
+        assert done.returncode == 0, done.stderr
+        assert (tmp_path / "data" / "previous.db").read_bytes() == b"db"
+    else:
+        assert done.returncode == 1
+        assert "::error::Could not read data-latest" in done.stdout
+        assert not (tmp_path / "data" / "previous.db").exists()
+        assert _read(tmp_path / "calls") == ["4"]
+
+
+@pytest.mark.parametrize("name", ["refresh-data.yml", "intraday-refresh.yml"])
+def test_an_empty_download_also_stops_the_run(tmp_path, name):
+    step = next(s for s in _all_steps(name) if s["name"] == "Fetch current DB snapshot from data-latest release")
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "gh_retry.sh").write_text(RETRY.read_text())
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "gh").write_text("#!/usr/bin/env bash\nmkdir -p data && : > data/macro_radar.db\n")
+    (bindir / "gh").chmod(0o755)
+    env = {"PATH": f"{bindir}:/usr/bin:/bin", "DATA_RELEASE_REPO": "o/r", "GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "t"}
+    done = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 1 and "::error::Could not read data-latest" in done.stdout
+    assert not (tmp_path / "data" / "previous.db").exists()
+
+
+@pytest.mark.parametrize("name", DATA_WORKFLOWS)
+def test_artifact_actions_are_on_their_node24_majors(name):
+    # upload-artifact v6 and download-artifact v7 are the first majors whose action.yml runs on node24;
+    # neither changes how a named artifact is uploaded or downloaded (v7/v8 add direct uploads and ESM)
+    uses = [s["uses"] for s in _all_steps(name) if "uses" in s]
+    for u in uses:
+        if u.startswith("actions/upload-artifact@"):
+            assert u == "actions/upload-artifact@v6", (name, u)
+        if u.startswith("actions/download-artifact@"):
+            assert u == "actions/download-artifact@v7", (name, u)
+    assert "artifact@v4" not in (WF / name).read_text(), name

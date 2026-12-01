@@ -105,12 +105,13 @@ jobs:
           DATA_RELEASE_TOKEN: ${{ secrets.DATA_RELEASE_TOKEN }}
         run: |
           [ "$DATA_RELEASE_REPO" = "$GITHUB_REPOSITORY" ] || export GH_TOKEN="${DATA_RELEASE_TOKEN:?DATA_RELEASE_REPO names another repo but the DATA_RELEASE_TOKEN secret is not set}"
+          . scripts/gh_retry.sh
           rm -rf status-prev && mkdir -p status-prev
-          gh release download data-latest -p refresh-status.json -D status-prev --clobber --repo "$DATA_RELEASE_REPO" || echo "No previous refresh status could be read; this one starts its own."
+          gh_retry gh release download data-latest -p refresh-status.json -D status-prev --clobber --repo "$DATA_RELEASE_REPO" || echo "No previous refresh status could be read; this one starts its own."
           python scripts/refresh_status.py start --prev status-prev/refresh-status.json --out refresh-status.json \
             --run-id "${{ github.run_id }}" --run-attempt "${{ github.run_attempt }}" --event "${{ github.event_name }}" \
             --started-at "${{ steps.attempt.outputs.started_at }}"
-          gh release upload data-latest refresh-status.json --clobber --repo "$DATA_RELEASE_REPO"
+          gh_retry gh release upload data-latest refresh-status.json --clobber --repo "$DATA_RELEASE_REPO"
 
       - name: Install dependencies (full)
         if: steps.mode.outputs.mode == 'full'
@@ -130,18 +131,21 @@ jobs:
           DATA_RELEASE_TOKEN: ${{ secrets.DATA_RELEASE_TOKEN }}
         run: |
           [ "$DATA_RELEASE_REPO" = "$GITHUB_REPOSITORY" ] || export GH_TOKEN="${DATA_RELEASE_TOKEN:?DATA_RELEASE_REPO names another repo but the DATA_RELEASE_TOKEN secret is not set}"
+          . scripts/gh_retry.sh
           mkdir -p data
-          if gh release view data-latest --repo "$DATA_RELEASE_REPO" >/dev/null 2>&1; then
-            gh release download data-latest --pattern macro_radar.db --dir data --clobber --repo "$DATA_RELEASE_REPO"
-            cp data/macro_radar.db data/previous.db
-            echo "DB snapshot: $(du -h data/macro_radar.db | cut -f1)"
-          elif [ "$DATA_RELEASE_REPO" != "$GITHUB_REPOSITORY" ]; then
-            # another repo must already hold the database (seeded at cutover step 1): never build without its history
-            echo "::error::Could not read data-latest on DATA_RELEASE_REPO; nothing built or published."
+          # Never build without the previous database: without data/previous.db the
+          # validator skips its row-loss and date-regression checks, so a damaged
+          # build could publish. A release that cannot be read after the retries
+          # stops the run here, whichever repo holds it (Refresh Data #2465 read
+          # "release not found" from a release that existed). A brand-new release
+          # is seeded by hand, never by a run.
+          if ! gh_retry gh release download data-latest --pattern macro_radar.db --dir data --clobber --repo "$DATA_RELEASE_REPO" \
+             || [ ! -s data/macro_radar.db ]; then
+            echo "::error::Could not read data-latest on DATA_RELEASE_REPO ($DATA_RELEASE_REPO); nothing built or published."
             exit 1
-          else
-            echo "No data-latest release yet; proceeding without a prior DB."
           fi
+          cp data/macro_radar.db data/previous.db
+          echo "DB snapshot: $(du -h data/macro_radar.db | cut -f1)"
 
       - name: Write .env for scripts that use load_dotenv()
         if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'news-only'
@@ -394,13 +398,14 @@ jobs:
           DATA_RELEASE_TOKEN: ${{ secrets.DATA_RELEASE_TOKEN }}
         run: |
           [ "$DATA_RELEASE_REPO" = "$GITHUB_REPOSITORY" ] || export GH_TOKEN="${DATA_RELEASE_TOKEN:?DATA_RELEASE_REPO names another repo but the DATA_RELEASE_TOKEN secret is not set}"
-          gh release view data-latest --repo "$DATA_RELEASE_REPO" >/dev/null 2>&1 \
+          . scripts/gh_retry.sh
+          gh_retry gh release view data-latest --repo "$DATA_RELEASE_REPO" >/dev/null 2>&1 \
             || gh release create data-latest --repo "$DATA_RELEASE_REPO" --title "Latest data snapshot" \
                  --notes "Rolling SQLite snapshot published by the refresh workflows. Not stored in git history."
-          gh release upload data-latest data/macro_radar.db --clobber --repo "$DATA_RELEASE_REPO"
+          gh_retry gh release upload data-latest data/macro_radar.db --clobber --repo "$DATA_RELEASE_REPO"
           echo "Uploaded DB snapshot ($(du -h data/macro_radar.db | cut -f1)) to data-latest."
           if [ -f snapshot-latest.json ]; then
-            gh release upload data-latest snapshot-latest.json --clobber --repo "$DATA_RELEASE_REPO"
+            gh_retry gh release upload data-latest snapshot-latest.json --clobber --repo "$DATA_RELEASE_REPO"
             echo "Uploaded snapshot-latest.json ($(du -h snapshot-latest.json | cut -f1))."
           fi
 
@@ -418,8 +423,9 @@ jobs:
           DATA_RELEASE_TOKEN: ${{ secrets.DATA_RELEASE_TOKEN }}
         run: |
           [ "$DATA_RELEASE_REPO" = "$GITHUB_REPOSITORY" ] || export GH_TOKEN="${DATA_RELEASE_TOKEN:?DATA_RELEASE_REPO names another repo but the DATA_RELEASE_TOKEN secret is not set}"
+          . scripts/gh_retry.sh
           python scripts/validation_asset.py validation.json data/macro_radar.db publish/validation.json
-          gh release upload data-latest publish/validation.json --clobber --repo "$DATA_RELEASE_REPO"
+          gh_retry gh release upload data-latest publish/validation.json --clobber --repo "$DATA_RELEASE_REPO"
 
       # Earnings cache ledger (design EC 9.2.3): if the cache step left a final
       # state it could not upload, upload it now under its own sequenced name,
@@ -492,7 +498,7 @@ jobs:
         id: meta_upload
         if: steps.memo_meta.outcome == 'success'
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: validated-meta-${{ github.run_attempt }}
           path: validated-meta/
@@ -501,7 +507,7 @@ jobs:
       - name: Upload the validated snapshot as a run artifact
         id: db_upload
         if: steps.memo_meta.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: validated-db
           path: validated/
@@ -566,14 +572,15 @@ jobs:
           DATA_RELEASE_TOKEN: ${{ secrets.DATA_RELEASE_TOKEN }}
         run: |
           [ "$DATA_RELEASE_REPO" = "$GITHUB_REPOSITORY" ] || export GH_TOKEN="${DATA_RELEASE_TOKEN:?DATA_RELEASE_REPO names another repo but the DATA_RELEASE_TOKEN secret is not set}"
+          . scripts/gh_retry.sh
           rm -rf status-prev && mkdir -p status-prev
-          gh release download data-latest -p refresh-status.json -D status-prev --clobber --repo "$DATA_RELEASE_REPO" || echo "No previous refresh status could be read; this one starts its own."
+          gh_retry gh release download data-latest -p refresh-status.json -D status-prev --clobber --repo "$DATA_RELEASE_REPO" || echo "No previous refresh status could be read; this one starts its own."
           python scripts/refresh_status.py finish --prev status-prev/refresh-status.json --out refresh-status.json \
             --run-id "${{ github.run_id }}" --run-attempt "${{ github.run_attempt }}" --event "${{ github.event_name }}" \
             --started-at "${{ steps.attempt.outputs.started_at }}" --job-status "${{ job.status }}" \
             --fred "${{ steps.fred.outcome }}" --validate "${{ steps.validate.outcome }}" --publish "${{ steps.publish.outcome }}" \
             --verdict "${{ steps.validate.outputs.verdict }}" --upload "${{ steps.validate.outputs.upload }}"
-          gh release upload data-latest refresh-status.json --clobber --repo "$DATA_RELEASE_REPO"
+          gh_retry gh release upload data-latest refresh-status.json --clobber --repo "$DATA_RELEASE_REPO"
 
       # Private storage cutover only (vars.DATA_RELEASE_MIRROR == 'true' while
       # DATA_RELEASE_REPO names another repo; docs/data/PRIVATE_STORAGE.md):
