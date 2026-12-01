@@ -601,9 +601,11 @@ def _fundamentals(inst: Instrument, type_word: str | None = None) -> tuple[dict,
 # change / change_p) that is not the prior session's close: on Dec 1 2026 the
 # 16:00 ET rows of SPY, QQQ, TSLA and others read a previousClose within a few
 # tenths of a percent of that day's own close, so the tape showed about 0% on
-# days that moved 1–3%. A row stamped inside the session carries the right one. For a close-stamped row
-# the day change is therefore taken against EODHD's own daily bar for the
-# session before (its raw close, the same unadjusted basis as previousClose).
+# days that moved 1–3%. A row stamped inside the session carries the right
+# one. For a close-stamped row the day change is therefore taken against
+# EODHD's own daily bar for the session before: its raw close (a dividend going
+# ex stays in the day change, as in previousClose), put on the session's share
+# basis for any split in between (Codex S-01).
 
 _prev_close_cache = KeyedTTLCache(12 * 3600.0, 512)
 
@@ -619,25 +621,53 @@ def us_row_after_close(ts: float | None) -> bool:
     return bounds is None or ts >= bounds[1].timestamp()
 
 
+def _split_ratio(text: Any) -> float | None:
+    """EODHD's split text ("10.000000/1.000000", or a bare number) as new
+    shares per old share; None when it does not parse to a finite positive."""
+    txt = str(text or "")
+    num, sep, den = txt.partition("/")
+    ratio = ((_f(num) or 0.0) / (_f(den) or 0.0)) if sep and _f(den) else _f(txt)
+    return ratio if ratio is not None and math.isfinite(ratio) and ratio > 0 else None
+
+
 def previous_close(eodhd_code: str, session: date) -> float | None:
-    """The raw close of the trading session before `session` from EODHD's daily
-    bars (`close`, not `adjusted_close`), or None when EODHD has no bar dated
-    exactly that session. Only a found close is cached (12 h): a miss is asked
-    again next time. Raises ProviderError like any EODHD call."""
+    """The close of the trading session before `session` on `session`'s share
+    basis: EODHD's daily bar for exactly that session (raw `close`, so a
+    dividend going ex on `session` stays in the day change, as in
+    previousClose), divided by every split EODHD lists as effective after it,
+    up to and including `session` (Codex S-01: a split day must not read as a
+    −50% or +100% day). None when EODHD has no bar dated that session or a
+    listed split does not parse. Only a found close is cached (12 h): a miss is
+    asked again next time. Raises ProviderError like any EODHD call (the split
+    read included: without it the basis cannot be established)."""
     prior = cal.previous_trading_day(session)
-    key = f"{eodhd_code.upper()}|{prior.isoformat()}"
+    key = f"{eodhd_code.upper()}|{prior.isoformat()}|{session.isoformat()}"
     hit, age = _prev_close_cache.peek(key), _prev_close_cache.age(key)
     if hit is not None and age is not None and age <= _prev_close_cache.ttl:
         return hit
     rows = _with_slot(lambda: client().eod(eodhd_code, from_=(prior - timedelta(days=7)).isoformat(), to=prior.isoformat(), period="d"))
+    close = None
     for r in rows:
-        if str(r.get("date") or "")[:10] != prior.isoformat():
+        if str(r.get("date") or "")[:10] == prior.isoformat():
+            c = _f(r.get("close"))
+            if c is not None and c > 0:
+                close = c
+            break
+    if close is None:
+        return None
+    splits = _with_slot(lambda: client().splits(eodhd_code, from_=(prior + timedelta(days=1)).isoformat()))
+    for sp in splits:
+        day = str(sp.get("date") or "")[:10]
+        if not (prior.isoformat() < day <= session.isoformat()):
             continue
-        close = _f(r.get("close"))
-        if close is not None and close > 0:
-            _prev_close_cache.put(key, close)
-            return close
-    return None
+        ratio = _split_ratio(sp.get("split"))
+        if ratio is None:
+            return None
+        close = close / ratio
+    if not (math.isfinite(close) and close > 0):
+        return None
+    _prev_close_cache.put(key, close)
+    return close
 
 
 def _us_day_change(inst: Instrument, row: dict, last: float) -> tuple[float | None, float | None]:

@@ -276,6 +276,7 @@ def upstream(monkeypatch):
     monkeypatch.setattr(market.yf, "daily_closes", lambda *a, **k: pytest.fail("yfinance reached from an on-demand lookup"))
     monkeypatch.setitem(sys.modules, "yfinance", None)
     script["/api/search/SYN"] = (200, [{"Code": "SYN", "Exchange": "US", "Name": "Synthetic Co", "Type": "Common Stock", "Country": "USA", "Currency": "USD"}])
+    script["/api/splits/SYN.US"] = (200, [])
     yield script, calls
     market.set_client_for_tests(None)
     entitlements.reset_for_tests()
@@ -315,6 +316,64 @@ def test_profile_without_the_prior_close_states_no_change_rather_than_eodhds(ups
     script["/api/eod/SYN.US"] = bars_answer
     p = market.profile("SYN")
     assert p["last"] == TUE_CLOSE and p["prev_close"] is None and p["day_change_pct"] is None
+
+
+# ── Codex S-01: a split between the prior session and the quote's ──────────
+
+
+def test_profile_on_a_split_day_reads_the_prior_close_on_the_new_share_basis(upstream):
+    """A 2-for-1 split effective Tuesday: Monday's raw close 200 is 100 a share on
+    Tuesday's basis, so a 102.5 close is +2.5%, not −48.75%."""
+    script, calls = upstream
+    script["/api/real-time/SYN.US"] = (200, _row("SYN", TUE_CLOSE, BAD_PREV, CLOSE))
+    script["/api/eod/SYN.US"] = (200, _bars(("2026-11-27", 196.0), ("2026-11-30", 200.0)))
+    script["/api/splits/SYN.US"] = (200, [{"date": "2020-06-01", "split": "4.000000/1.000000"}, {"date": "2026-12-01", "split": "2.000000/1.000000"}])
+    p = market.profile("SYN")
+    assert p["prev_close"] == pytest.approx(MON_CLOSE) and p["day_change_pct"] == pytest.approx(2.5)
+    assert "/api/splits/SYN.US" in calls
+
+
+@pytest.mark.parametrize(
+    ("splits", "expected"),
+    [
+        ([], 200.0),
+        ([{"date": "2026-11-30", "split": "2/1"}], 200.0),  # effective on the prior session itself: its bar is already on that basis
+        ([{"date": "2026-12-02", "split": "2/1"}], 200.0),  # after the quote's session
+        ([{"date": "2026-12-01", "split": "1/4"}], 800.0),  # a 1-for-4 reverse split
+        ([{"date": "2026-12-01", "split": "3"}], 200.0 / 3),  # a bare ratio
+        ([{"date": "2026-12-01", "split": "garbage"}], None),  # unreadable: no basis, no number
+        ([{"date": "2026-12-01", "split": "0/1"}], None),
+    ],
+)
+def test_previous_close_split_basis(upstream, splits, expected):
+    script, _calls = upstream
+    script["/api/eod/SYN.US"] = (200, _bars(("2026-11-30", 200.0)))
+    script["/api/splits/SYN.US"] = (200, splits)
+    got = market.previous_close("SYN.US", TUE)
+    assert got == (pytest.approx(expected) if expected is not None else None)
+
+
+def test_profile_without_the_split_list_states_no_change(upstream):
+    script, _calls = upstream
+    script["/api/real-time/SYN.US"] = (200, _row("SYN", TUE_CLOSE, BAD_PREV, CLOSE))
+    script["/api/eod/SYN.US"] = (200, _bars(("2026-11-30", 200.0)))
+    script["/api/splits/SYN.US"] = (503, "down")
+    p = market.profile("SYN")
+    assert p["prev_close"] is None and p["day_change_pct"] is None
+
+
+def test_relay_restart_on_a_split_day_reads_the_split_adjusted_close(upstream):
+    """The relay's backfill through the real provider path (Codex S-01)."""
+    script, _calls = upstream
+    script["/api/eod/SYN.US"] = (200, _bars(("2026-11-30", 200.0)))
+    script["/api/splits/SYN.US"] = (200, [{"date": "2026-12-01", "split": "2.000000/1.000000"}])
+    h = _hub()
+    h._dynamic["SYN"] = {"feed": "us", "watchers": set(), "last_seen": 0.0}
+    h._store_rest_quote(_row("SYN", TUE_CLOSE, BAD_PREV, CLOSE), delayed=True, now=EVENING)
+    assert h.quotes["SYN"]["dc"] is None
+    asyncio.run(h._backfill_anchors(now=EVENING))
+    assert h._prev_close["SYN"] == (pytest.approx(MON_CLOSE), TUE)
+    assert h.quotes["SYN"]["dc"] == pytest.approx(2.5)
 
 
 def test_us_row_after_close_bounds():
