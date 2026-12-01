@@ -120,3 +120,7 @@ Every database, snapshot, verdict and refresh-status release command takes `--re
 - **Keep it off until the owner approves activation.** CS-2 (once-per-session memos) is the prerequisite: under the old clock-slot memo rule, a sentinel full run that started before 18:00 UTC would also have dispatched a memo. Merging CS-2 does not turn the watcher on.
 
 `refresh-data`'s `close_session` input is a title label only (`run-name: Refresh Data (close <S>)`), and no step reads it. The sentinel's release reads follow `DATA_RELEASE_REPO` in Python. They are pinned in `tests/test_data_release_repo.py` and `tests/test_close_sentinel.py`.
+
+## Refresh dispatcher (`scheduler/`, Max 2026-12-01)
+
+A Cloudflare Worker on a `*/5 * * * *` cron starts `refresh-data.yml` (`full`, `news-only`) and `intraday-refresh.yml` through `workflow_dispatch`, because GitHub's schedule events arrive hours late or not at all. The owner deploys it and holds its token (fine-grained, this repo, Actions read and write); no workflow file changed for it. Its timetable copies the crons, and `tests/test_refresh_dispatcher.py` fails when they drift apart, when it would start a mode Refresh Data does not accept, or when its config holds a secret. It starts one run per tick and none while a `data-write` run is waiting, since a newer run cancels the waiting one. A dispatched full refresh makes no earnings calls (`actions_gate`), which is why the two full-refresh crons stay. Runbook: `docs/RUNBOOK.md` section 10.

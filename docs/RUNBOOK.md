@@ -158,3 +158,27 @@ Each run prints one line: `held` (switched off, or a secret is missing), `alread
 History is append-only: every attempt at a session is its own pair of assets (`SPY-options-<session>-aNN.jsonl.gz` and `.manifest.json`, in the monthly release `spy-options-YYYY-MM`), never deleted or replaced. The manifest carries the schema version, provider, quote session, retrieval start and end, per-expiry completeness and the data file's SHA-256. A session with a complete attempt is not collected again; one with only partial attempts is retried, at most four times.
 
 `python -m src.market_data.option_snapshots --report` (with the two archive variables in the environment) prints the complete sessions, the partial-only ones, the attempts interrupted before their manifest, and the NYSE sessions with nothing stored, and makes no EODHD call. If the token expires, runs report `storage_failed` (HTTP 401) until a new one is set.
+
+## 10. Refresh dispatcher (Cloudflare Worker, owner-run)
+
+GitHub starts this repo's scheduled runs late or drops them (late Nov 2026: Refresh Data 2–3 of ~26 a day, Intraday 1–3 of ~108, full refreshes 8–13 h late). A run started through the API (`workflow_dispatch`) starts at once. `scheduler/` is a Cloudflare Worker on a five-minute cron that starts the same runs that way (timetable and rules in `scheduler/src/plan.mjs`, all UTC):
+
+| Run | When | Copies cron |
+|---|---|---|
+| Refresh Data `full` | 11:15 daily; 00:20 Tue–Sat | `17 11 * * *`, `23 0 * * 2-6` |
+| Refresh Data `news-only` | hourly at :40 | `41 * * * *` |
+| Intraday Market Refresh | every 5 min, 13:00–21:55 Mon–Fri | `2-57/5 13-21 * * 1-5` |
+
+- **One run per tick, none while a `data-write` run is waiting.** GitHub keeps one waiting run per concurrency group and a newer one cancels it, so the Worker never adds a run behind one that is already queued. A full refresh that could not start, or was cancelled while waiting, is retried each tick for 55 minutes; news waits for it.
+- **The GitHub crons stay on** for the first week beside the Worker. The two full-refresh crons stay after that: only a scheduled run makes the Options Finder's earnings calls (`actions_gate`, `src/events/earnings_cache.py`), and they are the backup if the Worker stops. Memos are once per session, so a second full run sends nothing twice.
+- **A refresh you start by hand** inside a full slot's window (11:15–12:10, 00:20–01:15) counts as that slot's full refresh.
+
+**Setup (owner, once).** Needs Node 22 and a free Cloudflare account; no card.
+
+1. GitHub → Settings → Developer settings → Fine-grained tokens → Generate new token. Repository access: only this repository. Permissions → Repository → **Actions: Read and write** (nothing else). Set an expiry and a reminder to rotate it.
+2. From a checkout of `main`, in `scheduler/`: `npx wrangler@4 login`, then `npx wrangler@4 deploy`, then `npx wrangler@4 secret put GITHUB_TOKEN` and paste the token. Ticks before the secret exists log "the GITHUB_TOKEN secret is not set" and start nothing.
+3. Check: `npx wrangler@4 tail` prints one JSON line per tick (`dispatch`, `skipped`); the Actions tab shows new runs with event `workflow_dispatch` within five minutes.
+
+**Stop or roll back.** Cloudflare dashboard → Workers → `refresh-dispatcher` → Settings → Triggers → remove the cron (or `npx wrangler@4 delete`). The GitHub crons are unchanged. To watch decisions without starting runs, set `DRY_RUN = "true"` in `scheduler/wrangler.toml` and deploy again. **Rotate the token** with `npx wrangler@4 secret put GITHUB_TOKEN` again, then delete the old token on GitHub.
+
+**If it fails.** A tick that cannot read GitHub's run list, or whose dispatch is refused, starts nothing and logs the HTTP status (Cloudflare keeps three days of logs, and sends no alert). A 401 or 403 on every tick means the token expired or lacks Actions write.
