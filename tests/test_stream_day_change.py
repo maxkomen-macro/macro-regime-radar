@@ -83,7 +83,11 @@ def test_pre_open_the_board_holds_the_last_close_and_a_premarket_print_changes_n
     _seed_after_sep30_close(h, now=pre)
     before = dict(h.quotes["SPY"])
     assert before["p"] == 762.44 and before["src"] == "rest"
-    assert before["dc"] == pytest.approx(_pct(762.44, 764.20))  # EODHD's change_p, Sep 30's own day
+    # fix/after-close-day-change: a row stamped at the close is priced against the
+    # relay's previous close for its own session, never EODHD's change_p; with
+    # none held yet (a restart overnight), the day change waits for the daily-bar
+    # backfill (tests/test_stream_after_close.py) rather than showing EODHD's.
+    assert before["dc"] is None and before["dd"] is None
     h._handle_tick("us", _us_frame("SPY", 765.10, pre, ms="extended-hours"))
     assert h.quotes["SPY"] == before
     assert h.stats["us_ticks_held"] == 1
@@ -429,9 +433,11 @@ def test_r04_an_after_hours_rest_row_never_replaces_a_regular_session_quote():
     q = h.quotes["SPY"]
     assert (q["p"], q["t"], q["src"]) == (standing["p"], standing["t"], "ws")  # the board stays 100, the 15:59 quote
     assert h.stats["us_rest_held"] == 1
-    # The row is dated Thursday, the target session: its previousClose (99) still anchors (rule a) and re-prices
-    # the retained quote's change (R-02); only the price on the board is held.
-    assert q["dc"] == pytest.approx(round(1.0 / 99.0 * 100, 4))
+    # fix/after-close-day-change: the row is dated Thursday, the target session, but it is stamped after
+    # Thursday's close, so its previousClose (99) is not evidence of Wednesday's close: no anchor, and the
+    # retained quote's change is not re-priced from it.
+    assert "SPY" not in h._prev_close
+    assert q["dc"] is None and q["dd"] is None
 
 
 def test_r04_a_premarket_rest_row_next_morning_is_held_but_seeds_the_anchor():

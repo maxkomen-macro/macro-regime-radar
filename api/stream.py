@@ -25,14 +25,22 @@ Message protocol to browsers (JSON):
   {"type": "status",   "feeds": {feed: state}, "stale": {...}, "degraded": bool}
 Browser → relay: {"action": "watch"|"unwatch", "symbols": ["AMZN", ...]}
 Quote: {"s", "p", "dc", "dd", "t", "delayed", "src"} — dc/dd are the
-day-change % / day-change $. Forex and crypto frames and every REST row carry
-EODHD's own (dc/dd, change_p/change), passed through. US trade frames carry
-only {s, p, c, v, dp, ms, t}, so for a US tick the relay computes them against
-the symbol's previous regular-session close, kept from its REST rows
+day-change % / day-change $. Forex and crypto frames and the VIX index row
+carry EODHD's own (dc/dd, change_p/change), passed through. US trade frames
+carry only {s, p, c, v, dp, ms, t}, so for a US tick the relay computes them
+against the symbol's previous regular-session close, kept from its REST rows
 (fix/freshness 1): dd = p − prev_close, dc = dd / prev_close × 100; with no
-previous close for the tick's session, dc and dd stay null. A US tick flagged
-ms "extended-hours" (or "closed") never changes the stored quote: the board
-holds the last regular-session quote until the next open (decision D1).
+previous close for the tick's session, dc and dd stay null. A US REST row gets
+the same arithmetic against the previous close of its own session, never
+EODHD's change_p (fix/after-close-day-change): EODHD's row stamped at the
+close can carry a previousClose that is not the prior session's close (Dec 1
+2026: about 0% shown for names that moved 1–3%), so such a row neither sets
+the anchor nor prices itself. The previous session's anchor is kept past
+midnight for its closing quote still on the board. When the relay holds no
+previous close for a quote's session (a restart outside the session), it reads
+that close from EODHD's daily bars. A US tick flagged ms "extended-hours" (or
+"closed") never changes the stored quote: the board holds the last
+regular-session quote until the next open (decision D1).
 """
 
 from __future__ import annotations
@@ -55,6 +63,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 
 from api import calendar as cal
 from api.providers import eodhd as _eod
+from api.providers import market as _market
 from api.providers import quota
 from api.providers.cache import TokenBucket
 
@@ -144,6 +153,10 @@ def _f(x: Any) -> float | None:
     return v if math.isfinite(v) else None
 
 
+# How long a failed or empty daily-bar read of a previous close waits before
+# the relay asks again for the same symbol and session (fix/after-close-day-change).
+BACKFILL_RETRY_S = 600.0
+
 # Codex R-25: a prior-session REST row anchors the next session only when it
 # is that session's regular close: stamped within this many seconds before the
 # regular close, up to and including it (early closes included).
@@ -229,8 +242,17 @@ class QuoteHub:
         # dated the target session (its previousClose), ("b", ts) from the
         # previous session's row stamped in the last five minutes of its
         # regular hours (its close). An "a" anchor supersedes a "b" one;
-        # nothing else sets or overwrites either.
+        # nothing else sets or overwrites either. ("e", 0.0): read from EODHD's
+        # daily bars because no row gave one (fix/after-close-day-change);
+        # either row kind replaces it.
         self._prev_close_how: dict[str, tuple[str, float]] = {}
+        # The anchor of the session before the target, kept when the target
+        # moves on (midnight): the board still holds that session's closing
+        # quote, which is priced against it until the next open
+        # (fix/after-close-day-change). Same shape as _prev_close.
+        self._held_close: dict[str, tuple[float, date]] = {}
+        # (symbol, session) → monotonic time of the last daily-bar read.
+        self._backfill_tried: dict[tuple[str, date], float] = {}
         # Ops counters for /api/stream/debug — how many raw frames each feed
         # delivered, how often it (re)connected, and what got stored/flushed.
         self.stats: dict[str, Any] = {
@@ -247,6 +269,8 @@ class QuoteHub:
             "us_ticks_held": 0,
             # Codex R-04: US REST rows outside their session held against a regular-session quote.
             "us_rest_held": 0,
+            # Previous closes read from EODHD's daily bars after a restart (fix/after-close-day-change).
+            "us_anchor_backfills": 0,
             "flushes_sent": 0,
             "dynamic_subscribes": 0,
             "dynamic_unsubscribes": 0,
@@ -696,15 +720,20 @@ class QuoteHub:
             "src": "ws",
         })
 
+    def _anchor_for(self, sym: str, session: date) -> float | None:
+        """The previous regular-session close the relay holds FOR `session`:
+        the target anchor, or the one kept from the session before it."""
+        for kept in (self._prev_close.get(sym), self._held_close.get(sym)):
+            if kept is not None and kept[1] == session:
+                return kept[0]
+        return None
+
     def _day_change(self, sym: str, price: float, t_ms: float | None) -> tuple[float | None, float | None]:
         """(dc %, dd $) of a US print against the previous regular-session
         close of the print's own session; (None, None) without one."""
-        kept = self._prev_close.get(sym)
-        if kept is None:
-            return None, None
-        prev, session = kept
         day = _ny_day(t_ms / 1000.0) if t_ms is not None else datetime.now(timezone.utc).astimezone(cal.NY).date()
-        if day != session:
+        prev = self._anchor_for(sym, day)
+        if prev is None:
             return None, None
         dd = price - prev
         dc = dd / prev * 100.0
@@ -725,14 +754,20 @@ class QuoteHub:
         Any other row (an older session, a pre-market or mid-session or
         after-the-close print of the prior session, a clock fault) sets
         nothing and never overwrites a valid anchor; the anchor then waits for
-        a target-session row's previousClose. (a) supersedes (b). A new or
-        changed anchor re-prices the retained WS quote of that session
-        (Codex R-02)."""
+        a target-session row's previousClose. (a) supersedes (b). A row dated
+        the target session but stamped at or after its regular close is not
+        (a) evidence (fix/after-close-day-change: its previousClose can be a
+        late price of that same session). A new or changed anchor re-prices
+        the retained quote of that session (Codex R-02); the anchor it
+        replaces, when it was for the session before, is kept for the quote
+        of that session still on the board."""
         if ts is None:
             return
         target = target_session(now or datetime.now(timezone.utc))
         row_day = _ny_day(ts)
         if row_day == target:
+            if _market.us_row_after_close(ts):
+                return  # fix/after-close-day-change: not evidence of the previous close
             how, prev = "a", _f(row.get("previousClose"))
         elif row_day == cal.previous_trading_day(target):
             bounds = cal.session_bounds(row_day)
@@ -754,15 +789,18 @@ class QuoteHub:
         self._prev_close_how[sym] = (how, ts)
         if kept == (prev, target):
             return
+        if kept is not None and kept[1] < target:
+            self._held_close[sym] = kept
         self._prev_close[sym] = (prev, target)
-        self._reprice_ws(sym)
+        self._reprice(sym)
 
-    def _reprice_ws(self, sym: str) -> None:
+    def _reprice(self, sym: str) -> None:
         """Codex R-02: when a symbol's anchor is set or changes, recompute the
-        day change of its retained WS quote for that session from the quote's
-        own price, keeping its price and timestamp, and send it again."""
+        day change of its retained US quote (a WS tick or a REST row) for that
+        session from the quote's own price, keeping its price and timestamp,
+        and send it again."""
         q = self.quotes.get(sym)
-        if not q or q.get("src") != "ws" or self._feed_of(sym) != "us":
+        if not q or q.get("src") not in ("ws", "rest") or self._feed_of(sym) != "us":
             return
         price = _f(q.get("p"))
         if price is None or q.get("t") is None:
@@ -812,11 +850,18 @@ class QuoteHub:
         if live and live.get("src") == "ws" and ts is not None and live.get("t"):
             if live["t"] >= ts * 1000.0:
                 return
+        if self._feed_of(sym) == "us":
+            # fix/after-close-day-change: the relay's own arithmetic against the
+            # previous close of the row's session, as for a US tick; null
+            # without one (the daily-bar backfill then supplies it).
+            dc, dd = self._day_change(sym, price, ts * 1000.0) if ts is not None else (None, None)
+        else:
+            dc, dd = _f(row.get("change_p")), _f(row.get("change"))
         self._update(sym, {
             "s": sym,
             "p": price,
-            "dc": _f(row.get("change_p")),
-            "dd": _f(row.get("change")),
+            "dc": dc,
+            "dd": dd,
             "t": ts * 1000.0 if ts is not None else None,
             "delayed": delayed,
             "src": "rest",
@@ -872,6 +917,61 @@ class QuoteHub:
                         self._store_rest_quote(row, delayed=True)
         except Exception as exc:  # noqa: BLE001
             log.warning("REST seed for %s failed: %s", symbols[:3], self._redact(str(exc)))
+        await self._backfill_anchors()
+
+    def _set_backfilled_anchor(self, sym: str, session: date, prev: float, now: datetime | None = None) -> bool:
+        """Keep a previous close read from the daily bars FOR `session`, unless
+        the relay already holds one for it; re-price the quote of that
+        session. The target session's anchor is replaced by any later (a) or
+        (b) row; an earlier session's is kept until the target moves on."""
+        if not (math.isfinite(prev) and prev > 0) or self._anchor_for(sym, session) is not None:
+            return False
+        target = target_session(now or datetime.now(timezone.utc))
+        if session == target:
+            kept = self._prev_close.get(sym)
+            if kept is not None and kept[1] < target:
+                self._held_close[sym] = kept
+            self._prev_close[sym] = (prev, session)
+            self._prev_close_how[sym] = ("e", 0.0)
+        elif session < target:
+            self._held_close[sym] = (prev, session)
+        else:
+            return False
+        self._reprice(sym)
+        return True
+
+    async def _backfill_anchors(self, now: datetime | None = None) -> None:
+        """fix/after-close-day-change: for each US quote on the board whose
+        session has no previous close in the relay (a restart after the close,
+        or before the open with the last session's close on the board), read
+        the close of the session before it from EODHD's daily bars, once per
+        symbol and session (again after BACKFILL_RETRY_S on a failure or a
+        miss)."""
+        if not self.token:
+            return
+        mono = time.monotonic()
+        for key in [k for k, at in self._backfill_tried.items() if mono - at > 86400.0]:
+            self._backfill_tried.pop(key, None)
+        for sym, q in list(self.quotes.items()):
+            if self._feed_of(sym) != "us" or q.get("src") not in ("ws", "rest") or q.get("dc") is not None or q.get("t") is None:
+                continue
+            session = _ny_day(q["t"] / 1000.0)
+            if not cal.is_trading_day(session) or self._anchor_for(sym, session) is not None:
+                continue
+            tried = self._backfill_tried.get((sym, session))
+            if tried is not None and mono - tried < BACKFILL_RETRY_S:
+                continue
+            self._backfill_tried[(sym, session)] = mono
+            codes = self._rest_tickers([sym])
+            if not codes:
+                continue
+            try:
+                prev = await asyncio.to_thread(_market.previous_close, codes[0], session)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("previous close for %s (%s) unavailable: %s", sym, session, self._redact(str(exc)))
+                continue
+            if prev is not None and self._set_backfilled_anchor(sym, session, prev, now):
+                self.stats["us_anchor_backfills"] += 1
 
     async def _seed_loop(self) -> None:
         """Populate every symbol from the delayed REST endpoint at startup,

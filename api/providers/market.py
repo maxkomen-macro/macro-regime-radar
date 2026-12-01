@@ -18,6 +18,7 @@ single-flight with TTL and size limits, and nothing here writes to SQLite.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -25,6 +26,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from api import calendar as cal
 from api.providers import eodhd as eod
 from api.providers import finnhub as fh
 from api.providers import quota
@@ -127,7 +129,7 @@ def _executor() -> ThreadPoolExecutor:
 
 
 def clear_caches() -> None:
-    for c in (_search_cache, _identity_cache, _profile_cache, _candles_cache, _actions_cache, _exp_cache, _chain_cache, _ticks_cache, _fundamentals_cache, _daily_cache):
+    for c in (_search_cache, _identity_cache, _profile_cache, _candles_cache, _actions_cache, _exp_cache, _chain_cache, _ticks_cache, _fundamentals_cache, _daily_cache, _prev_close_cache):
         c.clear()
     # the Options Finder's (design F3): its chain windows
     _window_cache.clear()
@@ -593,6 +595,72 @@ def _fundamentals(inst: Instrument, type_word: str | None = None) -> tuple[dict,
     return entry["fields"], entry["status"]
 
 
+# ── previous regular-session close (fix/after-close-day-change) ───────────────
+# EODHD's delayed real-time row for a US listing, once it is stamped at or
+# after the session's regular close, can carry a previousClose (and so a
+# change / change_p) that is not the prior session's close: on Dec 1 2026 the
+# 16:00 ET rows of SPY, QQQ, TSLA and others read a previousClose within a few
+# tenths of a percent of that day's own close, so the tape showed about 0% on
+# days that moved 1–3%. A row stamped inside the session carries the right one. For a close-stamped row
+# the day change is therefore taken against EODHD's own daily bar for the
+# session before (its raw close, the same unadjusted basis as previousClose).
+
+_prev_close_cache = KeyedTTLCache(12 * 3600.0, 512)
+
+
+def us_row_after_close(ts: float | None) -> bool:
+    """Whether a US real-time row stamped `ts` (epoch seconds) is stamped at or
+    after its own New York session's regular close (early closes included), or
+    on a day with no session: the rows whose previousClose is not trusted."""
+    if ts is None:
+        return False
+    day = datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(cal.NY).date()
+    bounds = cal.session_bounds(day)
+    return bounds is None or ts >= bounds[1].timestamp()
+
+
+def previous_close(eodhd_code: str, session: date) -> float | None:
+    """The raw close of the trading session before `session` from EODHD's daily
+    bars (`close`, not `adjusted_close`), or None when EODHD has no bar dated
+    exactly that session. Only a found close is cached (12 h): a miss is asked
+    again next time. Raises ProviderError like any EODHD call."""
+    prior = cal.previous_trading_day(session)
+    key = f"{eodhd_code.upper()}|{prior.isoformat()}"
+    hit, age = _prev_close_cache.peek(key), _prev_close_cache.age(key)
+    if hit is not None and age is not None and age <= _prev_close_cache.ttl:
+        return hit
+    rows = _with_slot(lambda: client().eod(eodhd_code, from_=(prior - timedelta(days=7)).isoformat(), to=prior.isoformat(), period="d"))
+    for r in rows:
+        if str(r.get("date") or "")[:10] != prior.isoformat():
+            continue
+        close = _f(r.get("close"))
+        if close is not None and close > 0:
+            _prev_close_cache.put(key, close)
+            return close
+    return None
+
+
+def _us_day_change(inst: Instrument, row: dict, last: float) -> tuple[float | None, float | None]:
+    """(previous close, day change %) for a profile row: EODHD's own inside the
+    session; for a US row stamped at or after the close, against the prior
+    session's daily close (None, None when that cannot be read)."""
+    ts = _f(row.get("timestamp"))
+    if not inst.is_us_equity or not us_row_after_close(ts):
+        return _f(row.get("previousClose")), _f(row.get("change_p"))
+    session = datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(cal.NY).date()  # type: ignore[arg-type]
+    if not cal.is_trading_day(session):
+        return None, None
+    try:
+        prev = previous_close(inst.eodhd, session)
+    except ProviderError as exc:
+        log.warning("previous close for %s unavailable: %s", inst.canonical, exc.kind)
+        return None, None
+    if prev is None:
+        return None, None
+    dc = (last - prev) / prev * 100.0
+    return prev, (round(dc, 4) if math.isfinite(dc) else None)
+
+
 # ── profile (quote + fundamentals) ────────────────────────────────────────────
 
 
@@ -624,6 +692,7 @@ def profile(symbol: str) -> dict:
         if last is None or str(row.get("code", "")).upper() != inst.eodhd.upper():
             raise UnknownSymbol(eod.PROVIDER, f"EODHD has no quote for '{inst.canonical}'.")
         entitlements.record_live("realtime", True, 200, "ok")
+        prev_close, day_change_pct = _us_day_change(inst, row, last)
         try:
             ident = ident_future.result(timeout=c.timeout * (c.max_retries + 1) + 2.0)
         except Exception:  # noqa: BLE001 — identity is decoration; the quote stands without it
@@ -637,8 +706,8 @@ def profile(symbol: str) -> dict:
             "sector": None,
             "industry": None,
             "last": last,
-            "prev_close": _f(row.get("previousClose")),
-            "day_change_pct": _f(row.get("change_p")),
+            "prev_close": prev_close,
+            "day_change_pct": day_change_pct,
             "day_low": _f(row.get("low")),
             "day_high": _f(row.get("high")),
             "year_low": None,

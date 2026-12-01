@@ -1,0 +1,326 @@
+"""After-close day change on the US tape and the single-name quote
+(fix/after-close-day-change, site audit 2026-12-01 item 1).
+
+EODHD's delayed real-time row for a US listing, once stamped at the regular
+close, can carry a previousClose (and change / change_p) that is a late price
+of that same session rather than the prior session's close. On Dec 1 2026 the
+tape showed about 0% for names that had moved 1–3% from the close until the
+next open. The relay now prices every US REST row against its own previous
+close for the row's session (as it already priced US ticks), refuses a
+close-stamped row as evidence of that close, keeps the previous session's
+anchor past midnight for the closing quote still on the board, and after a
+restart reads the missing close from EODHD's daily bars. The profile (the
+single-name panel's quote after hours) does the same through the daily bars.
+
+All prices are invented (SYN-style round numbers), not market data. Dec 1
+2026 is a Tuesday, Nov 30 a Monday; EST is UTC−5, so the regular session is
+14:30–21:00 UTC. Nov 27 2026 closes early at 13:00 ET (18:00 UTC).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from datetime import date, datetime, timezone
+
+import httpx
+import pytest
+
+from api import stream
+from api.providers import cache as cache_mod
+from api.providers import entitlements
+from api.providers import eodhd as eod
+from api.providers import market
+from api.providers.errors import ProviderUnavailable
+
+TOKEN = "tok-not-a-real-token"
+
+TUE = date(2026, 12, 1)
+WED = date(2026, 12, 2)
+MON_CLOSE = 100.0  # Nov 30 close: the previous close FOR Dec 1
+TUE_CLOSE = 102.5  # Dec 1 official close: +2.5%
+BAD_PREV = 102.6  # what a close-stamped row reports as previousClose
+
+
+def _utc(y, m, d, hh, mm=0, ss=0) -> datetime:
+    return datetime(y, m, d, hh, mm, ss, tzinfo=timezone.utc)
+
+
+def _ms(dt: datetime) -> int:
+    return int(dt.timestamp() * 1000)
+
+
+IN_SESSION_ROW = _utc(2026, 12, 1, 20, 45)  # 15:45 ET Tue
+LAST_TICK = _utc(2026, 12, 1, 20, 59, 58)  # 15:59:58 ET
+CLOSE = _utc(2026, 12, 1, 21)  # 16:00:00 ET, the stamp EODHD puts on its after-close rows
+EVENING = _utc(2026, 12, 1, 22)  # 17:00 ET Tue
+AFTER_MIDNIGHT = _utc(2026, 12, 2, 5, 30)  # 00:30 ET Wed
+WED_PRE = _utc(2026, 12, 2, 12)  # 07:00 ET Wed
+WED_OPEN_TICK = _utc(2026, 12, 2, 14, 31)  # 09:31 ET Wed
+
+
+def _hub() -> stream.QuoteHub:
+    h = stream.QuoteHub()
+    h.token = "sekrit-token-value"
+    return h
+
+
+def _row(sym: str, close: float, prev: float, at: datetime) -> dict:
+    """An EODHD /real-time row: change and change_p are against its own previousClose."""
+    return {
+        "code": f"{sym}.US",
+        "timestamp": int(at.timestamp()),
+        "gmtoffset": 0,
+        "close": close,
+        "previousClose": prev,
+        "change": round(close - prev, 4),
+        "change_p": round((close - prev) / prev * 100, 4),
+    }
+
+
+def _tick(sym: str, p: float, at: datetime, ms: str = "open") -> dict:
+    return {"s": sym, "p": p, "c": [], "v": 100, "dp": False, "ms": ms, "t": _ms(at)}
+
+
+def _through_the_session(h: stream.QuoteHub) -> None:
+    """The relay up all day: an in-session row (right previousClose), then ticks to 15:59:58."""
+    h._store_rest_quote(_row("SPY", 101.0, MON_CLOSE, IN_SESSION_ROW), delayed=True, now=IN_SESSION_ROW)
+    h._handle_tick("us", _tick("SPY", 102.4, LAST_TICK))
+    assert h.quotes["SPY"]["dc"] == pytest.approx(2.4)
+
+
+# ── the relay ──────────────────────────────────────────────────────────────
+
+
+def test_the_close_stamped_row_keeps_the_sessions_day_change_all_evening():
+    """The audit's case: the 16:00 row replaces the 15:59 tick with the official
+    close, and its day change is the relay's against Monday's close, not
+    EODHD's (−0.0975%), on every re-poll of the evening."""
+    h = _hub()
+    _through_the_session(h)
+    for now, prev in ((_utc(2026, 12, 1, 21, 20), BAD_PREV), (EVENING, TUE_CLOSE), (_utc(2026, 12, 1, 23, 30), BAD_PREV)):
+        h._store_rest_quote(_row("SPY", TUE_CLOSE, prev, CLOSE), delayed=True, now=now)
+        q = h.quotes["SPY"]
+        assert (q["p"], q["src"], q["t"]) == (TUE_CLOSE, "rest", _ms(CLOSE))
+        assert q["dc"] == pytest.approx(2.5) and q["dd"] == pytest.approx(2.5)
+        assert h._prev_close["SPY"] == (MON_CLOSE, TUE)  # the anchor is never taken from those rows
+
+
+def test_overnight_the_closing_quote_keeps_its_day_change_and_the_open_reads_tuesdays_close():
+    h = _hub()
+    _through_the_session(h)
+    h._store_rest_quote(_row("SPY", TUE_CLOSE, BAD_PREV, CLOSE), delayed=True, now=EVENING)
+    # After midnight the target is Wednesday: Tuesday's close-stamped row is its (b) evidence,
+    # and Monday's close is kept for the Tuesday quote still on the board.
+    h._store_rest_quote(_row("SPY", TUE_CLOSE, BAD_PREV, CLOSE), delayed=True, now=AFTER_MIDNIGHT)
+    assert h._prev_close["SPY"] == (TUE_CLOSE, WED)
+    assert h._held_close["SPY"] == (MON_CLOSE, TUE)
+    assert h.quotes["SPY"]["dc"] == pytest.approx(2.5) and h.quotes["SPY"]["p"] == TUE_CLOSE
+    # A pre-market row dated Wednesday is held off the board (R-04) and anchors Wednesday (rule a).
+    h._store_rest_quote(_row("SPY", 103.0, TUE_CLOSE, WED_PRE), delayed=True, now=WED_PRE)
+    assert h.quotes["SPY"]["p"] == TUE_CLOSE and h.quotes["SPY"]["dc"] == pytest.approx(2.5)
+    h._handle_tick("us", _tick("SPY", 103.525, WED_OPEN_TICK))
+    assert h.quotes["SPY"]["dc"] == pytest.approx(1.0) and h.quotes["SPY"]["dd"] == pytest.approx(1.025)
+
+
+def test_an_in_session_row_is_priced_exactly_as_eodhd_prices_it():
+    """Inside the session the row's own previousClose is the anchor, so the relay's
+    arithmetic equals EODHD's change_p (no change for in-session quotes)."""
+    h = _hub()
+    row = _row("QQQ", 101.37, 99.81, IN_SESSION_ROW)
+    h._store_rest_quote(row, delayed=True, now=IN_SESSION_ROW)
+    assert h.quotes["QQQ"]["dc"] == pytest.approx(row["change_p"]) and h.quotes["QQQ"]["dd"] == pytest.approx(row["change"])
+
+
+def test_an_early_close_row_at_1300_is_not_evidence_of_the_previous_close():
+    """Fri Nov 27 2026 closes at 13:00 ET: the 13:00 row does not anchor; a 12:45 row does,
+    and the 13:00 quote that follows it is priced against that anchor."""
+    friday = date(2026, 11, 27)
+    after = _utc(2026, 11, 27, 18, 30)
+    h = _hub()
+    h._store_rest_quote(_row("SPY", 101.0, 99.0, _utc(2026, 11, 27, 18)), delayed=True, now=after)
+    assert "SPY" not in h._prev_close and h.quotes["SPY"]["dc"] is None
+    h = _hub()
+    h._store_rest_quote(_row("SPY", 100.5, MON_CLOSE, _utc(2026, 11, 27, 17, 45)), delayed=True, now=after)
+    h._store_rest_quote(_row("SPY", 101.0, 99.0, _utc(2026, 11, 27, 18)), delayed=True, now=after)
+    assert h._prev_close["SPY"] == (MON_CLOSE, friday)
+    assert h.quotes["SPY"]["p"] == 101.0 and h.quotes["SPY"]["dc"] == pytest.approx(1.0)
+
+
+def test_vix_and_crypto_rest_rows_keep_eodhds_own_change():
+    h = _hub()
+    h._store_rest_quote({"code": "VIX.INDX", "close": 18.0, "previousClose": 20.0, "change": -2.0, "change_p": -10.0, "timestamp": int(CLOSE.timestamp())}, delayed=True, now=EVENING)
+    h._store_rest_quote({"code": "BTC-USD.CC", "close": 50_500.0, "previousClose": 50_000.0, "change": 500.0, "change_p": 1.0, "timestamp": int(EVENING.timestamp())}, delayed=True, now=EVENING)
+    assert h.quotes["VIX"]["dc"] == pytest.approx(-10.0) and h.quotes["BTC-USD"]["dc"] == pytest.approx(1.0)
+
+
+class _Bars:
+    """Stand-in for market.previous_close: (code, session) → close, or an exception."""
+
+    def __init__(self, answers: dict) -> None:
+        self.answers = answers
+        self.calls: list[tuple[str, date]] = []
+
+    def __call__(self, code: str, session: date):
+        self.calls.append((code, session))
+        a = self.answers.get((code, session))
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+
+def test_a_restart_in_the_evening_reads_the_missing_close_from_the_daily_bars(monkeypatch):
+    bars = _Bars({("SPY.US", TUE): MON_CLOSE})
+    monkeypatch.setattr(stream._market, "previous_close", bars)
+    h = _hub()
+    h._store_rest_quote(_row("SPY", TUE_CLOSE, BAD_PREV, CLOSE), delayed=True, now=EVENING)
+    assert h.quotes["SPY"]["p"] == TUE_CLOSE
+    assert h.quotes["SPY"]["dc"] is None and h.quotes["SPY"]["dd"] is None  # never EODHD's −0.0975%
+    assert "SPY" not in h._prev_close
+    h._dirty.clear()
+    asyncio.run(h._backfill_anchors(now=EVENING))
+    assert bars.calls == [("SPY.US", TUE)]
+    assert h._prev_close["SPY"] == (MON_CLOSE, TUE) and h._prev_close_how["SPY"] == ("e", 0.0)
+    assert h.quotes["SPY"]["dc"] == pytest.approx(2.5) and h.quotes["SPY"]["dd"] == pytest.approx(2.5)
+    assert "SPY" in h._dirty and h.stats["us_anchor_backfills"] == 1
+    # Priced now: the next seed cycle asks nothing.
+    asyncio.run(h._backfill_anchors(now=EVENING))
+    assert len(bars.calls) == 1
+    # Later rows keep the price: the next close-stamped row is priced against the backfilled close.
+    h._store_rest_quote(_row("SPY", TUE_CLOSE, TUE_CLOSE, CLOSE), delayed=True, now=_utc(2026, 12, 1, 23))
+    assert h.quotes["SPY"]["dc"] == pytest.approx(2.5)
+
+
+def test_a_restart_before_the_open_prices_yesterdays_close_and_keeps_todays_anchor(monkeypatch):
+    bars = _Bars({("SPY.US", TUE): MON_CLOSE})
+    monkeypatch.setattr(stream._market, "previous_close", bars)
+    h = _hub()
+    h._store_rest_quote(_row("SPY", TUE_CLOSE, BAD_PREV, CLOSE), delayed=True, now=WED_PRE)
+    assert h._prev_close["SPY"] == (TUE_CLOSE, WED)  # rule (b): Tuesday's close for Wednesday
+    assert h.quotes["SPY"]["dc"] is None
+    asyncio.run(h._backfill_anchors(now=WED_PRE))
+    assert h._held_close["SPY"] == (MON_CLOSE, TUE) and h._prev_close["SPY"] == (TUE_CLOSE, WED)
+    assert h.quotes["SPY"]["dc"] == pytest.approx(2.5)
+    h._handle_tick("us", _tick("SPY", 103.525, WED_OPEN_TICK))
+    assert h.quotes["SPY"]["dc"] == pytest.approx(1.0)
+
+
+def test_a_failed_or_empty_daily_bar_read_leaves_the_dash_and_waits_before_asking_again(monkeypatch):
+    bars = _Bars({("SPY.US", TUE): ProviderUnavailable("eodhd", "down"), ("QQQ.US", TUE): None})
+    monkeypatch.setattr(stream._market, "previous_close", bars)
+    clock = {"t": 1_000.0}
+    monkeypatch.setattr(stream.time, "monotonic", lambda: clock["t"])
+    h = _hub()
+    for sym in ("SPY", "QQQ"):
+        h._store_rest_quote(_row(sym, TUE_CLOSE, BAD_PREV, CLOSE), delayed=True, now=EVENING)
+    asyncio.run(h._backfill_anchors(now=EVENING))
+    assert sorted(bars.calls) == [("QQQ.US", TUE), ("SPY.US", TUE)]
+    assert h.quotes["SPY"]["dc"] is None and h.quotes["QQQ"]["dc"] is None and h.stats["us_anchor_backfills"] == 0
+    clock["t"] += stream.BACKFILL_RETRY_S - 1
+    asyncio.run(h._backfill_anchors(now=EVENING))
+    assert len(bars.calls) == 2
+    clock["t"] += 2
+    bars.answers[("SPY.US", TUE)] = MON_CLOSE
+    asyncio.run(h._backfill_anchors(now=EVENING))
+    assert len(bars.calls) == 4 and h.quotes["SPY"]["dc"] == pytest.approx(2.5) and h.quotes["QQQ"]["dc"] is None
+
+
+def test_the_backfill_never_overrides_an_anchor_from_the_feed(monkeypatch):
+    bars = _Bars({("SPY.US", TUE): 50.0})
+    monkeypatch.setattr(stream._market, "previous_close", bars)
+    h = _hub()
+    _through_the_session(h)
+    h._store_rest_quote(_row("SPY", TUE_CLOSE, BAD_PREV, CLOSE), delayed=True, now=EVENING)
+    asyncio.run(h._backfill_anchors(now=EVENING))
+    assert bars.calls == [] and h._prev_close["SPY"] == (MON_CLOSE, TUE)
+    assert h._set_backfilled_anchor("SPY", TUE, 50.0, now=EVENING) is False
+    assert h.quotes["SPY"]["dc"] == pytest.approx(2.5)
+
+
+def test_the_seed_cycle_runs_the_backfill(monkeypatch):
+    bars = _Bars({("SPY.US", TUE): MON_CLOSE})
+    monkeypatch.setattr(stream._market, "previous_close", bars)
+    h = _hub()
+
+    async def fake_fetch(_client, tickers):
+        return [_row(t.split(".")[0], TUE_CLOSE, BAD_PREV, CLOSE) for t in tickers]
+
+    monkeypatch.setattr(h, "_fetch_rest", fake_fetch)
+    monkeypatch.setattr(stream, "target_session", lambda now: TUE)
+    asyncio.run(h._seed_symbols(["SPY"]))
+    assert bars.calls == [("SPY.US", TUE)] and h.quotes["SPY"]["dc"] == pytest.approx(2.5)
+
+
+# ── the single-name quote (profile) ────────────────────────────────────────
+
+
+@pytest.fixture()
+def upstream(monkeypatch):
+    calls: list[str] = []
+    script: dict[str, tuple[int, object]] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        assert request.url.params.get("api_token") == TOKEN
+        for prefix, (status, body) in script.items():
+            if request.url.path.startswith(prefix):
+                if isinstance(body, (dict, list)):
+                    return httpx.Response(status, json=body, request=request)
+                return httpx.Response(status, text=str(body), request=request)
+        return httpx.Response(404, json={"message": "not found"}, request=request)
+
+    monkeypatch.setattr(eod, "_bucket", cache_mod.TokenBucket(rate=10_000, burst=100_000))
+    monkeypatch.setattr(eod.time, "sleep", lambda s: None)
+    market.set_client_for_tests(eod.EodhdClient(TOKEN, timeout=1.0, max_retries=0, transport=httpx.MockTransport(handler)))
+    entitlements.reset_for_tests()
+    monkeypatch.setattr(market.yf, "daily_closes", lambda *a, **k: pytest.fail("yfinance reached from an on-demand lookup"))
+    monkeypatch.setitem(sys.modules, "yfinance", None)
+    script["/api/search/SYN"] = (200, [{"Code": "SYN", "Exchange": "US", "Name": "Synthetic Co", "Type": "Common Stock", "Country": "USA", "Currency": "USD"}])
+    yield script, calls
+    market.set_client_for_tests(None)
+    entitlements.reset_for_tests()
+
+
+def _bars(*pairs):
+    return [{"date": d, "open": c, "high": c, "low": c, "close": c, "adjusted_close": c / 2, "volume": 1} for d, c in pairs]
+
+
+def test_profile_prices_a_close_stamped_row_against_the_prior_sessions_daily_close(upstream):
+    script, calls = upstream
+    script["/api/real-time/SYN.US"] = (200, _row("SYN", TUE_CLOSE, BAD_PREV, CLOSE))
+    # The daily bars already hold Tuesday's own bar: the prior session's (Monday's) raw close is used.
+    script["/api/eod/SYN.US"] = (200, _bars(("2026-11-27", 98.0), ("2026-11-30", MON_CLOSE), ("2026-12-01", TUE_CLOSE)))
+    p = market.profile("SYN")
+    assert p["last"] == TUE_CLOSE and p["prev_close"] == MON_CLOSE and p["day_change_pct"] == pytest.approx(2.5)
+    assert p["market_ts"] == "2026-12-01T21:00:00Z"
+    assert calls.count("/api/eod/SYN.US") == 1
+    # The close is cached for the session: the next profile asks the quote again, not the bars.
+    market._profile_cache.clear()
+    market.profile("SYN")
+    assert calls.count("/api/eod/SYN.US") == 1 and calls.count("/api/real-time/SYN.US") == 2
+
+
+def test_profile_in_session_keeps_eodhds_own_change_and_reads_no_bars(upstream):
+    script, calls = upstream
+    script["/api/real-time/SYN.US"] = (200, _row("SYN", 101.0, MON_CLOSE, IN_SESSION_ROW))
+    p = market.profile("SYN")
+    assert p["prev_close"] == MON_CLOSE and p["day_change_pct"] == pytest.approx(1.0)
+    assert "/api/eod/SYN.US" not in calls
+
+
+@pytest.mark.parametrize("bars_answer", [(200, []), (200, [{"date": "2026-11-27", "close": 98.0}]), (503, "down")])
+def test_profile_without_the_prior_close_states_no_change_rather_than_eodhds(upstream, bars_answer):
+    script, _calls = upstream
+    script["/api/real-time/SYN.US"] = (200, _row("SYN", TUE_CLOSE, BAD_PREV, CLOSE))
+    script["/api/eod/SYN.US"] = bars_answer
+    p = market.profile("SYN")
+    assert p["last"] == TUE_CLOSE and p["prev_close"] is None and p["day_change_pct"] is None
+
+
+def test_us_row_after_close_bounds():
+    assert market.us_row_after_close(CLOSE.timestamp()) is True
+    assert market.us_row_after_close(_utc(2026, 12, 1, 20, 59, 59).timestamp()) is False
+    assert market.us_row_after_close(_utc(2026, 11, 27, 18).timestamp()) is True  # early close 13:00 ET
+    assert market.us_row_after_close(_utc(2026, 11, 27, 17, 59).timestamp()) is False
+    assert market.us_row_after_close(_utc(2026, 11, 28, 15).timestamp()) is True  # a Saturday
+    assert market.us_row_after_close(None) is False
