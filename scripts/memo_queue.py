@@ -275,7 +275,8 @@ def in_week(key: str, d: date) -> bool:
     the week's Monday", and Monday has one full cron: a failed Monday run (2026-W48) or
     one GitHub started on Tuesday (2026-W49, created 2026-12-01 00:07 UTC) left the week
     with no source for good."""
-    return monday(key) <= d < monday(key) + timedelta(days=7)
+    monday(key)   # an invalid key raises, as everywhere else
+    return week_key(d) == key
 
 
 def expected_weekly(started: date, start: date | None = None) -> list[str]:

@@ -1195,6 +1195,8 @@ def test_in_week_runs_monday_through_sunday_utc():
     assert not mq.in_week("2026-W49", date(2026, 11, 29)) and not mq.in_week("2026-W49", date(2026, 12, 7))
     # week 53 crosses the year: its Sunday is in 2027
     assert mq.in_week("2026-W53", date(2027, 1, 3)) and not mq.in_week("2026-W53", date(2027, 1, 4))
+    # the last ISO week the calendar can name: membership without date arithmetic (Codex DR-01)
+    assert mq.in_week("9999-W52", date(9999, 12, 31)) and not mq.in_week("9999-W52", date(9999, 12, 26))
     with pytest.raises(ValueError):
         mq.in_week("2026-W54", date(2026, 12, 28))
 
