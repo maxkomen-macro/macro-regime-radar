@@ -20,6 +20,30 @@
       "state": "sent",
       "tries": 1,
       "updated_at": "2026-11-16T21:10:32Z"
+    },
+    "2026-W48": {
+      "memo_run_id": null,
+      "note": "skipped by the owner (Max, 2026-12-01): no validated full refresh started on the week's Monday (run #2499 failed validation on the credit-stress dating bug), so the week never had a source; not sent late",
+      "output_artifact": null,
+      "overrides": [],
+      "paid_generation": null,
+      "run_attempt": null,
+      "source": null,
+      "state": "skipped",
+      "tries": 0,
+      "updated_at": "2026-12-01T22:00:00Z"
+    },
+    "2026-W49": {
+      "memo_run_id": null,
+      "note": "skipped by the owner (Max, 2026-12-01): the week's Monday full refresh started late on Tuesday 2026-12-01 00:07 UTC, so under the Monday-only rule the week never had a source; not sent late",
+      "output_artifact": null,
+      "overrides": [],
+      "paid_generation": null,
+      "run_attempt": null,
+      "source": null,
+      "state": "skipped",
+      "tries": 0,
+      "updated_at": "2026-12-01T22:00:00Z"
     }
   },
   "kind": "weekly",

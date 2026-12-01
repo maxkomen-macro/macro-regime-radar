@@ -1180,3 +1180,119 @@ def test_an_attempt_without_metadata_validated_after_the_31_day_cutoff_hides_not
         assert rec["state"] == "blocked" and "run 290 attempt 2" in rec["reason"]
     else:
         assert got.unknown == [] and rec["state"] == "source" and rec["origin_run_id"] == 400
+
+
+# ── weekly eligibility: any day of the week (Max, 2026-12-01) ────────────────
+#
+# A week's source is the first validated full refresh whose refresh job started in that
+# week, Monday through Sunday UTC. Under the Monday-only rule a failed Monday run (W48,
+# Refresh Data #2499) or one GitHub started on Tuesday (W49, created 2026-12-01 00:07 UTC)
+# left the week without a source for good, and every weekly run ended green holding it.
+
+
+def test_in_week_runs_monday_through_sunday_utc():
+    assert mq.in_week("2026-W49", date(2026, 11, 30)) and mq.in_week("2026-W49", date(2026, 12, 6))
+    assert not mq.in_week("2026-W49", date(2026, 11, 29)) and not mq.in_week("2026-W49", date(2026, 12, 7))
+    # week 53 crosses the year: its Sunday is in 2027
+    assert mq.in_week("2026-W53", date(2027, 1, 3)) and not mq.in_week("2026-W53", date(2027, 1, 4))
+    with pytest.raises(ValueError):
+        mq.in_week("2026-W54", date(2026, 12, 28))
+
+
+DB690, DB700, DB710 = b"invented db 690", b"invented db 700", b"invented db 710"
+
+
+def _late_week_scenario():
+    """No full refresh starts on Monday 2026-11-30. Run 690 starts Sunday 11-29 23:50 and validates
+    after midnight; run 700 starts Tuesday 12-01 00:07 (the late Monday cron); this run 710 starts
+    Thursday 12-03."""
+    api = FakeApi()
+    m690 = meta(690, started=utc(2026, 11, 29, 23, 50), validated=utc(2026, 11, 30, 0, 40),
+                covered=(date(2026, 11, 27),), newest=date(2026, 11, 27), db=hashlib.sha256(DB690).hexdigest())
+    m700 = meta(700, started=utc(2026, 12, 1, 0, 7), validated=utc(2026, 12, 1, 1, 0),
+                covered=(date(2026, 11, 30),), newest=date(2026, 11, 30), db=hashlib.sha256(DB700).hexdigest())
+    own = meta(710, started=utc(2026, 12, 3, 0, 23), validated=utc(2026, 12, 3, 1, 0),
+               covered=(date(2026, 12, 2),), newest=date(2026, 12, 2), db=hashlib.sha256(DB710).hexdigest())
+    api.add_run(690, utc(2026, 11, 29, 23, 49), utc(2026, 11, 30, 0, 45))
+    api.add_run(700, utc(2026, 12, 1, 0, 7), utc(2026, 12, 1, 1, 5))
+    api.add_run(710, utc(2026, 12, 3, 0, 22), utc(2026, 12, 3, 1, 5), status="in_progress", conclusion=None)
+    for m, db in ((m690, DB690), (m700, DB700), (own, DB710)):
+        api.add_meta(m)
+        api.add_db(m, db)
+    return api, m690, m700, own
+
+
+def test_a_week_whose_monday_run_is_late_takes_the_first_refresh_started_that_week():
+    api, m690, m700, own = _late_week_scenario()
+    got = mq.discover(api, FakeStore(), own, utc(2026, 11, 23), utc(2026, 12, 3, 1, 10))
+    # W49: the Tuesday 00:07 run is first; this Thursday run validated later and is not chosen
+    w49 = mq.decide_key("weekly", "2026-W49", got, api, own)
+    assert w49 == mq._source(m700, date(2026, 11, 30))
+    # W48: a run started on its Sunday counts for it, though it validated on W49's Monday
+    w48 = mq.decide_key("weekly", "2026-W48", got, api, own)
+    assert w48 == mq._source(m690, date(2026, 11, 27))
+    # and it is never a source for the next week, nor is a run started next week one for this
+    assert mq.decide_key("weekly", "2026-W50", got, api, own) is None
+
+
+def test_the_first_refresh_of_the_week_is_its_source_when_it_is_this_run():
+    api, m690, m700, own = _late_week_scenario()
+    api.artifacts = [a for a in api.artifacts if a["workflow_run"]["id"] != 700]
+    api.runs.pop(700)
+    got = mq.discover(api, FakeStore(), own, utc(2026, 11, 30), utc(2026, 12, 3, 1, 10))
+    assert mq.decide_key("weekly", "2026-W49", got, api, own) == mq._source(own, date(2026, 12, 2))
+
+
+def test_an_attempt_without_metadata_started_midweek_blocks_that_week_only():
+    api, m690, m700, own = _late_week_scenario()
+    legacy = "f" * 40
+    api.add_run(695, utc(2026, 11, 30, 18, 0), utc(2026, 11, 30, 23, 30), head_sha=legacy)
+    # started Monday 11-30 18:05, validated 23:00: before run 700, so W49's first source is unknown
+    api.jobs[(695, 1)] = refresh_job(695, 1, utc(2026, 11, 30, 18, 5), utc(2026, 11, 30, 23, 0),
+                                     utc(2026, 11, 30, 23, 5), legacy=True)
+    got = mq.discover(api, FakeStore({legacy: False}), own, utc(2026, 11, 23), utc(2026, 12, 3, 1, 10))
+    assert [(u.run_id, u.attempt) for u in got.unknown] == [(695, 1)]
+    u = got.unknown[0]
+    assert u.eligible("weekly", "2026-W49") and not u.eligible("weekly", "2026-W48")
+    rec = mq.decide_key("weekly", "2026-W49", got, api, own)
+    assert rec["state"] == "blocked" and "run 695 attempt 1" in rec["reason"]
+    assert mq.decide_key("weekly", "2026-W48", got, api, own)["origin_run_id"] == 690
+    # the same attempt started on a Wednesday is still in W49 and still blocks it
+    wed = mq.UnknownAttempt(695, 1, utc(2026, 12, 2, 9, 0), utc(2026, 11, 30, 23), utc(2026, 11, 30, 23, 5))
+    assert wed.eligible("weekly", "2026-W49") and not wed.eligible("weekly", "2026-W50")
+
+
+@pytestmark_git
+def test_weeks_the_owner_skipped_are_never_claimed_and_the_walk_moves_on(tmp_path):
+    reg = mq.empty_registry()
+    reg["weekly"]["2026-W48"] = _src_at(41, utc(2026, 11, 26, 2, 0), "2026-11-25")
+    reg["weekly"]["2026-W49"] = _src_at(42, utc(2026, 12, 1, 1, 0), "2026-11-30")
+    reg["weekly"]["2026-W50"] = _src_at(43, utc(2026, 12, 7, 12, 0), "2026-12-04")
+    api = FakeApi()
+    for rid in (41, 42, 43):
+        _fresh(api, rid)
+    now = utc(2026, 12, 7, 12, 30)
+    # without the owner's entries the walk would claim the oldest week first
+    bare = Repo(tmp_path / "bare", registry=reg, kind="weekly")
+    p = mq.run_plan(_ctx(bare, api, now, kind="weekly"), "w", "")
+    assert p.go and p.key == "2026-W48"
+    led = mq.empty_ledger("weekly")
+    for k in ("2026-W48", "2026-W49"):
+        led["keys"][k] = {**mq.new_entry(), "state": "skipped", "note": "skipped by the owner"}
+    repo = Repo(tmp_path / "owner", ledger=led, registry=reg, kind="weekly")
+    p = mq.run_plan(_ctx(repo, api, now, kind="weekly"), "w", "")
+    assert p.go and p.key == "2026-W50" and not p.delayed and not p.alarm
+    after = repo.ledger()["keys"]
+    assert after["2026-W48"] == led["keys"]["2026-W48"] and after["2026-W49"] == led["keys"]["2026-W49"]
+
+
+def test_the_committed_records_parse_and_weeks_48_and_49_stay_skipped():
+    # Max, 2026-12-01: W48 and W49 are skipped, never sent late (docs/RUNBOOK.md, owner action 2)
+    for kind in mq.KINDS:
+        mq.parse_ledger(kind, (ROOT / mq.LEDGER[kind]).read_text())
+    mq.parse_registry((ROOT / mq.SOURCES).read_text())
+    weekly = mq.parse_ledger("weekly", (ROOT / mq.LEDGER["weekly"]).read_text())["keys"]
+    for k in ("2026-W48", "2026-W49"):
+        e = weekly[k]
+        assert e["state"] == "skipped" and e["note"].startswith("skipped by the owner (Max, 2026-12-01)"), k
+        assert e["tries"] == 0 and e["source"] is None and e["memo_run_id"] is None, k   # no automated try

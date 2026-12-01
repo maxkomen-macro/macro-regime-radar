@@ -267,6 +267,17 @@ def monday_utc(key: str) -> datetime:
     return datetime.combine(monday(key), time(0, 0), tzinfo=UTC)
 
 
+def in_week(key: str, d: date) -> bool:
+    """d falls in week `key`, Monday through Sunday (UTC dates).
+
+    Weekly eligibility (Max, 2026-12-01): a week's source is the first validated full
+    refresh whose refresh job started in that week, on any day. The rule was "started on
+    the week's Monday", and Monday has one full cron: a failed Monday run (2026-W48) or
+    one GitHub started on Tuesday (2026-W49, created 2026-12-01 00:07 UTC) left the week
+    with no source for good."""
+    return monday(key) <= d < monday(key) + timedelta(days=7)
+
+
 def expected_weekly(started: date, start: date | None = None) -> list[str]:
     """Every week W with start <= monday(W) <= started (section 3), ascending by monday."""
     first = start or QUEUE_START
@@ -710,7 +721,7 @@ class UnknownAttempt:
     def eligible(self, kind: str, key: str) -> bool:
         if kind == "daily":
             return self.validated_hi >= close_utc(day_of(key)) + CLOSE_LAG
-        return self.started.date() == monday(key)
+        return in_week(key, self.started.date())
 
     def precedes(self, m: Meta | None) -> bool:
         if m is None:
@@ -870,7 +881,7 @@ def decide_key(kind: str, key: str, disc: Discovery, api: Api, own: Meta) -> dic
         s = day_of(key)
         covering = [m for m in disc.metas if not m.ineligible and s in m.covered_daily]
     else:
-        covering = [m for m in disc.metas if not m.ineligible and m.started_at.date() == monday(key)]
+        covering = [m for m in disc.metas if not m.ineligible and in_week(key, m.started_at.date())]
     first = min(covering, key=Meta.order) if covering else None
     for u in disc.unknown:
         if u.eligible(kind, key) and u.precedes(first):
