@@ -1266,26 +1266,35 @@ def test_an_attempt_without_metadata_started_midweek_blocks_that_week_only():
 
 @pytestmark_git
 def test_weeks_the_owner_skipped_are_never_claimed_and_the_walk_moves_on(tmp_path):
+    # under the any-day rule W48 and W49 gain sources (a Sunday-started and a Tuesday-started run)
     reg = mq.empty_registry()
-    reg["weekly"]["2026-W48"] = _src_at(41, utc(2026, 11, 26, 2, 0), "2026-11-25")
+    reg["weekly"]["2026-W48"] = _src_at(41, utc(2026, 11, 30, 0, 40), "2026-11-27")
     reg["weekly"]["2026-W49"] = _src_at(42, utc(2026, 12, 1, 1, 0), "2026-11-30")
-    reg["weekly"]["2026-W50"] = _src_at(43, utc(2026, 12, 7, 12, 0), "2026-12-04")
     api = FakeApi()
     for rid in (41, 42, 43):
         _fresh(api, rid)
-    now = utc(2026, 12, 7, 12, 30)
-    # without the owner's entries the walk would claim the oldest week first
-    bare = Repo(tmp_path / "bare", registry=reg, kind="weekly")
-    p = mq.run_plan(_ctx(bare, api, now, kind="weekly"), "w", "")
-    assert p.go and p.key == "2026-W48"
+    sent = {**mq.new_entry(), "state": "sent", "note": "250 OK"}
+    # without the owner's entries the walk claims W48 late while its source is still retained
+    bare = mq.empty_ledger("weekly")
+    bare["keys"]["2026-W47"] = sent
+    repo = Repo(tmp_path / "bare", ledger=bare, registry=reg, kind="weekly")
+    p = mq.run_plan(_ctx(repo, api, utc(2026, 12, 2, 3, 0), kind="weekly"), "w", "")
+    assert p.go and p.key == "2026-W48" and p.delayed
+    # with them the walk never claims either week: it holds for W50, then claims W50
     led = mq.empty_ledger("weekly")
+    led["keys"]["2026-W47"] = sent
     for k in ("2026-W48", "2026-W49"):
         led["keys"][k] = {**mq.new_entry(), "state": "skipped", "note": "skipped by the owner"}
     repo = Repo(tmp_path / "owner", ledger=led, registry=reg, kind="weekly")
-    p = mq.run_plan(_ctx(repo, api, now, kind="weekly"), "w", "")
+    tip = repo.tip()
+    p = mq.run_plan(_ctx(repo, api, utc(2026, 12, 2, 3, 0), kind="weekly"), "w", "")
+    assert not p.go and repo.tip() == tip
+    reg["weekly"]["2026-W50"] = _src_at(43, utc(2026, 12, 7, 12, 0), "2026-12-04")
+    repo.seed({mq.SOURCES: mq.dumps(reg)}, "W50's first refresh")
+    p = mq.run_plan(_ctx(repo, api, utc(2026, 12, 7, 12, 30), kind="weekly"), "w", "")
     assert p.go and p.key == "2026-W50" and not p.delayed and not p.alarm
     after = repo.ledger()["keys"]
-    assert after["2026-W48"] == led["keys"]["2026-W48"] and after["2026-W49"] == led["keys"]["2026-W49"]
+    assert {k: after[k] for k in led["keys"]} == led["keys"]
 
 
 def test_the_committed_records_parse_and_weeks_48_and_49_stay_skipped():
