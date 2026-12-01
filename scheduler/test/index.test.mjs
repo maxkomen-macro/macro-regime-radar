@@ -28,6 +28,7 @@ afterEach(() => { globalThis.fetch = realFetch; console.log = realLog; });
 
 const dispatches = () => calls.filter((c) => c.method === "POST");
 const jobsFor = (mode) => [{ name: "refresh", steps: [
+  { name: "Resolve refresh mode", conclusion: "success" },
   { name: "Install dependencies (full)", conclusion: mode === "full" ? "success" : "skipped" },
 ] }];
 

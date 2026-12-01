@@ -107,10 +107,18 @@ def test_the_step_that_proves_a_run_is_not_full_runs_only_in_full_mode():
     # The Worker reads a hand-started run's mode from its jobs: the full-only step
     # skipped means the run was news, market or verify (Codex S-02). Renaming the
     # step, or running it in another mode, would make every run look full.
-    name = _node_json("m.FULL_ONLY_STEP")
+    # Codex S-03: a skip proves another mode only when the mode step succeeded and
+    # nothing between the two steps can fail the job.
+    mode_name, name = _node_json("[m.MODE_STEP, m.FULL_ONLY_STEP]")
     jobs = yaml.safe_load((WF / "refresh-data.yml").read_text())["jobs"]
     holders = [(job, s) for job, body in jobs.items() for s in body.get("steps", []) if s.get("name") == name]
     assert len(holders) == 1, holders
     job, step = holders[0]
     assert step["if"] == "steps.mode.outputs.mode == 'full'"
-    assert any(s.get("id") == "mode" for s in jobs[job]["steps"]), "the step must sit in the job that resolves the mode"
+    steps = jobs[job]["steps"]
+    names = [s.get("name") for s in steps]
+    assert names.count(mode_name) == 1, "the mode step must sit in the same job, once"
+    lo, hi = names.index(mode_name), names.index(name)
+    assert steps[lo].get("id") == "mode" and lo < hi
+    for between in steps[lo + 1:hi]:
+        assert between.get("continue-on-error") is True, between.get("name")

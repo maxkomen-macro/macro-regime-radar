@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  FULL_ONLY_STEP, INTRADAY, REFRESH, TIMETABLE, dataWriteWaiting, decide, fullDispatchedSince, openFullSlot,
+  FULL_ONLY_STEP, INTRADAY, MODE_STEP, REFRESH, TIMETABLE, dataWriteWaiting, decide, fullDispatchedSince, openFullSlot,
   provenNotFull, refreshRunning, tickOf,
 } from "../src/plan.mjs";
 
@@ -133,8 +133,9 @@ test("a running Refresh Data run (a full refresh past its slot) holds news and i
   assert.equal(decide(at("2026-12-02T00:20:00Z"), { ...idle, refreshRunning: true }).dispatch.job, "full");
 });
 
-test("only a run whose full-only step was skipped is proven not to be a full refresh", () => {
+test("only a resolved mode with the full-only step skipped proves a run is not a full refresh", () => {
   assert.equal(FULL_ONLY_STEP, "Install dependencies (full)");
+  assert.equal(MODE_STEP, "Resolve refresh mode");
   assert.equal(provenNotFull(jobsFor("news-only")), true);
   assert.equal(provenNotFull(jobsFor("market-only")), true);
   assert.equal(provenNotFull(jobsFor("verify-only")), true);
@@ -142,6 +143,28 @@ test("only a run whose full-only step was skipped is proven not to be a full ref
   assert.equal(provenNotFull(undefined), false); // jobs not listed yet
   assert.equal(provenNotFull([]), false);
   assert.equal(provenNotFull([{ name: "refresh", steps: [{ name: FULL_ONLY_STEP, conclusion: null, status: "queued" }] }]), false);
+  // Codex S-03: a run that failed before its mode was known skips the full-only step too
+  const failedEarly = (failing) => [{ name: "refresh", conclusion: "failure", steps: [
+    { name: "Checkout repo", conclusion: failing === "checkout" ? "failure" : "success" },
+    { name: "Set up Python 3.12", conclusion: failing === "python" ? "failure" : failing === "checkout" ? "skipped" : "success" },
+    { name: MODE_STEP, conclusion: failing === "mode" ? "failure" : "skipped" },
+    { name: FULL_ONLY_STEP, conclusion: "skipped" },
+  ] }];
+  for (const failing of ["checkout", "python", "mode"]) assert.equal(provenNotFull(failedEarly(failing)), false, failing);
+});
+
+test("a full dispatch that failed before its mode was resolved is not dispatched again in its window", () => {
+  const slot = at("2026-12-01T11:15:00Z");
+  const failed = [run({ id: 9, wf: "refresh-data.yml", event: "workflow_dispatch", status: "completed", conclusion: "failure" })];
+  const jobs = { 9: [{ name: "refresh", steps: [
+    { name: "Checkout repo", conclusion: "success" },
+    { name: "Set up Python 3.12", conclusion: "failure" },
+    { name: MODE_STEP, conclusion: "skipped" },
+    { name: FULL_ONLY_STEP, conclusion: "skipped" },
+  ] }] };
+  const done = fullDispatchedSince(failed, slot, jobs);
+  assert.equal(done, true);
+  assert.equal(decide(at("2026-12-01T11:20:00Z"), { ...idle, fullDone: done }).dispatch, null);
 });
 
 test("a hand-started news, market or verify run in the window is not the slot's full refresh", () => {

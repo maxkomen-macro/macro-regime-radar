@@ -34,8 +34,12 @@ export const TIMETABLE = {
 };
 // Run states in which a run is waiting to start (GitHub REST "status" values).
 export const WAITING = ["queued", "pending", "waiting", "requested"];
-// The Refresh Data step that runs only in full mode (`if: steps.mode.outputs.mode
-// == 'full'`); its conclusion "skipped" proves a run is not a full refresh.
+// The Refresh Data step that resolves the mode, and the step that runs only in
+// full mode (`if: steps.mode.outputs.mode == 'full'`). Every step between them
+// continues on error, so a run whose mode step succeeded and whose full-only step
+// was skipped is not a full refresh. A skip alone proves nothing: an earlier
+// failure (checkout, Python setup, the mode step itself) skips it too.
+export const MODE_STEP = "Resolve refresh mode";
 export const FULL_ONLY_STEP = "Install dependencies (full)";
 
 const MINUTE = 60 * 1000;
@@ -70,9 +74,14 @@ export function refreshRunning(runs) {
   return runs.some((r) => workflowFile(r) === REFRESH && r.status === "in_progress");
 }
 
-/** True only when a run's jobs prove it is not a full refresh (its full-only step was skipped). */
+/**
+ * True only when a run's jobs prove it is not a full refresh: in one job its mode
+ * step succeeded and its full-only step was skipped. A run that failed before its
+ * mode was known stays a possible full refresh (it is not started again).
+ */
 export function provenNotFull(jobs) {
-  return (jobs || []).some((j) => (j.steps || []).some((s) => s.name === FULL_ONLY_STEP && s.conclusion === "skipped"));
+  const conclusion = (j, name) => (j.steps || []).find((s) => s.name === name)?.conclusion;
+  return (jobs || []).some((j) => conclusion(j, MODE_STEP) === "success" && conclusion(j, FULL_ONLY_STEP) === "skipped");
 }
 
 /**
@@ -87,8 +96,8 @@ export function fullCandidates(runs, slot) {
 
 /**
  * True when one of the candidates may be this slot's full refresh: anything not
- * proven otherwise by a skipped full-only step. A run still waiting, or one that
- * failed before that step, counts (it is not started twice); a news-only,
+ * proven otherwise (`provenNotFull`). A run still waiting, or one that failed
+ * before its mode was resolved, counts (it is not started twice); a news-only,
  * market-only or verify-only run the owner started by hand does not, once its
  * mode step has run. `jobsByRun` maps run id to its jobs.
  */
