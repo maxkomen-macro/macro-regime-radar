@@ -287,6 +287,27 @@
       "state": "sent",
       "tries": 1,
       "updated_at": "2026-11-27T20:06:15Z"
+    },
+    "2026-11-30": {
+      "memo_run_id": 46543366920,
+      "note": "",
+      "output_artifact": "memo-outcome-daily-2026-11-30-46543366920-1",
+      "overrides": [],
+      "paid_generation": null,
+      "run_attempt": 1,
+      "source": {
+        "db_sha256": "277dac1d1231e980004325c927b03585cc7a4850700078bcbe759c2331f534b1",
+        "origin_attempt": 1,
+        "origin_run_id": 46542551588,
+        "pin_session": "2026-11-30",
+        "reason": null,
+        "state": "source",
+        "validated_at": "2026-12-01T00:11:39Z",
+        "validation_sha256": "9d0b6506b72d6e04acac9fb0e089d2f2e2883451b280ed4322379a6927eebcfe"
+      },
+      "state": "attempt",
+      "tries": 1,
+      "updated_at": "2026-12-01T00:14:57Z"
     }
   },
   "kind": "daily",
