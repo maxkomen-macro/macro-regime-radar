@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  INTRADAY, REFRESH, TIMETABLE, dataWriteWaiting, decide, fullDispatchedSince, openFullSlot, tickOf,
+  FULL_ONLY_STEP, INTRADAY, REFRESH, TIMETABLE, dataWriteWaiting, decide, fullDispatchedSince, openFullSlot,
+  provenNotFull, refreshRunning, tickOf,
 } from "../src/plan.mjs";
 
 const at = (iso) => new Date(iso);
-const idle = { waiting: false, fullDone: false };
+const idle = { waiting: false, refreshRunning: false, fullDone: false };
 
 test("ticks floor to five minutes", () => {
   assert.equal(tickOf(at("2026-12-01T11:19:59.900Z")).toISOString(), "2026-12-01T11:15:00.000Z");
@@ -34,13 +35,13 @@ test("a full slot starts the full refresh, one run per tick", () => {
 });
 
 test("a started full refresh is not started again in its window", () => {
-  const p = decide(at("2026-12-01T11:20:00Z"), { waiting: false, fullDone: true });
+  const p = decide(at("2026-12-01T11:20:00Z"), { ...idle, fullDone: true });
   assert.equal(p.dispatch, null);
 });
 
 test("nothing starts while a data-write run waits, so a queued run is never cancelled", () => {
   for (const iso of ["2026-12-01T11:15:00Z", "2026-12-01T14:40:00Z", "2026-12-01T15:05:00Z", "2026-12-06T03:40:00Z"]) {
-    const p = decide(at(iso), { waiting: true, fullDone: false });
+    const p = decide(at(iso), { ...idle, waiting: true });
     assert.equal(p.dispatch, null, iso);
     assert.ok(p.skipped.length >= 1, iso);
   }
@@ -48,11 +49,11 @@ test("nothing starts while a data-write run waits, so a queued run is never canc
 
 test("news-only runs hourly at :40 every day, and waits for an outstanding full refresh", () => {
   assert.deepEqual(decide(at("2026-12-06T03:40:00Z"), idle).dispatch, { job: "news-only", workflow: REFRESH, inputs: { mode: "news-only" } });
-  const held = decide(at("2026-12-01T11:40:00Z"), { waiting: true, fullDone: false });
-  assert.equal(held.dispatch, null);
+  const held = decide(at("2026-12-01T11:40:00Z"), idle);
+  assert.equal(held.dispatch.job, "full"); // the outstanding full is retried instead
   assert.ok(held.skipped.some((s) => s.job === "news-only" && /full refresh/.test(s.reason)));
-  // once the full refresh has started, :40 news runs as usual
-  assert.equal(decide(at("2026-12-01T11:40:00Z"), { waiting: false, fullDone: true }).dispatch.job, "news-only");
+  // once the full refresh has started and finished, :40 news runs as usual
+  assert.equal(decide(at("2026-12-01T11:40:00Z"), { ...idle, fullDone: true }).dispatch.job, "news-only");
   assert.equal(decide(at("2026-12-06T03:45:00Z"), idle).dispatch, null);
 });
 
@@ -74,7 +75,7 @@ test("a whole weekday starts the expected number of runs when GitHub is idle", (
   for (let m = 0; m < 24 * 60; m += 5) {
     const now = new Date(Date.UTC(2026, 11, 1, 0, m)); // Tue 2026-12-01
     if (!openFullSlot(tickOf(now))) fullDone = false;
-    const p = decide(now, { waiting: false, fullDone });
+    const p = decide(now, { ...idle, fullDone });
     if (p.dispatch) {
       counts[p.dispatch.job] = (counts[p.dispatch.job] || 0) + 1;
       if (p.dispatch.job === "full") fullDone = true;
@@ -84,8 +85,14 @@ test("a whole weekday starts the expected number of runs when GitHub is idle", (
   assert.deepEqual(counts, { full: 2, "news-only": 24, intraday: 99 });
 });
 
-const run = (o) => ({ path: `.github/workflows/${o.wf}`, event: o.event ?? "schedule", status: o.status ?? "completed",
-  conclusion: o.conclusion ?? null, created_at: o.created ?? "2026-12-01T11:16:00Z" });
+const run = (o) => ({ id: o.id ?? 1, path: `.github/workflows/${o.wf}`, event: o.event ?? "schedule",
+  status: o.status ?? "completed", conclusion: o.conclusion ?? null, created_at: o.created ?? "2026-12-01T11:16:00Z" });
+// The jobs GitHub lists for a Refresh Data run whose mode step has resolved `mode`.
+const jobsFor = (mode) => [{ name: "refresh", steps: [
+  { name: "Resolve refresh mode", conclusion: "success" },
+  { name: "Install dependencies (full)", conclusion: mode === "full" ? "success" : "skipped" },
+  { name: "Install dependencies (news-only)", conclusion: mode === "news-only" ? "success" : "skipped" },
+] }];
 
 test("waiting means a data-write run in queued, pending, waiting or requested", () => {
   for (const status of ["queued", "pending", "waiting", "requested"]) {
@@ -106,6 +113,54 @@ test("a full refresh counts as started unless it was cancelled or predates the s
   assert.equal(fullDispatchedSince([d({ created: "2026-12-01T10:40:00Z" })], slot), false);
   assert.equal(fullDispatchedSince([run({ wf: "refresh-data.yml", event: "schedule" })], slot), false);
   assert.equal(fullDispatchedSince([run({ wf: "intraday-refresh.yml", event: "workflow_dispatch" })], slot), false);
+});
+
+test("a running Refresh Data run (a full refresh past its slot) holds news and intraday, not a full slot", () => {
+  // Codex S-01: a full created 11:15 still in_progress at 11:40 and into market hours
+  assert.equal(refreshRunning([run({ wf: "refresh-data.yml", status: "in_progress" })]), true);
+  assert.equal(refreshRunning([run({ wf: "refresh-data.yml", status: "queued" })]), false);
+  assert.equal(refreshRunning([run({ wf: "intraday-refresh.yml", status: "in_progress" })]), false);
+  assert.equal(refreshRunning([run({ wf: "refresh-data.yml", status: "completed", conclusion: "success" })]), false);
+  const busy = { ...idle, refreshRunning: true, fullDone: true };
+  for (const iso of ["2026-12-01T11:40:00Z", "2026-12-01T13:00:00Z", "2026-12-01T13:05:00Z", "2026-12-01T15:40:00Z"]) {
+    const p = decide(at(iso), busy);
+    assert.equal(p.dispatch, null, iso);
+    assert.ok(p.skipped.length >= 1 && p.skipped.every((s) => /in progress|one run per tick/.test(s.reason)), iso);
+  }
+  // a full slot is not held by a running news-only run: its full starts and waits in the group
+  assert.equal(decide(at("2026-12-01T11:15:00Z"), { ...idle, refreshRunning: true }).dispatch.job, "full");
+  // the evening slot too, when an intraday-hours refresh is still running
+  assert.equal(decide(at("2026-12-02T00:20:00Z"), { ...idle, refreshRunning: true }).dispatch.job, "full");
+});
+
+test("only a run whose full-only step was skipped is proven not to be a full refresh", () => {
+  assert.equal(FULL_ONLY_STEP, "Install dependencies (full)");
+  assert.equal(provenNotFull(jobsFor("news-only")), true);
+  assert.equal(provenNotFull(jobsFor("market-only")), true);
+  assert.equal(provenNotFull(jobsFor("verify-only")), true);
+  assert.equal(provenNotFull(jobsFor("full")), false);
+  assert.equal(provenNotFull(undefined), false); // jobs not listed yet
+  assert.equal(provenNotFull([]), false);
+  assert.equal(provenNotFull([{ name: "refresh", steps: [{ name: FULL_ONLY_STEP, conclusion: null, status: "queued" }] }]), false);
+});
+
+test("a hand-started news, market or verify run in the window is not the slot's full refresh", () => {
+  // Codex S-02: a completed manual news run created 11:16 must not satisfy the 11:15 slot
+  const slot = at("2026-12-01T11:15:00Z");
+  const d = (o) => run({ wf: "refresh-data.yml", event: "workflow_dispatch", ...o });
+  for (const mode of ["news-only", "market-only", "verify-only"]) {
+    const runs = [d({ id: 7, status: "completed", conclusion: "success" })];
+    assert.equal(fullDispatchedSince(runs, slot, { 7: jobsFor(mode) }), false, mode);
+  }
+  assert.equal(fullDispatchedSince([d({ id: 7, status: "completed", conclusion: "success" })], slot, { 7: jobsFor("full") }), true);
+  // a run whose mode is not known yet (queued, or no jobs listed) still counts, so it is not started twice
+  assert.equal(fullDispatchedSince([d({ id: 8, status: "queued" })], slot, {}), true);
+  // Codex S-02: a cancelled full and a later news run leave the slot open, so the full is retried
+  const runs = [d({ id: 1, conclusion: "cancelled", created: "2026-12-01T11:15:01Z" }),
+    d({ id: 2, status: "completed", conclusion: "success", created: "2026-12-01T11:40:02Z" })];
+  const done = fullDispatchedSince(runs, slot, { 1: jobsFor("full"), 2: jobsFor("news-only") });
+  assert.equal(done, false);
+  assert.equal(decide(at("2026-12-01T11:45:00Z"), { ...idle, fullDone: done }).dispatch.job, "full");
 });
 
 test("the timetable is the one the docs and the GitHub crons describe", () => {

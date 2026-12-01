@@ -100,3 +100,17 @@ def test_the_worker_config_holds_no_secret_and_targets_this_repo():
     # the token only ever goes into the Authorization header, and the Worker calls only GitHub's API
     assert index.count("env.GITHUB_TOKEN") == 2 and "console.log(JSON.stringify({ ...plan" in index
     assert re.findall(r'https://[a-z.]+', index) == ["https://api.github.com"]
+
+
+@needs_node
+def test_the_step_that_proves_a_run_is_not_full_runs_only_in_full_mode():
+    # The Worker reads a hand-started run's mode from its jobs: the full-only step
+    # skipped means the run was news, market or verify (Codex S-02). Renaming the
+    # step, or running it in another mode, would make every run look full.
+    name = _node_json("m.FULL_ONLY_STEP")
+    jobs = yaml.safe_load((WF / "refresh-data.yml").read_text())["jobs"]
+    holders = [(job, s) for job, body in jobs.items() for s in body.get("steps", []) if s.get("name") == name]
+    assert len(holders) == 1, holders
+    job, step = holders[0]
+    assert step["if"] == "steps.mode.outputs.mode == 'full'"
+    assert any(s.get("id") == "mode" for s in jobs[job]["steps"]), "the step must sit in the job that resolves the mode"

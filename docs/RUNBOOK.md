@@ -170,8 +170,9 @@ GitHub starts this repo's scheduled runs late or drops them (late Nov 2026: Refr
 | Intraday Market Refresh | every 5 min, 13:00–21:55 Mon–Fri | `2-57/5 13-21 * * 1-5` |
 
 - **One run per tick, none while a `data-write` run is waiting.** GitHub keeps one waiting run per concurrency group and a newer one cancels it, so the Worker never adds a run behind one that is already queued. A full refresh that could not start, or was cancelled while waiting, is retried each tick for 55 minutes; news waits for it.
+- **News and intraday also wait while a Refresh Data run is in progress**, so they never start beside a full refresh that runs past its slot (they would only queue behind it). A full slot does not wait: its run queues in the group, and nothing else is started while it waits.
 - **The GitHub crons stay on** for the first week beside the Worker. The two full-refresh crons stay after that: only a scheduled run makes the Options Finder's earnings calls (`actions_gate`, `src/events/earnings_cache.py`), and they are the backup if the Worker stops. Memos are once per session, so a second full run sends nothing twice.
-- **A refresh you start by hand** inside a full slot's window (11:15–12:10, 00:20–01:15) counts as that slot's full refresh.
+- **A full refresh you start by hand** inside a full slot's window (11:15–12:10, 00:20–01:15) counts as that slot's full refresh. A hand-started `news-only`, `market-only` or `verify-only` run does not: once its "Install dependencies (full)" step shows as skipped, the Worker starts the full refresh (a run whose mode it cannot read yet, still waiting, counts until it can).
 
 **Setup (owner, once).** Needs Node 22 and a free Cloudflare account; no card.
 

@@ -5,7 +5,10 @@
 // Actions read and write only. Var GITHUB_REPO: "owner/name". Var DRY_RUN:
 // "true" logs the decision and starts nothing. The token is never logged.
 
-import { DATA_WRITE, REFRESH, WAITING, dataWriteWaiting, decide, fullDispatchedSince, openFullSlot, tickOf } from "./plan.mjs";
+import {
+  DATA_WRITE, REFRESH, WAITING, dataWriteWaiting, decide, fullCandidates, fullDispatchedSince, openFullSlot,
+  refreshRunning, tickOf,
+} from "./plan.mjs";
 
 const API = "https://api.github.com";
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -37,10 +40,20 @@ async function waitingRuns(env) {
   return runs;
 }
 
-async function refreshDispatchesSince(env, slot) {
+async function runningRefreshRuns(env) {
+  const body = await getJson(env, `/actions/workflows/${REFRESH}/runs?status=in_progress&per_page=100`);
+  return body.workflow_runs;
+}
+
+/** Whether this slot's full refresh was already started: its candidate runs, each with its jobs. */
+async function fullDone(env, slot) {
   const since = slot.toISOString().replace(/\.\d{3}Z$/, "Z");
   const body = await getJson(env, `/actions/workflows/${REFRESH}/runs?event=workflow_dispatch&created=%3E%3D${since}&per_page=100`);
-  return body.workflow_runs;
+  const jobsByRun = {};
+  for (const r of fullCandidates(body.workflow_runs, slot)) {
+    jobsByRun[r.id] = (await getJson(env, `/actions/runs/${r.id}/jobs?per_page=100`)).jobs;
+  }
+  return fullDispatchedSince(body.workflow_runs, slot, jobsByRun);
 }
 
 async function dispatch(env, workflow, inputs) {
@@ -58,8 +71,9 @@ export async function tick(now, env) {
   if (!REPO.test(env.GITHUB_REPO || "")) throw new Error("GITHUB_REPO must be owner/name; nothing started");
   const slot = openFullSlot(tickOf(now));
   const waiting = dataWriteWaiting(await waitingRuns(env));
-  const fullDone = slot ? fullDispatchedSince(await refreshDispatchesSince(env, slot), slot) : false;
-  const plan = decide(now, { waiting, fullDone });
+  const running = refreshRunning(await runningRefreshRuns(env));
+  const done = slot ? await fullDone(env, slot) : false;
+  const plan = decide(now, { waiting, refreshRunning: running, fullDone: done });
   if (plan.dispatch && env.DRY_RUN !== "true") await dispatch(env, plan.dispatch.workflow, plan.dispatch.inputs);
   console.log(JSON.stringify({ ...plan, dryRun: env.DRY_RUN === "true" }));
   return plan;

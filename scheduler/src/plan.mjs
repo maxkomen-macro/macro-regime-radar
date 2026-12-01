@@ -13,8 +13,10 @@
 // Refresh Data and Intraday share the data-write concurrency group, in which
 // GitHub keeps one waiting run and a newer one cancels it. So at most one run is
 // started per tick, and none while a data-write run is already waiting: a run we
-// start can never cancel a queued full refresh. A full refresh that could not
-// start, or was cancelled while waiting, is retried each tick for 55 minutes.
+// start can never cancel a queued full refresh. News and intraday also wait while
+// a Refresh Data run is in progress (a full refresh runs there). A full refresh
+// that could not start, was cancelled while waiting, or turned out to be another
+// mode is retried each tick for 55 minutes, and news waits for it.
 
 export const REFRESH = "refresh-data.yml";
 export const INTRADAY = "intraday-refresh.yml";
@@ -32,6 +34,9 @@ export const TIMETABLE = {
 };
 // Run states in which a run is waiting to start (GitHub REST "status" values).
 export const WAITING = ["queued", "pending", "waiting", "requested"];
+// The Refresh Data step that runs only in full mode (`if: steps.mode.outputs.mode
+// == 'full'`); its conclusion "skipped" proves a run is not a full refresh.
+export const FULL_ONLY_STEP = "Install dependencies (full)";
 
 const MINUTE = 60 * 1000;
 
@@ -60,20 +65,40 @@ export function dataWriteWaiting(runs) {
   return runs.some((r) => DATA_WRITE.includes(workflowFile(r)) && WAITING.includes(r.status));
 }
 
+/** True when some Refresh Data run (any mode, any trigger) is in progress. */
+export function refreshRunning(runs) {
+  return runs.some((r) => workflowFile(r) === REFRESH && r.status === "in_progress");
+}
+
+/** True only when a run's jobs prove it is not a full refresh (its full-only step was skipped). */
+export function provenNotFull(jobs) {
+  return (jobs || []).some((j) => (j.steps || []).some((s) => s.name === FULL_ONLY_STEP && s.conclusion === "skipped"));
+}
+
 /**
- * True when a Refresh Data run started through the API at or after `slot` has
- * not been cancelled. Within a full slot's window the dispatcher starts no
- * news-only run before the full one, so such a run is the full refresh (or a
- * run the owner started by hand, which also counts).
+ * The Refresh Data runs started through the API at or after `slot` that were
+ * not cancelled: the candidates for this slot's full refresh. Their mode is not
+ * in GitHub's run object, so each is read from its jobs (`fullDispatchedSince`).
  */
-export function fullDispatchedSince(runs, slot) {
-  return runs.some((r) => workflowFile(r) === REFRESH && r.event === "workflow_dispatch"
+export function fullCandidates(runs, slot) {
+  return runs.filter((r) => workflowFile(r) === REFRESH && r.event === "workflow_dispatch"
     && r.conclusion !== "cancelled" && new Date(r.created_at).getTime() >= slot.getTime());
 }
 
 /**
- * Decide this tick. `state` = { waiting: boolean, fullDone: boolean } (fullDone
- * is read only when a full slot is open). Returns { tick, dispatch: null |
+ * True when one of the candidates may be this slot's full refresh: anything not
+ * proven otherwise by a skipped full-only step. A run still waiting, or one that
+ * failed before that step, counts (it is not started twice); a news-only,
+ * market-only or verify-only run the owner started by hand does not, once its
+ * mode step has run. `jobsByRun` maps run id to its jobs.
+ */
+export function fullDispatchedSince(runs, slot, jobsByRun = {}) {
+  return fullCandidates(runs, slot).some((r) => !provenNotFull(jobsByRun[r.id]));
+}
+
+/**
+ * Decide this tick. `state` = { waiting, refreshRunning, fullDone } (booleans;
+ * fullDone is read only when a full slot is open). Returns { tick, dispatch: null |
  * { workflow, inputs }, skipped: [{ job, reason }] }.
  */
 export function decide(now, state) {
@@ -95,6 +120,7 @@ export function decide(now, state) {
   for (const d of due) {
     if (out.dispatch) out.skipped.push({ job: d.job, reason: "one run per tick" });
     else if (state.waiting) out.skipped.push({ job: d.job, reason: "a data-write run is already waiting" });
+    else if (d.job !== "full" && state.refreshRunning) out.skipped.push({ job: d.job, reason: "a Refresh Data run is in progress" });
     else out.dispatch = { job: d.job, workflow: d.workflow, inputs: d.inputs };
   }
   return out;
