@@ -113,10 +113,13 @@ function sampleTile(m: RecessionMetrics): ReadingTile {
   if ((coefs.yield_curve ?? 0) > 0) {
     signs.push("The yield curve's positive sign (a steeper curve raising the score) is fragile for the same reason.");
   }
+  // The served feature count, so a revision that changes the inputs changes the words with it.
+  const nf = m.model_features?.length ?? 0;
+  const inputs = nf > 1 ? `${nf < NUMBER_WORDS.length ? NUMBER_WORDS[nf] : nf} inputs` : "inputs";
   return {
     id: "sample",
     title: "A small sample",
-    text: `${first} With so few episodes and no out-of-sample test, single coefficients are unstable, so read the five inputs together.`,
+    text: `${first} With so few episodes and no out-of-sample test, single coefficients are unstable, so read the ${inputs} together.`,
     more: signs.length ? signs.join(" ") : null,
   };
 }

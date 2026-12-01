@@ -57,6 +57,9 @@ describe("readingTiles", () => {
     expect(tile(flipped, "sample").more).toBeNull();
     const three = { ...SERVED, training_recessions: [...SERVED.training_recessions!, { start: "2001-03", end: "2001-11" }] } as RecessionMetrics;
     expect(tile(three, "sample").text).toContain("from three recessions (2008–09, 2020, 2001)");
+    expect(s.text).toContain("so read the five inputs together.");
+    const two = { ...SERVED, model_features: ["yield_curve", "hy_spread"] } as RecessionMetrics;
+    expect(tile(two, "sample").text).toContain("so read the two inputs together.");
   });
 
   it("keeps every visible text to two sentences (G4)", () => {
