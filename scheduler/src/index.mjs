@@ -31,7 +31,8 @@ async function getJson(env, path) {
 /**
  * Every data-write run that is waiting to start, any workflow, as GitHub lists
  * them. The eight lists are read at once and last, right before the dispatch, so
- * the gap in which a run can join the queue unseen is one round trip (Codex S-05:
+ * the gap in which a run can join the queue unseen is one round trip plus GitHub's
+ * own listing delay (Codex S-05:
  * GitHub has no atomic check-and-dispatch, so the gap cannot be closed here).
  */
 async function waitingRuns(env) {

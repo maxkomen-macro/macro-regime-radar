@@ -17,8 +17,9 @@
 // dispatch, so a run that joins the queue in the round trip between the last
 // check and the dispatch can still be replaced (Codex S-05, runbook section 10). News and intraday also wait while
 // a Refresh Data run is in progress (a full refresh runs there). A full refresh
-// that could not start, was cancelled while waiting, or turned out to be another
-// mode is retried each tick for 55 minutes, and news waits for it.
+// that could not start, was cancelled (waiting or running), or turned out to be
+// another mode is started again each tick for 55 minutes; that hour's news run is
+// skipped while it is outstanding.
 
 export const REFRESH = "refresh-data.yml";
 export const INTRADAY = "intraday-refresh.yml";
