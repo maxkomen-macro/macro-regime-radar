@@ -16,7 +16,7 @@ has been drawn or inspected. Design: `designs/design-P3-approved.md` (8.2, 8.3, 
 | Targeted | every Greek in every group with applicable dev contexts (dividend: G2-G6, T1); cross-check pair in G1-G6, T1 | `targeted`, `cross_check_required` |
 | Controls | C2-FD and C2-Q per group, C2-lattice + C1 per E-stratum (below) | `controls` |
 | Scoring | score_p3.py, controls_p3.c2_verdict, report_p3.py (hashed). The report refuses a run whose manifest does not name this freeze file, seed, sizes and population, and any result that is not a job of it (foreign case, unknown key, duplicate). Every targeted pair has a row; any failure, straddle or bound violation inside Ω_G, sampled or named, fails that Greek's row (freeze review F-1) | |
-| CPU | cap 130 h aggregate; no submission within 0.5 h of it; stop within 0.05 h of it | `cpu` |
+| CPU | cap 130 h aggregate, raised to **165 h** by Max's P3-A22 (2026-12-01) after the run stopped at the 130 h cap; no submission within 0.5 h of it; stop within 0.05 h of it. The amendment changes only `cpu.cap_hours` and the runner's hash (heldout_p3.py checks this against the 73133a3 freeze before resuming) | `cpu`, `amendments` |
 
 ## 2. Claim regions (8.2, 10), from dev evidence
 

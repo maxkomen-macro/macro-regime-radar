@@ -3,8 +3,13 @@
     python -m scripts.options_bench.heldout_p3 --freeze scripts/options_bench/calibration/phase3-freeze.json --out DIR
 
 Design: design-P3-approved.md 8.5 step 3 (Phase 2's guards S-9, S-10, A-2, S-14) and Max's P3-A21 (2026-11-18):
-one registered experiment on the freeze's fresh seed, at most 130 aggregate CPU hours. Run it from an immutable
-checkout of the freeze commit with DIR outside it.
+one registered experiment on the freeze's fresh seed, at most 130 aggregate CPU hours, raised to 165 by Max's P3-A22
+(2026-12-01; the freeze's `cpu.cap_hours`). Run it from an immutable checkout of the freeze commit with DIR outside it.
+
+Cap amendment (P3-A22): a run started under an earlier freeze resumes under an amended one only when the amended
+freeze lists an `amendments` entry naming the run's freeze SHA-256 and commit, and, read from that commit, the earlier
+freeze equals the amended one except `cpu.cap_hours` (raised, to the entry's value) and this runner's own hash, with
+no other frozen file changed. The manifest then records the amendment and takes the amended freeze's hash.
 
 Refusals before any case is drawn: a file whose SHA-256 differs from the freeze's, a checkout with tracked changes,
 a seed the freeze registers as used (or the development seed), or a DIR started under another freeze, code or
@@ -368,11 +373,59 @@ def preflight(freeze: dict, freeze_path: Path, out: Path, jobs: list[dict], gs: 
         prior = json.loads(mp_.read_text())
         diff = [k for k in ("freeze_sha256", "files_sha256", "git_head", "seed", "sizes", "jobs", "population_sha256")
                 if prior.get(k) != json.loads(json.dumps(man[k]))]
-        if diff:
+        amend = cap_amendment(freeze, prior, man) if diff and set(diff) <= set(AMENDABLE) else None
+        if diff and amend is None:
             raise SystemExit(f"{out} was started with another freeze, code or population ({', '.join(diff)}): "
                              "use a new --out")
+        if amend is not None:
+            prior.setdefault("amendments", []).append(amend)
+            prior.update({k: man[k] for k in AMENDABLE})
         man = prior
     return man
+
+
+AMENDABLE = ("freeze_sha256", "files_sha256", "git_head")
+RUNNER = "scripts/options_bench/heldout_p3.py"
+
+
+def prior_freeze_bytes(head: str, rel: str) -> bytes | None:
+    """The freeze file as committed at `head`, or None when the checkout cannot read it."""
+    r = subprocess.run(["git", "-C", str(F.REPO), "show", f"{head}:{rel}"], capture_output=True)
+    return r.stdout if r.returncode == 0 else None
+
+
+def cap_amendment(freeze: dict, prior: dict, man: dict) -> dict | None:
+    """P3-A22: the record of a cap-only amendment that lets the run in `prior` (its manifest) resume under `freeze`,
+    or None when `freeze` lists no amendment for that run. Refuses when one is listed but anything other than the
+    cap and this runner's hash differs."""
+    a = next((x for x in freeze.get("amendments", []) if x.get("prior_freeze_sha256") == prior.get("freeze_sha256")
+              and x.get("prior_git_head") == prior.get("git_head")), None)
+    if a is None:
+        return None
+
+    def refuse(why: str):
+        raise SystemExit(f"amendment {a.get('id')} does not apply: {why}")
+
+    files = sorted({p for p in set(prior["files_sha256"]) | set(man["files_sha256"])
+                    if prior["files_sha256"].get(p) != man["files_sha256"].get(p)})
+    if files and files != [RUNNER]:
+        refuse("frozen files other than the runner changed: " + ", ".join(p for p in files if p != RUNNER))
+    raw = prior_freeze_bytes(prior["git_head"], prior["freeze"])
+    if raw is None or hashlib.sha256(raw).hexdigest() != prior["freeze_sha256"]:
+        refuse(f"the run's freeze cannot be read at {prior['git_head']} with its recorded SHA-256")
+    old = json.loads(raw)
+    lo, hi = float(a["cap_hours_from"]), float(a["cap_hours_to"])
+    if not (old["cpu"]["cap_hours"] == lo and freeze["cpu"]["cap_hours"] == hi and hi > lo):
+        refuse("the cap is not raised from the run's cap to the amendment's")
+    new = json.loads(json.dumps({k: v for k, v in freeze.items() if k != "amendments"}))
+    new["cpu"]["cap_hours"] = old["cpu"]["cap_hours"]
+    new["files_sha256"][RUNNER] = old["files_sha256"].get(RUNNER)
+    if new != old:
+        refuse("the freeze differs from the run's in more than the cap and the runner's hash")
+    return {"id": a["id"], "approved": a.get("approved"), "utc": utc(), "cap_hours": [lo, hi],
+            "from": {k: prior[k] for k in ("freeze_sha256", "git_head")},
+            "to": {k: man[k] for k in ("freeze_sha256", "git_head")},
+            "files_changed": files}
 
 
 def main(argv=None) -> int:

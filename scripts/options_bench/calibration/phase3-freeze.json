@@ -273,7 +273,7 @@
  },
  "repeat_every": 50,
  "cpu": {
-  "cap_hours": 130.0,
+  "cap_hours": 165.0,
   "stop_margin_hours": 0.05,
   "no_submit_margin_hours": 0.5,
   "sample_seconds": 15.0,
@@ -304,7 +304,7 @@
   "scripts/options_bench/freeze_p3.py": "0273429837369d8eb30974c2a40e68f9e239dc0596f99d6d3fb1c35858cd2369",
   "scripts/options_bench/golden.py": "90badcb0d9dddd5b7cdb3017beb7c6caa8cda39f632983d4ac63a5d341214171",
   "scripts/options_bench/greek_reference.py": "a425768286f0bcd465973ffd71ea0dddc4c37337ebdd1f74c310f834e46826da",
-  "scripts/options_bench/heldout_p3.py": "7e3a2658cbbc21f12c3348cf5da65bbe96305f0179cb3493ef8a3a05b3e18380",
+  "scripts/options_bench/heldout_p3.py": "d06d0d33e9a92a03515ba392740ddce22279a315554a702eecc727d17919d50e",
   "scripts/options_bench/phase2.py": "d60d93eb1501da0456f81c03825c7d944c5203f33b45b63696ecb5d21a32f94f",
   "scripts/options_bench/pilot_p3.py": "87d5b7b20e30fe52ce32818201218490cb4ca7e556564f6e542f349dba3434fc",
   "scripts/options_bench/ql_escrowed.py": "9324c6b4cc57dfc1d12e12686970b9a9e10e4f969adc85ae343bba3bf4ababab",
@@ -318,5 +318,19 @@
   "scripts/options_bench/score.py": "37a69b90160e902bc3537d41dabbc145b0a33e2dced8ed626f0b18ac8803dfdf",
   "scripts/options_bench/score2.py": "17270c4239abb1bb46ca2479b6c0adbbdf10401e396982959db19494a78f15ee",
   "scripts/options_bench/score_p3.py": "efdf8562b1eefcce688c13f5a3a49014911f3234c76c4129c53560ba78c0c7bd"
- }
+ },
+ "amendments": [
+  {
+   "id": "P3-A22",
+   "approved": "Max, 2026-12-01 21:38 UTC: aggregate CPU cap 130 -> 165 h for the same held-out experiment, existing compute; nothing else changes",
+   "prior_freeze_sha256": "5b834c3497138c47cbd205a9ca4a964cd75c71bb20b3e3e513ca17eae1307c8c",
+   "prior_git_head": "73133a3c3d14207a898e2fbe20eaa5f10a89a103",
+   "cap_hours_from": 130.0,
+   "cap_hours_to": 165.0,
+   "changed": [
+    "cpu.cap_hours",
+    "files_sha256.scripts/options_bench/heldout_p3.py (the amendment check itself)"
+   ]
+  }
+ ]
 }

@@ -472,3 +472,99 @@ def test_main_refuses_before_drawing_any_case(tmp_path, monkeypatch, clean_git):
             H.main(argv)                 # a clean freeze reaches the draw
         drawn.clear()
     assert not (tmp_path / "run").exists()
+
+
+# ── P3-A22: the cap-only amendment (130 -> 165 aggregate CPU hours) ─────────
+
+def _amendment_setup(tmp_path, monkeypatch):
+    """A run started under freeze `old` at commit a*40, and the cap-only amended freeze at commit b*40."""
+    fp = tmp_path / "freeze.json"
+    old = tiny_freeze()
+    old["cpu"] = {**old["cpu"], "cap_hours": 130.0}
+    raw = json.dumps(old).encode()
+    fp.write_bytes(raw)
+    jobs, _ = H.population(old)
+    out = tmp_path / "run"
+    out.mkdir()
+    monkeypatch.setattr(H, "git_state", lambda: {"head": "a" * 40, "tracked_changes": ""})
+    (out / H.MANIFEST).write_text(json.dumps(H.preflight(old, fp, out, jobs)))
+    monkeypatch.setattr(H, "git_state", lambda: {"head": "b" * 40, "tracked_changes": ""})
+    monkeypatch.setattr(H, "prior_freeze_bytes", lambda head, rel: raw if head == "a" * 40 else None)
+    new = json.loads(raw)
+    new["cpu"]["cap_hours"] = 165.0
+    new["amendments"] = [{"id": "P3-A22", "approved": "test", "prior_freeze_sha256": F.sha(fp),
+                          "prior_git_head": "a" * 40, "cap_hours_from": 130.0, "cap_hours_to": 165.0}]
+    return fp, old, new, jobs, out
+
+
+def test_a_cap_only_amendment_resumes_the_run_and_is_recorded(tmp_path, monkeypatch):
+    fp, old, new, jobs, out = _amendment_setup(tmp_path, monkeypatch)
+    old_sha = F.sha(fp)
+    fp.write_text(json.dumps(new))
+    man = H.preflight(new, fp, out, jobs)
+    assert man["freeze_sha256"] == F.sha(fp) != old_sha and man["git_head"] == "b" * 40
+    (a,) = man["amendments"]
+    assert a["id"] == "P3-A22" and a["cap_hours"] == [130.0, 165.0] and a["files_changed"] == []
+    assert a["from"] == {"freeze_sha256": old_sha, "git_head": "a" * 40}
+    assert a["to"] == {"freeze_sha256": F.sha(fp), "git_head": "b" * 40}
+    # once recorded, later sessions resume under the amended freeze with no further amendment
+    (out / H.MANIFEST).write_text(json.dumps(man))
+    assert len(H.preflight(new, fp, out, jobs)["amendments"]) == 1
+    # and the report accepts the run under the amended freeze
+    R.check_run(fp, new, out, jobs, [])
+
+
+def test_without_an_amendment_a_changed_cap_is_still_refused(tmp_path, monkeypatch):
+    fp, old, new, jobs, out = _amendment_setup(tmp_path, monkeypatch)
+    del new["amendments"]
+    fp.write_text(json.dumps(new))
+    with pytest.raises(SystemExit, match="another freeze"):
+        H.preflight(new, fp, out, jobs)
+
+
+@pytest.mark.parametrize("change", ["repeat_every", "stop_margin", "lower_cap", "wrong_to", "unreadable"])
+def test_an_amendment_that_changes_more_than_the_cap_is_refused(tmp_path, monkeypatch, change):
+    fp, old, new, jobs, out = _amendment_setup(tmp_path, monkeypatch)
+    if change == "repeat_every":
+        new["repeat_every"] = new["repeat_every"] + 1
+    elif change == "stop_margin":
+        new["cpu"]["stop_margin_hours"] = 1.0
+    elif change == "lower_cap":
+        new["cpu"]["cap_hours"] = 120.0
+        new["amendments"][0]["cap_hours_to"] = 120.0
+    elif change == "wrong_to":
+        new["amendments"][0]["cap_hours_to"] = 200.0
+    elif change == "unreadable":
+        monkeypatch.setattr(H, "prior_freeze_bytes", lambda head, rel: None)
+    fp.write_text(json.dumps(new))
+    with pytest.raises(SystemExit, match="does not apply"):
+        H.preflight(new, fp, out, jobs)
+
+
+def test_an_amendment_refuses_a_changed_frozen_file_other_than_the_runner(tmp_path, monkeypatch):
+    fp, old, new, jobs, out = _amendment_setup(tmp_path, monkeypatch)
+    real = F.file_hashes()
+    fake = {**real, "scripts/options_bench/score_p3.py": "0" * 64}
+    monkeypatch.setattr(F, "file_hashes", lambda: fake)
+    new["files_sha256"] = fake
+    fp.write_text(json.dumps(new))
+    with pytest.raises(SystemExit, match="does not apply: frozen files other than the runner"):
+        H.preflight(new, fp, out, jobs)
+
+
+def test_the_committed_freeze_is_the_73133a3_freeze_with_only_the_cap_and_runner_hash_changed():
+    import hashlib
+    import subprocess
+    path = "scripts/options_bench/calibration/phase3-freeze.json"
+    r = subprocess.run(["git", "-C", str(F.REPO), "show", f"73133a3c3d14207a898e2fbe20eaa5f10a89a103:{path}"],
+                       capture_output=True)
+    if r.returncode:
+        pytest.skip("the freeze commit is not in this checkout")
+    old = json.loads(r.stdout)
+    new = json.loads((F.REPO / path).read_text())
+    (a,) = new.pop("amendments")
+    assert a["prior_freeze_sha256"] == hashlib.sha256(r.stdout).hexdigest()
+    assert old["cpu"]["cap_hours"] == 130.0 and new["cpu"]["cap_hours"] == 165.0
+    new["cpu"]["cap_hours"] = 130.0
+    new["files_sha256"]["scripts/options_bench/heldout_p3.py"] = old["files_sha256"]["scripts/options_bench/heldout_p3.py"]
+    assert new == old
