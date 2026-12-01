@@ -387,6 +387,9 @@ def build_market_metrics(conn: sqlite3.Connection, symbols: list) -> list:
         for dt, val in ret_z.items():
             rows.append((f"{sym}_weekly_ret_z", dt.strftime("%Y-%m-%d"), float(val)))
         _emit_obs(rows, f"{sym}_weekly_ret_obs", obs, ret.index)
+        # the close each return started from: the previous weekly row's observation, from this
+        # same computation (a row an earlier run left in derived_metrics never stands in for it)
+        _emit_obs(rows, f"{sym}_weekly_ret_from", obs.shift(1), ret.index)
 
     return rows
 
