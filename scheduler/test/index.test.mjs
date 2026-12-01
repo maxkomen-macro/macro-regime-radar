@@ -90,6 +90,24 @@ test("a Refresh Data run in progress holds news and intraday", async () => {
   assert.equal(dispatches().length, 0);
 });
 
+test("the waiting-run lists are read together and last, right before the dispatch", async () => {
+  let inFlight = 0, peak = 0;
+  const inner = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const waitingList = /status=(queued|pending|waiting|requested)/.test(String(url));
+    if (waitingList) { inFlight += 1; peak = Math.max(peak, inFlight); await new Promise((r) => setTimeout(r, 5)); }
+    try { return await inner(url, init); } finally { if (waitingList) inFlight -= 1; }
+  };
+  answers.dispatched = [{ id: 41, wf: "refresh-data.yml", event: "workflow_dispatch", status: "completed", conclusion: "success" }];
+  answers.jobs = { 41: jobsFor("news-only") };
+  await tick(new Date("2026-12-01T11:20:00Z"), ENV); // a full slot: every kind of read happens
+  assert.equal(peak, 8); // 4 statuses x 2 workflows, all in flight at once
+  const reads = calls.filter((c) => c.method === "GET").map((c) => c.url);
+  const lastNonWaiting = reads.findLastIndex((u) => !/status=(queued|pending|waiting|requested)/.test(u));
+  assert.equal(reads.length - lastNonWaiting - 1, 8, reads.join("\n"));
+  assert.equal(calls.at(-1).method, "POST");
+});
+
 test("a waiting intraday run holds every dispatch", async () => {
   answers.waiting = [{ wf: "intraday-refresh.yml", status: "pending" }];
   const plan = await tick(new Date("2026-12-01T14:05:00Z"), ENV);

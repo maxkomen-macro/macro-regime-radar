@@ -13,7 +13,9 @@
 // Refresh Data and Intraday share the data-write concurrency group, in which
 // GitHub keeps one waiting run and a newer one cancels it. So at most one run is
 // started per tick, and none while a data-write run is already waiting: a run we
-// start can never cancel a queued full refresh. News and intraday also wait while
+// start never cancels a run it saw queued. GitHub offers no atomic check-and-
+// dispatch, so a run that joins the queue in the round trip between the last
+// check and the dispatch can still be replaced (Codex S-05, runbook section 10). News and intraday also wait while
 // a Refresh Data run is in progress (a full refresh runs there). A full refresh
 // that could not start, was cancelled while waiting, or turned out to be another
 // mode is retried each tick for 55 minutes, and news waits for it.

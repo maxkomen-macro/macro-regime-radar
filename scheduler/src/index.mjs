@@ -28,16 +28,16 @@ async function getJson(env, path) {
   return res.json();
 }
 
-/** Every data-write run that is waiting to start, any workflow, as GitHub lists them. */
+/**
+ * Every data-write run that is waiting to start, any workflow, as GitHub lists
+ * them. The eight lists are read at once and last, right before the dispatch, so
+ * the gap in which a run can join the queue unseen is one round trip (Codex S-05:
+ * GitHub has no atomic check-and-dispatch, so the gap cannot be closed here).
+ */
 async function waitingRuns(env) {
-  const runs = [];
-  for (const status of WAITING) {
-    for (const wf of DATA_WRITE) {
-      const body = await getJson(env, `/actions/workflows/${wf}/runs?status=${status}&per_page=100`);
-      runs.push(...body.workflow_runs);
-    }
-  }
-  return runs;
+  const paths = WAITING.flatMap((status) => DATA_WRITE.map((wf) => `/actions/workflows/${wf}/runs?status=${status}&per_page=100`));
+  const bodies = await Promise.all(paths.map((path) => getJson(env, path)));
+  return bodies.flatMap((body) => body.workflow_runs);
 }
 
 async function runningRefreshRuns(env) {
@@ -70,9 +70,9 @@ export async function tick(now, env) {
   if (!env.GITHUB_TOKEN) throw new Error("the GITHUB_TOKEN secret is not set; nothing started");
   if (!REPO.test(env.GITHUB_REPO || "")) throw new Error("GITHUB_REPO must be owner/name; nothing started");
   const slot = openFullSlot(tickOf(now));
-  const waiting = dataWriteWaiting(await waitingRuns(env));
-  const running = refreshRunning(await runningRefreshRuns(env));
   const done = slot ? await fullDone(env, slot) : false;
+  const running = refreshRunning(await runningRefreshRuns(env));
+  const waiting = dataWriteWaiting(await waitingRuns(env)); // last read before the dispatch
   const plan = decide(now, { waiting, refreshRunning: running, fullDone: done });
   if (plan.dispatch && env.DRY_RUN !== "true") await dispatch(env, plan.dispatch.workflow, plan.dispatch.inputs);
   console.log(JSON.stringify({ ...plan, dryRun: env.DRY_RUN === "true" }));
