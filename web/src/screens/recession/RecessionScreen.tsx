@@ -7,7 +7,9 @@
  * served `recession_label` as the pill, the three-month change as the
  * subhead, the semicircle gauge over the 24M / Full history probability line
  * as the signature visual, beside SummaryCard `#recession-summary` with the
- * consecutive-rises strip linking to `#model`) → Model inputs (`#model`) →
+ * consecutive-rises strip linking to `#model`) → How to read this score
+ * (`#reading`: what the number is, which months it reads, its limits) →
+ * Model inputs (`#model`) →
  * Curve monitor (`#curve`) → the bottom row (Sensitivity `#sensitivity`,
  * whose five sliders render on load, Iteration 1 X3 | Model transparency
  * `#transparency`) → the mono disclosure line.
@@ -47,6 +49,7 @@ import ModelInputs from "./ModelInputs";
 import CurveMonitor from "./CurveMonitor";
 import SensitivityPanel from "./SensitivityPanel";
 import TransparencyPanel from "./TransparencyPanel";
+import ReadingPanel from "./ReadingPanel";
 
 /* ── small shared bits ─────────────────────────────────────────────────── */
 
@@ -383,6 +386,10 @@ export default function RecessionScreen() {
           }
         />
       </div>
+
+      {/* ── How to read this score, full width: what the number is, which
+          months the headline and the sliders read, the small sample ───── */}
+      <ReadingPanel m={m} status={status} />
 
       {/* ── Model inputs, full width ─────────────────────────────────── */}
       <ModelInputs m={m} status={status} />
