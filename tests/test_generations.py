@@ -1224,3 +1224,47 @@ def test_the_rebuild_state_is_published_with_the_generation(serving_worker, scra
     assert w.wait_published(min_id=st["generation"] + 1, timeout=30)
     st = w.status()
     assert st["errors"] == [] and st["rebuild"] is None and st["last_error"] is None, st
+
+
+def test_a_new_month_builds_a_new_generation_from_the_same_file(serving_worker, scratch, monkeypatch):
+    """Codex A-07: the recession model chooses its version by how far the
+    premium trails the current month, so a generation is rebuilt, whole, from
+    the same file when the month changes; within a month it is not. A new
+    month's build that fails an item is held back like a new file's, and then
+    publishes after HOLD_ATTEMPTS (its attempts are not reset on each poll)."""
+    from api import worker as worker_mod
+
+    month = {"now": "2026-09"}
+    monkeypatch.setattr(worker_mod, "_clock_month", lambda: month["now"])
+    builds = {"n": 0}
+
+    def probe(ctx):
+        builds["n"] += 1
+        if month["now"] == "2026-11":
+            raise RuntimeError("probe: this item failed in the new month")
+        return month["now"]
+
+    w = serving_worker(items=[("probe", probe)])
+    w.hold_retry_s = 0.2
+    w.start(serving=True)
+    assert w.wait_published(timeout=30)
+    first = w.current
+    assert w.result("probe") == "2026-09" and first.month == "2026-09"
+    time.sleep(0.3)                                  # several polls in the same month
+    assert w.current is first and builds["n"] == 1
+
+    month["now"] = "2026-10"
+    w.poke()
+    assert w.wait_published(min_id=first.id + 1, timeout=30)
+    second = w.current
+    assert second.key == first.key and second.month == "2026-10" and w.result("probe") == "2026-10"
+    assert builds["n"] == 2
+
+    month["now"] = "2026-11"
+    w.poke()
+    assert _until(lambda: w.status()["held"] is not None)
+    assert w.current is second and w.result("probe") == "2026-10"
+    assert w.wait_published(min_id=second.id + 1, timeout=30)
+    assert builds["n"] == 2 + worker_mod.HOLD_ATTEMPTS and w.current.month == "2026-11"
+    with pytest.raises(RuntimeError):
+        w.result("probe")

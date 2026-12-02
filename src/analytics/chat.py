@@ -455,7 +455,11 @@ def _recession_model_view() -> dict[str, Any]:
     if errors and "assistant_recession" in errors:
         # a copy: raising the stored object would chain every request's frames onto it
         raise copy.copy(errors["assistant_recession"])
-    key = dbpath.current_key(DB_PATH)
+    # The month is part of the key (Codex A-07): the model chooses its version by
+    # how far the premium trails the current month, so a new month is a new view.
+    from src.analytics.recession import _today
+    file_key = dbpath.current_key(DB_PATH)
+    key = (file_key, _today().strftime("%Y-%m")) if file_key is not None else None
     hit = _RECESSION_MODEL_CACHE.get("view")
     if hit and key is not None and hit[0] == key:
         return hit[1]

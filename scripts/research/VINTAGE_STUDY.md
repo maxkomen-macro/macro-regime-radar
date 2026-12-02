@@ -102,6 +102,8 @@ Regime changes counted by `/regime`: 123 → 132.
 
 ### Recession score (`vintage_recession.py`)
 
+**Retired 2026-12-02.** This section measured the five-input recession model that the recession model revision (plan v2) replaced. Its results stay here as the record of that model. The script now stops before reading any input, and `tests/test_research_vintage.py` pins that refusal. A vintage study of the revised model would be new work.
+
 The served model is the one `src/analytics/recession.py` fits today. Its training window is 2003-04 to 2026-11 (283 rows), and it contains the 2008–09 and 2020 recessions. The fifth feature (the T10YIE − T5YIE spread) starts in 2003, which is what sets the window.
 
 - **`vintage_only`:** today's fitted model, scoring each month from its feature row (three rows earlier) as first published. UNRATE and INDPRO come from the vintage of the day both prints were out; the market series are read as stored.
@@ -146,9 +148,8 @@ python3 -m scripts.research.alfred --cache $CACHE INDPRO CPIAUCSL UNRATE USREC
 python3 -m scripts.research.vintage_regime   --cache $CACHE --db $DB --out $OUT
 python3 -m scripts.research.vintage_studies  --db $DB --labels $OUT/regime_labels_by_vintage.csv.gz \
         --histories $OUT/regime_histories.csv --scratch <scratch dir> --out $OUT
-python3 -m scripts.research.vintage_recession --cache $CACHE --db $DB --out $OUT
 ```
 
-Run times on the cloud sandbox: regime replay about 40 s, studies about 30 s, recession about 60 s. `tests/test_research_vintage.py` pins the real-time reconstruction rules (`as_of`, `first_release`, the vintage lookup, the point-in-time label and the score bands) on synthetic tables. ALFRED's latest vintage moves with every release, so a later rerun gives slightly different counts. If a later database or vintage no longer agrees, the replica check stops the run instead of reporting. `tests/test_research_vintage.py` also pins that refusal on mismatched labels, odds, missing rows and months, and ALFRED values that differ from the store.
+`vintage_recession` is retired (see Recession score above) and refuses to run. Run times on the cloud sandbox: regime replay about 40 s, studies about 30 s; the recession replay took about 60 s before it was retired. `tests/test_research_vintage.py` pins the real-time reconstruction rules (`as_of`, `first_release`, the vintage lookup, the point-in-time label and the score bands) on synthetic tables. ALFRED's latest vintage moves with every release, so a later rerun gives slightly different counts. If a later database or vintage no longer agrees, the replica check stops the run instead of reporting. `tests/test_research_vintage.py` also pins that refusal on mismatched labels, odds, missing rows and months, and ALFRED values that differ from the store.
 
 None of the scripts writes to the database. Each script reads it only through one snapshot taken with SQLite's backup API (it carries committed frames still in the WAL file), so the replica checks and the results always describe the same version even if a refresh lands mid-run. Every output goes to a temporary file that is then moved into place, so an output path that is a symlink is replaced and never written through. Before any computation, each script refuses an output or scratch path that is the database or one of its `-wal`, `-shm` or `-journal` files, by resolved path or as a hard link. The studies script also refuses replay files that do not describe its snapshot: the histories must hold exactly the served months, labels, odds and trends in the database, and the per-vintage label table must be the one written in the same regime run (every histories row carries the SHA-256 of that table, and the script checks it against the bytes it reads). The tests pin these refusals too.

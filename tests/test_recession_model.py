@@ -425,7 +425,8 @@ def test_the_assistant_says_whether_the_target_month_is_ahead_of_today(db, monke
     """Codex A-04: the target month is ahead of today only while the stored
     inputs are; the assistant's metadata said so unconditionally. Codex A-06:
     the flag reads the clock, so it is computed when the tool answers, never
-    stored with the view the module cache keeps for a database key."""
+    stored with the cached view. Codex A-07: the view is cached per database
+    and month, because the model's version depends on the month."""
     from src.analytics import chat
 
     monkeypatch.setattr(chat, "DB_PATH", db)
@@ -434,27 +435,25 @@ def test_the_assistant_says_whether_the_target_month_is_ahead_of_today(db, monke
     def answer() -> dict:
         return chat._tool_get_recession_probability()["recession_model"]
 
-    freeze(monkeypatch, "2026-09-15")
+    # Premium through 2026-06: on 30 September it serves, scoring 2026-09 (this month).
+    freeze(monkeypatch, "2026-09-30")
     view = answer()
     assert view["target_month"] == "2026-09" and view["target_month_after_today"] is False
+    assert view["fallback_reason"] is None
     assert "ahead of today" not in view["source"] and "since 1973-04" in view["source"]
     assert "target_month_after_today" not in chat._RECESSION_MODEL_CACHE["view"][1]
+    september = chat._RECESSION_MODEL_CACHE["view"]
 
-    # Premium through 2026-04: the scored month is 2026-07. In May it is ahead
-    # of today; on 1 August, with the same database and the cached view, it is not.
-    edit(db, "DELETE FROM raw_series WHERE series_id = 'EBP' AND date > ?", "2026-04-01")
-    freeze(monkeypatch, "2026-05-15")
+    # 1 October, the same database: the premium is four months behind, so the
+    # all-FRED version serves (BAA through 2026-08: 2026-11, ahead of today).
+    freeze(monkeypatch, "2026-10-01")
     view = answer()
-    assert view["target_month"] == "2026-07" and view["target_month_after_today"] is True
-    cached = chat._RECESSION_MODEL_CACHE["view"]
-    freeze(monkeypatch, "2026-08-01")
-    view = answer()
-    assert chat._RECESSION_MODEL_CACHE["view"] is cached      # the same cached view answered
-    assert view["target_month"] == "2026-07" and view["target_month_after_today"] is False
+    assert chat._RECESSION_MODEL_CACHE["view"] is not september
+    assert view["target_month"] == "2026-11" and view["target_month_after_today"] is True
+    assert "all-FRED version" in (view["fallback_reason"] or "")
+    assert view["probability_pct"] == pytest.approx(rec.get_recession_metrics()["recession_prob"])
 
-    # The fallback when the store falls behind: 2026-11 scored in January 2027.
-    monkeypatch.setattr(chat, "_RECESSION_MODEL_CACHE", {})
-    edit(db, "DELETE FROM raw_series WHERE series_id = 'EBP' AND date > ?", "2026-03-01")
+    # The store falls behind: 2026-11 scored in January 2027 is not ahead of today.
     freeze(monkeypatch, "2027-01-10")
     view = answer()
     assert view["target_month"] == "2026-11" and view["target_month_after_today"] is False
