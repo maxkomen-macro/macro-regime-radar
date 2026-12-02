@@ -352,6 +352,65 @@ describe("Recession page against the revised API", () => {
     expect(text(byId("sensitivity"))).toContain("modified by you");
   });
 
+  it("never shows a scenario scored against an older fit beside a refitted headline (Codex S-09)", async () => {
+    // The server scores against its own generation and reports that generation's headline as baseline_prob.
+    let served = 4.2;
+    let current = revised();
+    stubFetch({
+      "/api/recession/probability": () => current,
+      "/api/recession/scenario": (_u: URL, init?: RequestInit) => {
+        posted.push(JSON.parse(String(init?.body)));
+        return { probability: served, label: "Low Risk", color: "#2ecc71", baseline_prob: served, delta_pp: 0 };
+      },
+      "/api/regime/latest": () => REGIME,
+      "/api/freshness": () => freshness(),
+    });
+    const { client } = renderWithProviders(
+      <main id="main-content">
+        <RecessionScreen />
+      </main>,
+      { route: ROUTE },
+    );
+    await awaitHero();
+    const figure = () => text(document.querySelector("[data-figure='scenario']"));
+    await waitFor(() => expect(figure()).toContain("4.2%"));
+    const first = posted.length;
+    // A refit with unchanged inputs: only the headline query refreshes, so the scenario's inputs are identical.
+    served = 7.8;
+    current = revised({ recession_prob: 7.8 });
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["recession", "probability"] });
+    });
+    await screen.findByRole("heading", { level: 1, name: "7.8%" });
+    expect(figure()).not.toContain("4.2%");
+    await waitFor(() => expect(figure()).toContain("7.8%"));
+    expect(posted.length).toBeGreaterThan(first);
+    expect(posted.at(-1)).toEqual(posted[first - 1]);
+  });
+
+  it("holds back a scenario whose baseline is not the headline on screen (Codex S-09)", async () => {
+    stubFetch({
+      "/api/recession/probability": () => revised(),
+      "/api/recession/scenario": () => ({ probability: 7.8, label: "Low Risk", color: "#2ecc71", baseline_prob: 7.8, delta_pp: 0 }),
+      "/api/regime/latest": () => REGIME,
+      "/api/freshness": () => freshness(),
+    });
+    renderWithProviders(
+      <main id="main-content">
+        <RecessionScreen />
+      </main>,
+      { route: ROUTE },
+    );
+    await awaitHero();
+    const figure = () => text(document.querySelector("[data-figure='scenario']"));
+    await waitFor(() => expect(document.querySelector("[data-figure='scenario']")).not.toBeNull());
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    expect(figure()).not.toContain("7.8%");
+    expect(figure()).not.toMatch(/Nothing on file|not available/);
+  });
+
   it("prints none of the older model's claims", async () => {
     render();
     await awaitHero();

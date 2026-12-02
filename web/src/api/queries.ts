@@ -389,10 +389,14 @@ export function useCreditMetrics() {
 
 /* ── Recession sensitivity ─────────────────────────────────────────────── */
 
-/** POST — scores user inputs against the fitted model (server-cached). */
-export function useRecessionScenario(req: RecessionScenarioRequest | null) {
+/** POST — scores user inputs against the fitted model (server-cached).
+ *
+ * `fit` names the fit the page's headline came from (its scored month and
+ * probability, `scenarioFit`): a refit scores the same inputs differently, so a
+ * cached result is reused only for the fit it was scored against (Codex S-09). */
+export function useRecessionScenario(req: RecessionScenarioRequest | null, fit: string | null = null) {
   return useQuery({
-    queryKey: ["recession", "scenario", req],
+    queryKey: ["recession", "scenario", req, fit],
     queryFn: () => postJson<RecessionScenarioResult>("/api/recession/scenario", req),
     enabled: req != null,
     staleTime: 15 * MINUTE,

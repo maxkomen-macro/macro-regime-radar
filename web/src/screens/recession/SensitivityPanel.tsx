@@ -57,6 +57,18 @@ export function latestWords(m: Pick<RecessionMetrics, "current_input_months"> | 
   return parts.length ? `Latest readings: ${parts.join(", ")}.` : null;
 }
 
+/** The fit a scenario is scored against: the headline's scored month and probability (Codex S-09). A refit
+ *  moves one of them, so a cached scenario from the older fit is never reused for the newer headline. */
+export function scenarioFit(m: RecessionMetrics | null | undefined): string | null {
+  return m ? `${m.probability_month ?? ""}|${m.recession_prob ?? ""}` : null;
+}
+
+/** A scenario belongs to the headline's fit when the server's baseline (the generation's own headline, the
+ *  same number /probability serves) is the headline on screen. */
+export function sameFit(baseline: number | null | undefined, headline: number | null | undefined): boolean {
+  return baseline == null || headline == null || baseline === headline;
+}
+
 /** The result tile (X3): the model's own reading, always stated, over the scenario the sliders score. */
 function ResultTile({
   m,
@@ -75,6 +87,10 @@ function ResultTile({
   untouchedEyebrow: string;
   untouchedCaption: string;
 }): JSX.Element {
+  // Codex S-09: a result scored against another fit than the headline's (a placeholder kept across a refit, or
+  // a response from a generation the headline has not reached) is held back until the two agree.
+  const result = scenario.data && sameFit(scenario.data.baseline_prob, m.recession_prob) ? scenario.data : undefined;
+  const otherFit = scenario.data != null && result == null;
   return (
     <Card variant="tile" padding="16px 18px" style={{ minWidth: 0 }} data-role="sensitivity-result">
       {/* X3: the model's own reading, always stated, beside the scenario. */}
@@ -132,7 +148,7 @@ function ResultTile({
       />
       <div data-figure="scenario">
         <div style={eyebrowStyle}>{touched ? "Your adjusted probability" : untouchedEyebrow}</div>
-        {scenario.data ? (
+        {result ? (
           <>
             <div
               style={{
@@ -152,16 +168,16 @@ function ResultTile({
                   fontWeight: 700,
                   fontSize: 52,
                   lineHeight: 1,
-                  color: toneColor(labelTone(scenario.data.label)) ?? "var(--text)",
+                  color: toneColor(labelTone(result.label)) ?? "var(--text)",
                 }}
               >
-                {fmtProb(scenario.data.probability, "percent", 1)}
+                {fmtProb(result.probability, "percent", 1)}
               </span>
-              <Tag tone={labelTone(scenario.data.label)} size="sm">
-                {scenario.data.label}
+              <Tag tone={labelTone(result.label)} size="sm">
+                {result.label}
               </Tag>
             </div>
-            {scenario.data.delta_pp != null && (
+            {result.delta_pp != null && (
               <div
                 style={{
                   ...mono,
@@ -170,8 +186,8 @@ function ResultTile({
                   marginTop: 12,
                 }}
               >
-                {fmtSigned(scenario.data.delta_pp, 1)}pp vs the model&apos;s headline{" "}
-                {scenario.data.baseline_prob != null ? fmtProb(scenario.data.baseline_prob, "percent", 1) : `${DASH}%`}
+                {fmtSigned(result.delta_pp, 1)}pp vs the model&apos;s headline{" "}
+                {result.baseline_prob != null ? fmtProb(result.baseline_prob, "percent", 1) : `${DASH}%`}
               </div>
             )}
             {/* Codex R-14: a hypothetical score, never a forecast of the headline. Untouched (inputs null: every
@@ -182,7 +198,7 @@ function ResultTile({
           <div style={{ marginTop: 8 }}>
             {/* isPending covers the first fetch and the 120 ms debounce
               window alike, so the slot never flashes "Nothing on file." */}
-            <StateNote live loading={scenario.isPending} error={scenario.isError} missing={MISSING.recessionScenario} />
+            <StateNote live loading={scenario.isPending || otherFit} error={scenario.isError} missing={MISSING.recessionScenario} />
           </div>
         )}
       </div>
@@ -212,7 +228,7 @@ function LegacySensitivity({ m, status, inputs: anyInputs, onInputsChange }: Sen
   const effective = inputs ?? liveDefaults;
   const debounced = useDebounced(effective, 120);
   // X3: the sliders render on load, so the scenario posts on load too.
-  const scenario = useRecessionScenario(debounced);
+  const scenario = useRecessionScenario(debounced, scenarioFit(m));
 
   const ready = status === "ready" && m != null;
   const prob = m?.recession_prob ?? null;
@@ -389,7 +405,7 @@ function ServedSensitivity({ m, status, inputs: anyInputs, onInputsChange, featu
   }, [features]);
   const effective = inputs ?? seed;
   const debounced = useDebounced(effective, 120);
-  const scenario = useRecessionScenario(debounced);
+  const scenario = useRecessionScenario(debounced, scenarioFit(m));
   const prob = m.recession_prob ?? null;
   const count = features.length === 2 ? "two" : String(features.length);
 
