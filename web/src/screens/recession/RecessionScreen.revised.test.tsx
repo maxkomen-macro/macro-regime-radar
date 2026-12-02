@@ -15,6 +15,7 @@ import { renderWithProviders, stubFetch } from "../../test/utils";
 import { bandEdges, bandRange, featureLabel, fmtFeatureValue, heroCopy, inputMonthWords } from "./recession-copy";
 import { readingTiles } from "./reading-copy";
 import { benchmarkOn, firstAhead } from "./ProbabilityHistory";
+import { trainingWords } from "../methodology/MethodologyScreen";
 
 const NOW = new Date("2026-12-02T15:00:00Z");
 const ROUTE = "/app/recession";
@@ -238,6 +239,28 @@ describe("Recession page against the revised API", () => {
     // The model line spans 3 to 6 and the benchmark 18.7 to 22: the chart pools both, so it draws the 10% rule, and
     // the key names it (Codex S-04).
     expect(text(chart.querySelector("[data-role='rule-key']"))).toContain("10%");
+  });
+
+  it("claims a shared spread and month for the benchmark only when the served fields say so (verifier F3)", async () => {
+    render(() => revised({ benchmark: { ...revised().benchmark!, target_month: "2026-12" } }));
+    await awaitHero();
+    const tile = text(byId("reading").querySelector("[data-reading='benchmark']"));
+    expect(tile).toContain("18.7% for Dec 2026, beside this model's 4.2% for Jan 2027.");
+    expect(tile).not.toContain("same month");
+  });
+
+  it("keeps old-model sentences off the revised page: no untraced feature-test claim, no five-input training line (verifier F4, F5)", async () => {
+    render(() => revised({ training_window: null, training_n: 0 }));
+    await awaitHero();
+    expect(text(byId("transparency"))).not.toMatch(/Unemployment and industrial production were tested/);
+    expect(trainingWords({ ...revised(), training_window: null, training_n: 0 })).toBe("");
+  });
+
+  it("says unweighted in the disclosure only when the served model is (verifier F2)", async () => {
+    render(() => revised({ model: { ...revised().model!, weighting: "balanced" } }));
+    await awaitHero();
+    expect(document.body.textContent).toContain("fitted on NBER-dated months");
+    expect(document.body.textContent).not.toContain("unweighted on NBER-dated months");
   });
 
   it("drops the benchmark everywhere when the API serves none", async () => {

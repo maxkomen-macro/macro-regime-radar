@@ -237,12 +237,12 @@ function ServedModelCard({
         ))}
       </dl>
       {info.fallback ? <Caption>{info.fallback_reason ?? "The all-FRED version of the model is serving."}</Caption> : null}
-      <Caption>
-        Unemployment and industrial production were tested on the same history and added nothing out of sample, so the model leaves them out.
-        {ebp
-          ? " The excess bond premium is the Federal Reserve Board's (Gilchrist and Zakrajšek); the Board revises its whole history each month, so past scores can shift a little."
-          : ""}
-      </Caption>
+      {ebp ? (
+        <Caption>
+          The excess bond premium is the Federal Reserve Board&apos;s (Gilchrist and Zakrajšek); the Board revises its whole history each
+          month, so past scores can shift a little.
+        </Caption>
+      ) : null}
       {info.heldout ? (
         <Disclosure variant="quiet" title="Details">
           <Caption style={{ marginTop: 0 }}>{info.heldout.method}</Caption>

@@ -187,12 +187,17 @@ function revisedSampleTile(m: RecessionMetrics): ReadingTile {
 
 function benchmarkTile(m: RecessionMetrics, b: NonNullable<RecessionMetrics["benchmark"]>, features: NonNullable<ReturnType<typeof servedFeatures>>): ReadingTile {
   const month = monthOf(b.target_month);
+  // Verifier F3: "the same month" and "the same Treasury spread" only when the served fields say so.
+  const sameMonth = b.target_month != null && m.probability_month != null && b.target_month.slice(0, 7) === m.probability_month.slice(0, 7);
+  const sharesCurve = features.some((f) => f.key === "curve_3m");
   const others = features.filter((f) => f.key !== "curve_3m").map((f) => inSentence(f.label));
   const adds = others.length ? `this model adds the ${others.join(" and the ")}` : "the two fit different histories";
+  const why = sameMonth && sharesCurve ? ` Both read the same Treasury spread for the same month; ${adds}, which is why they differ.` : "";
+  const against = sameMonth ? `against this model's ${fmtProb(m.recession_prob, "percent", 1)}.` : `beside this model's ${fmtProb(m.recession_prob, "percent", 1)} for ${monthOf(m.probability_month) ?? "its own month"}.`;
   return {
     id: "benchmark",
     title: b.name,
-    text: `${fmtProb(b.probability, "percent", 1)} for ${month ?? "the same month"}, against this model's ${fmtProb(m.recession_prob, "percent", 1)}. Both read the same Treasury spread for the same month; ${adds}, which is why they differ.`,
+    text: `${fmtProb(b.probability, "percent", 1)} for ${month ?? "its stated month"}, ${against}${why}`,
     more: b.method,
   };
 }

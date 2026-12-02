@@ -149,7 +149,8 @@ function episodeYears(e: { start: string; end: string }): string {
  * months across two recessions (2008–09, 2020)." */
 export function trainingWords(m: RecessionMetrics | undefined): string {
   const w = m?.training_window;
-  if (!w || !m?.training_n) return "Trained on the months where all five inputs exist (from April 2003, when the breakevens begin).";
+  // Verifier F5: the five-input sentence describes the older model only; the revised one says nothing without metadata.
+  if (!w || !m?.training_n) return m?.model?.features?.length ? "" : "Trained on the months where all five inputs exist (from April 2003, when the breakevens begin).";
   const eps = m.training_recessions ?? [];
   const count = eps.length < NUMBER_WORDS.length ? NUMBER_WORDS[eps.length] : String(eps.length);
   const recs = m.training_recession_months != null ? `, with ${m.training_recession_months} recession months across ${count} recession${eps.length === 1 ? "" : "s"}${eps.length ? ` (${eps.map(episodeYears).join(", ")})` : ""}` : "";

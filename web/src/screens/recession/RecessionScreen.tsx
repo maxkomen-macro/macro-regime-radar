@@ -433,7 +433,7 @@ export default function RecessionScreen() {
       {revised ? (
         <DisclosureLine>
           A statistical estimate, not a forecast of any specific date · model fitted in-process from stored series each data generation (no saved
-          artifact), unweighted on NBER-dated months · each input is read at its own lag and sensitivity rescoring uses the same fitted
+          artifact), {m?.model?.weighting === "none" ? "unweighted on" : "fitted on"} NBER-dated months · each input is read at its own lag and sensitivity rescoring uses the same fitted
           coefficients · the probability is the recession model&apos;s own, a different number from the regime classifier&apos;s Recession Risk odds
           in the header.
         </DisclosureLine>
