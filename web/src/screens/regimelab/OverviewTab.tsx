@@ -187,7 +187,9 @@ export function CycleSection({ duration, history }: { duration: UseQueryResult<R
 
 /* ── Transition outlook ─────────────────────────────────────────────────── */
 
-function OddsRows({ current, stay, rows, labelWidth = 112 }: { current: string; stay: number | null; rows: TransitionOutlook["transitions_3m"]; labelWidth?: number }) {
+// Site audit 2026-12-01 #10: 112 px cut "stays Overheating" and "→ Recession Risk" at desktop width; 168 px holds
+// the longest label ("stays Recession Risk") whole at the 13 px label size, and the bar takes what is left.
+function OddsRows({ current, stay, rows, labelWidth = 168 }: { current: string; stay: number | null; rows: TransitionOutlook["transitions_3m"]; labelWidth?: number }) {
   // An API that predates the served 6-month stay leaves its row out rather than computing one (D2).
   return (
     <>

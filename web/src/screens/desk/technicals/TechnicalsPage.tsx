@@ -75,14 +75,15 @@ const VOL_LABELS = [
   "1 MONTH · 3 MONTHS · 6 MONTHS",
 ];
 
-function VolCard({ vol, state }: { vol: VolResponse | undefined; state: CardState }) {
+function VolCard({ vol, state, parked = false }: { vol: VolResponse | undefined; state: CardState; parked?: boolean }) {
   const adv = useAdvanced();
   const items = "put IV vs call IV · which side moved · full 2-year skew line · chain provenance";
   const pctile = fin(vol?.skew_pct_2y) ? Math.round(vol.skew_pct_2y * 100) : null;
   const unserved = useUnserved();
-  if (unserved) return <UnservedCard headingId="te-vol-title" className="te-vol" title="What protection costs right now" sub="S&P 500 options, read from the SPY chain at last close." labels={[...VOL_LABELS, "Skew · where it sits"]} cols={1} block={unserved} advanced />;
+  // Site audit 2026-12-01 #6: parked at the foot of the grid, the four labels sit in one row across the width.
+  if (unserved) return <UnservedCard headingId="te-vol-title" className={parked ? "te-vol te-vol-parked" : "te-vol"} title="What protection costs right now" sub="S&P 500 options, read from the SPY chain at last close." labels={[...VOL_LABELS, "Skew · where it sits"]} cols={parked ? undefined : 1} block={unserved} advanced />;
   return (
-    <section className="dk-card te-vol" aria-labelledby="te-vol-title" aria-busy={state === "loading"}>
+    <section className={parked ? "dk-card te-vol te-vol-parked" : "dk-card te-vol"} aria-labelledby="te-vol-title" aria-busy={state === "loading"}>
       <div className="te-vol-head">
         <h2 className="dk-card-title" id="te-vol-title">
           What protection costs right now
@@ -856,6 +857,16 @@ export default function TechnicalsPage({ page }: { page: DeskPage }) {
   const routeOff = unavailableOf(tq.error);
   const volOff = routeOff ?? t?._blocks?.vol ?? null;
   const sectorsOff = routeOff ?? t?._blocks?.sectors ?? null;
+  // Site audit 2026-12-01 #6: until the vol block is served with data, the vol card (its labels and the served reason)
+  // sits at the foot of the S&P's grid, so the page opens on the chart, not on four empty tiles. Loading parks it too;
+  // the PROTOTYPE, when the registry draws it, keeps the column.
+  const showProto = volIsPrototype(t, routeOff, tq.isError) && prototypeShown("protection");
+  const volParked = !showProto && !t?.vol;
+  const volCard = (
+    <Unserved block={volOff}>
+      <VolCard vol={t?.vol} state={stateOf(tq, !!t?.vol)} parked={volParked} />
+    </Unserved>
+  );
   const cross = scored && t?.cross ? bySlug(lq.data, t.cross.kind === "death" ? "death-cross" : "golden-cross") : undefined;
   // §14.6: one plain line under the title, 15 words at most; the stock's name is on its price card.
   const shown = scored ? page : { ...page, blurb: `Trend, momentum and risk for ${symbol}; its crosses are shown, not scored.` };
@@ -873,18 +884,13 @@ export default function TechnicalsPage({ page }: { page: DeskPage }) {
       {/* §14.12: every card reads /technicals; the Signals card reads the Ledger too, and fails with either. */}
       {scored ? (
         <FailedScope q={tq}>
-        <div className="te-grid">
+        <div className="te-grid" data-vol-parked={volParked ? "" : undefined}>
           {/* §12.0: a card whose answer is served awaiting keeps its labels and prints the reason (§1.0.2). */}
           {/* §1.0.3 (desk/prototypes): the PROTOTYPE stands in the vol column until the vol block is served, while the
               registry draws it; a served block's card keeps its labels and prints its reason when awaiting (§1.0.2).
-              Since the 2026-11-16 release the registry does not draw it: the card prints the served reason. */}
-          {volIsPrototype(t, routeOff, tq.isError) && prototypeShown("protection") ? (
-            <ProtectionCard />
-          ) : (
-            <Unserved block={volOff}>
-              <VolCard vol={t?.vol} state={stateOf(tq, !!t?.vol)} />
-            </Unserved>
-          )}
+              Since the 2026-11-16 release the registry does not draw it: the card prints the served reason, and
+              (site audit 2026-12-01 #6) it is parked at the foot of the grid rather than leading the page. */}
+          {showProto ? <ProtectionCard /> : null}
           <Unserved block={unavailableOf(tq.error)}>
             <PriceCard t={t} state={stateOf(tq)} cross={cross} range={range} onRange={onRange} scored />
             <FailedScope q={eitherFailed(tq, lq)}>
@@ -901,6 +907,9 @@ export default function TechnicalsPage({ page }: { page: DeskPage }) {
             {/* desk/pdf-polish 3c: the S&P's page has no Risk card (nothing else on it read its drawdown or its 21-day
                 realized vol); a stock's page keeps it, the one place its 1-year return, drawdown and volatility show. */}
           </Unserved>
+          {/* Last in the document so it never remounts as the answer lands; served with data, technicals.css places it
+              back in the first column (and first in a one-column layout). */}
+          {showProto ? null : volCard}
         </div>
         </FailedScope>
       ) : (

@@ -462,8 +462,31 @@
     grid-row: 2;
   }
 }
+/* Site audit 2026-12-01 #6: the vol card parked at the foot of the grid while its block is not served. The other
+   six cards take two columns at desktop width; the parked card spans the width under them. */
+@media (min-width: 1181px) {
+  .te-grid[data-vol-parked] {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr) auto auto;
+  }
+  .te-grid[data-vol-parked] .te-price { grid-row: 1; grid-column: 1; }
+  .te-grid[data-vol-parked] .te-signals { grid-row: 1; grid-column: 2; }
+  .te-grid[data-vol-parked] .te-sectors { grid-row: 2; grid-column: 1; }
+  .te-grid[data-vol-parked] .te-rsi { grid-row: 2; grid-column: 2; }
+  .te-grid[data-vol-parked] .te-macd { grid-row: 3; grid-column: 1; }
+  .te-grid[data-vol-parked] .te-season { grid-row: 3; grid-column: 2; }
+}
+.te-grid[data-vol-parked] .te-vol-parked {
+  grid-row: auto;
+  grid-column: 1 / -1;
+}
+/* The vol card is last in the document (it never remounts when its answer lands); served with data, it leads a
+   one- or two-column layout as before. At desktop width its explicit grid area above places it. */
+.te-grid:not([data-vol-parked]) > .te-vol {
+  order: -1;
+}
 /* The narrow vol column, unavailable: the title and subtitle get the width, the badge sits under them. */
-.te-vol[data-unserved] .dk-card-head {
+.te-vol[data-unserved]:not(.te-vol-parked) .dk-card-head {
   flex-direction: column;
   align-items: flex-start;
   gap: 6px;
