@@ -25,10 +25,9 @@ Market alerts (from derived_metrics):
     SPY_drawdown:   SPY_weekly_ret < -7% → risk; < -3% → watch. The return runs from the
                     previous W-FRI week's last stored close to the newest stored close of
                     its week (SPY_weekly_ret_obs), so a week still under way covers only its
-                    sessions so far; the row is dated by that close when its observation row is
-                    on file (else by the W-FRI bucket, and the message says the dates are missing),
-                    and the message names both closes, the NYSE sessions between them and
-                    whether the week is complete (only where api/calendar knows the year)
+                    sessions so far; the row is dated by that close, and the message names both
+                    closes, the NYSE sessions between them and whether the week is complete (only
+                    where api/calendar knows the year); no observation row → not raised
     credit_stress:  HYG_weekly_ret - SPY_weekly_ret < -3% → watch, only when both returns are
                     the same W-FRI week over the same two closes, as stored with each return
                     (_weekly_ret_from, _weekly_ret_obs) and still in market_daily; dated by that
@@ -42,7 +41,8 @@ Market alerts (from derived_metrics):
 
 Weekly market alerts are dated by an observed close, not by the W-FRI bucket label: a week
 still under way is labelled by its coming Friday, and validate_db fails a future-dated row.
-The one fallback is SPY_drawdown without observation rows, whose message says so.
+Without the observation row a weekly alert is not raised (SPY_drawdown included since the
+review of PR #75, finding 3: it fell back to the label).
 
 Re-runs: replace every alert_feed row (no UNIQUE constraint); a run with no
 alerts leaves the feed empty.
@@ -359,16 +359,20 @@ def build_market_alerts(conn: sqlite3.Connection) -> list:
         logger.info("[alerts] Market alert: %s [%s]", name, level.upper())
 
     # SPY drawdown: the W-FRI weekly return (a week still under way included), dated by
-    # the close it read and described by the span it covers, never as a 5-day return
+    # the close it read and described by the span it covers, never as a 5-day return.
+    # Without SPY_weekly_ret_obs the only date is the W-FRI label, which runs ahead of a week
+    # still under way (validate_db fails it, as Refresh Data #2499/#2501 did on credit_stress),
+    # so it is not raised, like credit_stress and USD_breakout (review of PR #75, finding 3)
     spy_ret, spy_date = _get_latest_derived(conn, "SPY_weekly_ret")
     if spy_ret is not None and spy_ret < -0.03:
         close, period = weekly_return_period(conn, "SPY", spy_date)
-        when = close.isoformat() if close else spy_date
-        if spy_ret < -0.07:
-            _add(when, "SPY_drawdown", "risk", spy_ret, -0.07, "below",
+        if close is None:
+            logger.warning("[alerts] SPY_weekly_ret_obs missing at %s: SPY_drawdown not raised.", spy_date)
+        elif spy_ret < -0.07:
+            _add(close.isoformat(), "SPY_drawdown", "risk", spy_ret, -0.07, "below",
                  f"SPY return {spy_ret:.2%} {period} — below -7% risk threshold.")
         else:
-            _add(when, "SPY_drawdown", "watch", spy_ret, -0.03, "below",
+            _add(close.isoformat(), "SPY_drawdown", "watch", spy_ret, -0.03, "below",
                  f"SPY return {spy_ret:.2%} {period} — below -3% watch threshold.")
 
     # Credit stress: HYG underperforms SPY. Raised only when both returns cover the same
