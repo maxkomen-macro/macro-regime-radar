@@ -81,12 +81,17 @@ function CoefficientsTile({ m }: { m: RecessionMetrics }): JSX.Element {
             <Jargon term="log-odds">log-odds</Jargon> of recession: the model&apos;s strongest
             input. Red bars raise recession odds as they rise; mint bars lower them.
           </Caption>
-          <Disclosure variant="quiet" title="Details">
-            <Caption style={{ marginTop: 0 }}>
-              Unemployment enters negative because it co-moves with the credit and curve terms; the
-              fit assigns it the offsetting sign, so read the five together, not one at a time.
-            </Caption>
-          </Disclosure>
+          {/* The sign is a fit artefact of a two-recession sample (2026-12-01 investigation); the
+              sentence prints only while the served coefficient is negative. */}
+          {(m.feature_coefficients.unemployment ?? 0) < 0 ? (
+            <Disclosure variant="quiet" title="Details">
+              <Caption style={{ marginTop: 0 }}>
+                Unemployment enters negative because of 2009–14, when it stayed high after the
+                recession had ended; on its own it shows no link to recessions in this sample. Treat
+                the sign as a fit artefact and read the five together, not one at a time.
+              </Caption>
+            </Disclosure>
+          ) : null}
         </>
       )}
     </Card>

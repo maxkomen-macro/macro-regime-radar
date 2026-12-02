@@ -390,12 +390,12 @@ def test_spy_weekly_alert_thresholds_are_unchanged(tmp_path):
     assert level("e.db", 0.05) == []
 
 
-def test_spy_weekly_alert_without_observation_dates_says_so(tmp_path):
-    # an older store: no provenance rows, so the bucket date stays and the message says the dates are missing
-    got = _spy_alert(tmp_path / "a.db", [("SPY_weekly_ret", "2026-11-06", -0.05)])
-    assert got == [("2026-11-06", "SPY_drawdown", "watch", -0.05, -0.03,
-                    "SPY return -5.00% for the W-FRI week labelled 2026-11-06 (its observation dates are "
-                    "not on file) — below -3% watch threshold.")]
+def test_spy_weekly_alert_needs_its_observation_date(tmp_path):
+    # an older store: no provenance rows, so the only date is the W-FRI label, which runs ahead of
+    # a week still under way: not raised, like credit_stress and USD_breakout (review of PR #75,
+    # finding 3; it used to be dated 2026-11-06 with "its observation dates are not on file")
+    assert _spy_alert(tmp_path / "a.db", [("SPY_weekly_ret", "2026-11-06", -0.05)]) == []
+    assert _spy_alert(tmp_path / "c.db", [("SPY_weekly_ret", "2026-11-06", -0.08)]) == []
     # the close is known but no earlier week is: the span is stated without a session count
     first = _spy_alert(tmp_path / "b.db", [("SPY_weekly_ret", "2026-11-06", -0.05),
                                            ("SPY_weekly_ret_obs", "2026-11-06", ORD("2026-11-04"))])
@@ -646,3 +646,26 @@ def test_no_market_alert_is_dated_after_the_close_it_read(tmp_path):
         conn.close()
     assert got == {"SPY_drawdown": "2026-11-23", "credit_stress": "2026-11-23",
                    "VIX_shock": "2026-11-23", "USD_breakout": "2026-11-23"}
+
+
+def test_spy_drawdown_without_its_observation_row_is_not_dated_by_the_coming_friday(tmp_path):
+    """Review of PR #75, finding 3: a qualifying SPY drop in the week of Monday 2026-11-23 whose
+    SPY_weekly_ret_obs row is missing fell back to the week's label, Friday 2026-11-27, the date
+    validate_db failed as "in the future" in Refresh Data #2499/#2501. It is not raised, and
+    nothing else in the store is dated after Monday."""
+    rows = (PRIOR_WEEK + _week("UUP", "2026-11-20", 0.004, "2026-11-20")
+            + [("SPY_weekly_ret", "2026-11-27", -0.08)]  # SPY's return, without its _obs / _from rows
+            + _week("UUP", "2026-11-27", 0.03, "2026-11-23", "2026-11-20")
+            + [("UUP_weekly_ret_z", "2026-11-27", 2.5),
+               ("VIX_weekly_chg_z", "2026-11-27", 3.5), ("VIX_weekly_chg", "2026-11-27", 8.0),
+               ("VIX_weekly_chg_obs", "2026-11-27", ORD("2026-11-23"))])
+    _derived_with_closes(tmp_path / "a.db", rows)
+    conn = sqlite3.connect(tmp_path / "a.db")
+    conn.row_factory = sqlite3.Row
+    try:
+        got = [(r[2], r[0]) for r in alerts.build_market_alerts(conn)]
+    finally:
+        conn.close()
+    assert "SPY_drawdown" not in {name for name, _ in got}
+    assert all(when <= "2026-11-23" for _, when in got), got
+    assert sorted(got) == [("USD_breakout", "2026-11-23"), ("VIX_shock", "2026-11-23")]
