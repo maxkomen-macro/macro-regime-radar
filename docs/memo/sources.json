@@ -141,7 +141,7 @@
       "validation_sha256": "363c1cc8936eb057ece6543ebcf9960732e5281e9d8279a29d805db782763008"
     }
   },
-  "version": 1,
+  "version": 2,
   "weekly": {
     "2026-W47": {
       "db_sha256": "4245ac3447aafc92f5bb2632e1854186dc2d0085f0825b15728f65bab4f51896",

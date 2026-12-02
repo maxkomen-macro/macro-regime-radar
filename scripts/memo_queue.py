@@ -113,8 +113,26 @@ ALERT_NOTE = ROOT / "output" / "memo-alert-note.txt"   # read by src/memo.py und
 
 STATES = ("attempt", "sending", "sent", "not_sent", "ambiguous", "failed", "skipped", "blocked")
 TERMINAL = frozenset({"sent", "ambiguous", "failed", "skipped", "blocked"})
+
+# Keys the owner abandoned for good: never claimed by the walk and never resent, whatever the
+# ledger or the registry says (Max, 2026-12-01: weeks 48 and 49 are skipped, not sent late). A
+# ledger `skipped` entry alone still allows an owner resend (docs/RUNBOOK.md, owner action 1);
+# a key listed here does not. Every step a send passes through checks it (refuse_abandoned).
+ABANDONED = {"daily": frozenset(), "weekly": frozenset({"2026-W48", "2026-W49"})}
+# The note plan_auto writes when it skips a key at its hold deadline (section 4). A weekly entry
+# with exactly this shape is reopened when a usable source turns up later (reopenable).
+HOLD_SKIP_NOTE = "not covered by the hold deadline"
+# Why a `skipped` entry was skipped (PR 81 review 2, P2). The planner writes the first three; an owner
+# who skips a key by PR writes "owner". Only "hold-deadline" can ever reopen (reopenable); the note is
+# free text for people and decides nothing.
+SKIP_REASONS = frozenset({"hold-deadline", "source-expired", "abandoned", "owner"})
+# docs/memo/sources.json format. Format 2 is format 1 unchanged: the number moved so that memo code
+# from before PR 81 (a GitHub re-run reuses its run's original checkout; a dispatch on an older ref
+# runs older code) stops at its first read of the registry, which every step up to and including
+# finalize makes, instead of sending under rules the owner has since replaced (review 2, P1).
+REGISTRY_VERSION = 2
 ENTRY_FIELDS = frozenset({"state", "tries", "source", "memo_run_id", "run_attempt", "output_artifact",
-                          "updated_at", "note", "overrides", "paid_generation"})
+                          "updated_at", "note", "overrides", "paid_generation", "skip_reason"})
 SOURCE_FIELDS = frozenset({"state", "origin_run_id", "origin_attempt", "validated_at", "db_sha256",
                            "validation_sha256", "pin_session", "reason"})
 HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -267,6 +285,18 @@ def monday_utc(key: str) -> datetime:
     return datetime.combine(monday(key), time(0, 0), tzinfo=UTC)
 
 
+def in_week(key: str, d: date) -> bool:
+    """d falls in week `key`, Monday through Sunday (UTC dates).
+
+    Weekly eligibility (Max, 2026-12-01): a week's source is the first validated full
+    refresh whose refresh job started in that week, on any day. The rule was "started on
+    the week's Monday", and Monday has one full cron: a failed Monday run (2026-W48) or
+    one GitHub started on Tuesday (2026-W49, created 2026-12-01 00:07 UTC) left the week
+    with no source for good."""
+    monday(key)   # an invalid key raises, as everywhere else
+    return week_key(d) == key
+
+
 def expected_weekly(started: date, start: date | None = None) -> list[str]:
     """Every week W with start <= monday(W) <= started (section 3), ascending by monday."""
     first = start or QUEUE_START
@@ -340,7 +370,7 @@ def empty_ledger(kind: str) -> dict:
 
 
 def empty_registry() -> dict:
-    return {"version": 1, "daily": {}, "weekly": {}}
+    return {"version": REGISTRY_VERSION, "daily": {}, "weekly": {}}
 
 
 def _check_source(kind: str, key: str, src) -> None:
@@ -373,7 +403,7 @@ def parse_registry(text: str) -> dict:
         reg = json.loads(text)
     except (json.JSONDecodeError, TypeError) as exc:
         raise RecordError(f"{SOURCES} is not valid JSON: {exc}") from exc
-    if not isinstance(reg, dict) or reg.get("version") != 1:
+    if not isinstance(reg, dict) or reg.get("version") != REGISTRY_VERSION:
         raise RecordError(f"{SOURCES}: unknown version {reg.get('version') if isinstance(reg, dict) else reg!r}")
     if set(reg) != {"version", "daily", "weekly"}:
         raise RecordError(f"{SOURCES}: unexpected fields {sorted(set(reg) ^ {'version', 'daily', 'weekly'})}")
@@ -410,6 +440,10 @@ def parse_ledger(kind: str, text: str) -> dict:
             raise RecordError(f"{path}: {key}: tries is not a count")
         if not isinstance(e.get("overrides", []), list):
             raise RecordError(f"{path}: {key}: overrides is not a list")
+        if "skip_reason" in e and (not isinstance(e["skip_reason"], str) or e["skip_reason"] not in SKIP_REASONS
+                                   or e["state"] != "skipped"):
+            raise RecordError(f"{path}: {key}: skip_reason {e['skip_reason']!r} needs state skipped and one of "
+                              f"{sorted(SKIP_REASONS)}")
     return led
 
 
@@ -710,7 +744,7 @@ class UnknownAttempt:
     def eligible(self, kind: str, key: str) -> bool:
         if kind == "daily":
             return self.validated_hi >= close_utc(day_of(key)) + CLOSE_LAG
-        return self.started.date() == monday(key)
+        return in_week(key, self.started.date())
 
     def precedes(self, m: Meta | None) -> bool:
         if m is None:
@@ -870,7 +904,7 @@ def decide_key(kind: str, key: str, disc: Discovery, api: Api, own: Meta) -> dic
         s = day_of(key)
         covering = [m for m in disc.metas if not m.ineligible and s in m.covered_daily]
     else:
-        covering = [m for m in disc.metas if not m.ineligible and m.started_at.date() == monday(key)]
+        covering = [m for m in disc.metas if not m.ineligible and in_week(key, m.started_at.date())]
     first = min(covering, key=Meta.order) if covering else None
     for u in disc.unknown:
         if u.eligible(kind, key) and u.precedes(first):
@@ -1006,10 +1040,44 @@ class Plan:
     log: list[str] = field(default_factory=list)
 
 
-def _touch(e: dict, ctx: Ctx, now: datetime, state: str, note: str) -> dict:
+def _touch(e: dict, ctx: Ctx, now: datetime, state: str, note: str, skip_reason: str | None = None) -> dict:
     e = {**new_entry(), **e}
     e.update(state=state, note=note, updated_at=iso(now))
+    e.pop("skip_reason", None)
+    if state == "skipped" and skip_reason:
+        e["skip_reason"] = skip_reason
     return e
+
+
+def refuse_abandoned(kind: str, key: str) -> None:
+    if key in ABANDONED[kind]:
+        raise QueueError(f"{key} was abandoned by the owner: it is never sent, a resend included")
+
+
+def _untouched_weekly_skip(kind: str, key: str, e: dict | None, registry: dict) -> bool:
+    """A weekly `skipped` entry nothing ever tried to send (no automated claim, no owner resend),
+    not abandoned, whose registry record is now a usable `source`."""
+    if kind != "weekly" or e is None or key in ABANDONED[kind]:
+        return False
+    return (e.get("state") == "skipped" and int(e.get("tries") or 0) == 0 and e.get("memo_run_id") is None
+            and not e.get("overrides") and (registry[kind].get(key) or {}).get("state") == "source")
+
+
+def reopenable(kind: str, key: str, e: dict | None, registry: dict) -> bool:
+    """A weekly key that plan_auto itself skipped at its hold deadline (skip_reason "hold-deadline",
+    never the note's wording: review 2, P2) and that nothing ever tried to send, whose registry record
+    is now a usable `source`. A rerun of a refresh created before the any-day rule could register a
+    newer week before this one's source was recorded, so the hold skip came too early (PR 81 review,
+    P2). Daily keys are not reopened: a session skipped at its deadline is not sent weeks later."""
+    return _untouched_weekly_skip(kind, key, e, registry) and e.get("skip_reason") == "hold-deadline"
+
+
+def legacy_hold_skip(kind: str, key: str, e: dict | None, registry: dict) -> bool:
+    """The same shape with the hold note but no skip_reason: written before skip_reason existed, or by
+    hand. Its origin cannot be told, so it is never reopened automatically (DR-17); plan_auto raises the
+    alarm while its source is still usable, so the owner decides."""
+    return (_untouched_weekly_skip(kind, key, e, registry) and "skip_reason" not in e
+            and e.get("note") == HOLD_SKIP_NOTE)
 
 
 def plan_auto(ctx: Ctx, ledger: dict, registry: dict, now: datetime) -> tuple[Plan, bool]:
@@ -1017,10 +1085,21 @@ def plan_auto(ctx: Ctx, ledger: dict, registry: dict, now: datetime) -> tuple[Pl
     kind, p, changed = ctx.kind, Plan(), False
     keys = set(expected_keys(kind, now)) | set(ledger["keys"]) | set(registry[kind])
     work = sorted((k for k in keys if key_order(kind, k) >= QUEUE_START), key=lambda k: key_order(kind, k))
+    # Every key, before the walk can stop at a claim or a hold: a recoverable legacy hold skip after
+    # the claimed key would otherwise go unseen, with no chained run to see it (review 3, P3).
+    for k in work:
+        e = ledger["keys"].get(k)
+        if legacy_hold_skip(kind, k, e, registry) and not source_expired(ctx, registry[kind][k], now):
+            p.alarm = True
+            p.log.append(f"{k}: skipped at its hold deadline before skip_reason existed, or by hand; not "
+                         "reopened automatically (owner: resend it, or record its skip_reason)")
     for i, k in enumerate(work):
         e = ledger["keys"].get(k)
-        if e is not None and e["state"] in TERMINAL:
+        reopened = reopenable(kind, k, e, registry)
+        if e is not None and e["state"] in TERMINAL and not reopened:
             continue
+        if reopened:
+            p.log.append(f"{k}: reopened (skipped at its hold deadline; a usable source has arrived since)")
         if e is not None and e["state"] in ("attempt", "sending"):
             state, note = reconcile(ctx, k, e)
             e = _touch(e, ctx, now, state, note)
@@ -1030,13 +1109,18 @@ def plan_auto(ctx: Ctx, ledger: dict, registry: dict, now: datetime) -> tuple[Pl
             p.alarm = p.alarm or state == "ambiguous"
             if state in TERMINAL:
                 continue
+        if k in ABANDONED[kind]:
+            ledger["keys"][k] = _touch(e or {}, ctx, now, "skipped", "abandoned by the owner", "abandoned")
+            changed = True
+            p.log.append(f"{k}: skipped (abandoned by the owner)")
+            continue
         src = registry[kind].get(k)
         if src is None:
             newer_source = any(registry[kind].get(x, {}).get("state") == "source" for x in work[i + 1:])
             if now >= hold_deadline(kind, k) and newer_source:
-                ledger["keys"][k] = _touch(e or {}, ctx, now, "skipped", "not covered by the hold deadline")
+                ledger["keys"][k] = _touch(e or {}, ctx, now, "skipped", HOLD_SKIP_NOTE, "hold-deadline")
                 changed = True
-                p.log.append(f"{k}: skipped (not covered by the hold deadline)")
+                p.log.append(f"{k}: skipped ({HOLD_SKIP_NOTE})")
                 continue
             p.log.append(f"{k}: holding the queue, awaiting a validated source")
             return p, changed
@@ -1054,7 +1138,7 @@ def plan_auto(ctx: Ctx, ledger: dict, registry: dict, now: datetime) -> tuple[Pl
             p.alarm = True
             continue
         if source_expired(ctx, src, now):
-            ledger["keys"][k] = _touch(e or {}, ctx, now, "skipped", "source expired")
+            ledger["keys"][k] = _touch(e or {}, ctx, now, "skipped", "source expired", "source-expired")
             changed = True
             p.log.append(f"{k}: skipped (source expired)")
             continue
@@ -1064,7 +1148,9 @@ def plan_auto(ctx: Ctx, ledger: dict, registry: dict, now: datetime) -> tuple[Pl
         ledger["keys"][k] = e
         p.go, p.key, p.source, changed = True, k, dict(src), True
         p.delayed = is_delayed(kind, k, registry, now)
-        p.more = any((ledger["keys"].get(x) or {}).get("state") not in TERMINAL and x in registry[kind]
+        p.more = any(x in registry[kind] and x not in ABANDONED[kind]
+                     and ((ledger["keys"].get(x) or {}).get("state") not in TERMINAL
+                          or reopenable(kind, x, ledger["keys"].get(x), registry))
                      for x in work[i + 1:])
         p.log.append(f"{k}: claimed, try {tries + 1}" + (" (delayed)" if p.delayed else ""))
         return p, changed
@@ -1075,6 +1161,7 @@ def resend_allowed(kind: str, key: str, ledger: dict, registry: dict) -> dict:
     """Section 7: only a terminal entry with a registry source may be resent. Returns the source."""
     if not valid_key(kind, key):
         raise QueueError(f"resend_key {key!r} is not a {kind} key")
+    refuse_abandoned(kind, key)
     e = ledger["keys"].get(key)
     if e is None or e["state"] not in TERMINAL:
         raise QueueError(f"{key} is {e['state'] if e else 'not in the ledger'}: only a terminal entry may be resent "
@@ -1116,6 +1203,7 @@ def _read_ledger(ctx: Ctx) -> tuple[dict, str]:
 
 
 def _own_entry(ctx: Ctx, ledger: dict, key: str, mode: str) -> dict:
+    refuse_abandoned(ctx.kind, key)
     e = ledger["keys"].get(key)
     if e is None:
         raise QueueError(f"{key} is not in the ledger")
@@ -1202,6 +1290,7 @@ def choose_variant(delayed: bool) -> str:
 def run_publish(ctx: Ctx, key: str, mode: str) -> dict:
     """Checkpoint 2, then the page and `sending` (or the resend override) in one CAS commit.
     The page goes in when key >= published (DR-12, DR-73); published only rises."""
+    refuse_abandoned(ctx.kind, key)
     load_bundle(ctx.kind, key)
     ledger, blob = _read_ledger(ctx)
     e = _own_entry(ctx, ledger, key, mode)
@@ -1231,6 +1320,7 @@ def run_finalize(ctx: Ctx, key: str) -> dict:
     since checkpoint 2, and the sent date of this moment. Writes the message the send step
     sends; when this run published the page and the final page differs from it (the variant
     switched, or the date moved past midnight), the record step republishes it (S-6)."""
+    refuse_abandoned(ctx.kind, key)   # the last checkpoint before SMTP; finalize takes no mode
     load_bundle(ctx.kind, key)
     ctx.store.fetch()
     variant = choose_variant(_delayed_now(ctx, key))
