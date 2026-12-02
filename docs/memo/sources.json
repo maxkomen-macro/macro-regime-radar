@@ -139,6 +139,16 @@
       "state": "source",
       "validated_at": "2026-12-02T09:06:33Z",
       "validation_sha256": "363c1cc8936eb057ece6543ebcf9960732e5281e9d8279a29d805db782763008"
+    },
+    "2026-12-02": {
+      "db_sha256": "624a01e3f0714a0850c16a66108d76e392382273350d397373993abb29dd3ab9",
+      "origin_attempt": 1,
+      "origin_run_id": 46977511304,
+      "pin_session": "2026-12-02",
+      "reason": null,
+      "state": "source",
+      "validated_at": "2026-12-02T21:47:29Z",
+      "validation_sha256": "2c3fd10107e1abbb09a8c8dc9f60a62f911ee1750683587e2c4341ddba466f9a"
     }
   },
   "version": 2,
@@ -152,6 +162,23 @@
       "state": "source",
       "validated_at": "2026-11-16T21:07:08Z",
       "validation_sha256": "c6eb5dbe5444a3fd2e6e89ff07fbe9cafbf48f5b9b9fdb16658ea590d80a62d6"
+    },
+    "2026-W48": {
+      "origin_attempt": 1,
+      "origin_run_id": 45784656782,
+      "reason": "first source's bytes were not retained (re-run attempt)",
+      "state": "blocked",
+      "validated_at": "2026-11-26T08:43:08Z"
+    },
+    "2026-W49": {
+      "db_sha256": "277dac1d1231e980004325c927b03585cc7a4850700078bcbe759c2331f534b1",
+      "origin_attempt": 1,
+      "origin_run_id": 46542551588,
+      "pin_session": "2026-11-30",
+      "reason": null,
+      "state": "source",
+      "validated_at": "2026-12-01T00:11:39Z",
+      "validation_sha256": "9d0b6506b72d6e04acac9fb0e089d2f2e2883451b280ed4322379a6927eebcfe"
     }
   }
 }
