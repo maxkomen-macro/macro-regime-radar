@@ -37,10 +37,21 @@ def utc(*a) -> datetime:
     return datetime(*a, tzinfo=UTC)
 
 
+REAL_ABANDONED = mq.ABANDONED      # the owner's list as committed, before any test patches it
+
+
 @pytest.fixture(autouse=True)
 def _queue_start(monkeypatch):
     # QUEUE_START is confirmed at merge; the rules are tested from a fixed start
     monkeypatch.setattr(mq, "QUEUE_START", QS)
+    # the rules are tested on synthetic weeks, W48 and W49 included; tests of the owner's
+    # abandoned weeks restore the committed list (abandoned fixture)
+    monkeypatch.setattr(mq, "ABANDONED", {"daily": frozenset(), "weekly": frozenset()})
+
+
+@pytest.fixture()
+def abandoned(monkeypatch):
+    monkeypatch.setattr(mq, "ABANDONED", REAL_ABANDONED)
 
 
 def test_the_configured_queue_start_is_an_nyse_session_of_a_known_year():
@@ -1307,3 +1318,120 @@ def test_the_committed_records_parse_and_weeks_48_and_49_stay_skipped():
         e = weekly[k]
         assert e["state"] == "skipped" and e["note"].startswith("skipped by the owner (Max, 2026-12-01)"), k
         assert e["tries"] == 0 and e["source"] is None and e["memo_run_id"] is None, k   # no automated try
+    # and the code refuses them on every path, an owner resend included (PR 81 review, P1)
+    assert {"2026-W48", "2026-W49"} <= REAL_ABANDONED["weekly"] and not REAL_ABANDONED["daily"]
+
+
+# ── PR 81 review: abandoned weeks and reopened hold skips ────────────────────
+
+
+def _weekly_repo(tmp_path, ledger_keys: dict, reg_weekly: dict) -> tuple[Repo, FakeApi]:
+    led = mq.empty_ledger("weekly")
+    led["keys"].update(ledger_keys)
+    reg = mq.empty_registry()
+    reg["weekly"].update(reg_weekly)
+    api = FakeApi()
+    for src in reg_weekly.values():
+        if src.get("state") == "source":
+            _fresh(api, src["origin_run_id"])
+    return Repo(tmp_path, ledger=led, registry=reg, kind="weekly"), api
+
+
+SENT = {**mq.new_entry(), "state": "sent", "note": "250 OK"}
+OWNER_SKIP = {**mq.new_entry(), "state": "skipped", "note": "skipped by the owner"}
+
+
+def _hold_skip(**kw) -> dict:
+    return {**mq.new_entry(), "state": "skipped", "note": mq.HOLD_SKIP_NOTE, **kw}
+
+
+@pytestmark_git
+@pytest.mark.parametrize("key", ["2026-W48", "2026-W49"])
+def test_an_abandoned_week_is_never_resent_even_with_a_retained_source(tmp_path, key, abandoned):
+    # review P1: the ledger skip alone let resend_key send W48/W49 once a source was registered
+    repo, api = _weekly_repo(tmp_path, {"2026-W47": SENT, "2026-W48": OWNER_SKIP, "2026-W49": OWNER_SKIP},
+                             {"2026-W48": _src_at(41, utc(2026, 12, 2, 1, 0), "2026-11-27"),
+                              "2026-W49": _src_at(42, utc(2026, 12, 2, 1, 0), "2026-12-01")})
+    tip = repo.tip()
+    ctx = _ctx(repo, api, utc(2026, 12, 2, 3, 0), kind="weekly")
+    with pytest.raises(mq.QueueError, match="abandoned by the owner"):
+        mq.run_plan(ctx, "", key)
+    # every later step a send passes through refuses it too, whatever planned it
+    for step in (lambda: mq.run_reserve(ctx, key, "resend"), lambda: mq.run_publish(ctx, key, "resend"),
+                 lambda: mq.run_finalize(ctx, key), lambda: mq.run_reserve(ctx, key, "auto")):
+        with pytest.raises(mq.QueueError, match="abandoned by the owner"):
+            step()
+    assert repo.tip() == tip
+    # a skipped week that is not abandoned stays resendable: the owner's recovery path
+    assert mq.resend_allowed("weekly", "2026-W50", {"keys": {"2026-W50": OWNER_SKIP}},
+                             {"weekly": {"2026-W50": _src()}})["state"] == "source"
+
+
+@pytestmark_git
+def test_an_abandoned_week_without_a_ledger_entry_is_skipped_not_claimed(tmp_path, abandoned):
+    repo, api = _weekly_repo(tmp_path, {"2026-W47": SENT},
+                             {"2026-W48": _src_at(41, utc(2026, 12, 2, 1, 0), "2026-11-27"),
+                              "2026-W50": _src_at(43, utc(2026, 12, 7, 12, 0), "2026-12-04")})
+    p = mq.run_plan(_ctx(repo, api, utc(2026, 12, 7, 12, 30), kind="weekly"), "w", "")
+    led = repo.ledger()["keys"]
+    assert led["2026-W48"]["state"] == "skipped" and led["2026-W48"]["note"] == "abandoned by the owner"
+    assert led["2026-W49"]["state"] == "skipped"            # no source, a newer one exists: the hold skip
+    assert p.go and p.key == "2026-W50"
+
+
+@pytestmark_git
+def test_a_week_skipped_at_its_hold_deadline_is_claimed_when_its_source_arrives(tmp_path, abandoned):
+    # review P2: a pre-PR refresh re-run registers W51 while W50's Sunday-started source is unrecorded;
+    # the walk skips W50; the next refresh records W50's still-usable source: W50 is sent, then W51
+    repo, api = _weekly_repo(tmp_path, {"2026-W47": SENT, "2026-W48": OWNER_SKIP, "2026-W49": OWNER_SKIP},
+                             {"2026-W51": _src_at(44, utc(2026, 12, 14, 12, 0), "2026-12-11")})
+    p = mq.run_plan(_ctx(repo, api, utc(2026, 12, 14, 12, 30), kind="weekly"), "w", "")
+    w50 = repo.ledger()["keys"]["2026-W50"]
+    assert (w50["state"], w50["note"], w50["tries"]) == ("skipped", mq.HOLD_SKIP_NOTE, 0)
+    assert p.go and p.key == "2026-W51"
+    # W51's claimed run is set aside (its entry removed, as if never claimed); W50's source arrives
+    full = repo.ledger()
+    del full["keys"]["2026-W51"]
+    reg = mq.parse_registry(repo.main_text(mq.SOURCES))
+    reg["weekly"]["2026-W50"] = _src_at(43, utc(2026, 12, 14, 18, 0), "2026-12-11")
+    _fresh(api, 43)
+    repo.seed({mq.SOURCES: mq.dumps(reg), mq.LEDGER["weekly"]: mq.dumps(full)}, "W50's source, recorded late")
+    p = mq.run_plan(_ctx(repo, api, utc(2026, 12, 14, 19, 0), run_id=901, kind="weekly"), "w", "")
+    e = repo.ledger()["keys"]["2026-W50"]
+    assert p.go and p.key == "2026-W50" and p.delayed and p.more         # W51 waits for the chained run
+    assert (e["state"], e["tries"], e["memo_run_id"]) == ("attempt", 1, 901) and any("reopened" in x for x in p.log)
+
+
+@pytest.mark.parametrize("entry,kind,src_state,expected", [
+    (_hold_skip(), "weekly", "source", True),
+    (_hold_skip(), "weekly", "blocked", False),                          # blocked record: the skip stays
+    (_hold_skip(), "daily", "source", False),                            # daily keys are never reopened
+    (_hold_skip(tries=1), "weekly", "source", False),                    # automation claimed it once
+    (_hold_skip(memo_run_id=77), "weekly", "source", False),
+    (_hold_skip(overrides=[{"by": "owner", "state": "sent"}]), "weekly", "source", False),       # DR-14
+    (_hold_skip(overrides=[{"by": "owner", "state": "ambiguous"}]), "weekly", "source", False),
+    (_hold_skip(overrides=[{"by": "owner", "state": "sending"}]), "weekly", "source", False),
+    ({**OWNER_SKIP}, "weekly", "source", False),                          # an owner skip
+    ({**mq.new_entry(), "state": "skipped", "note": "source expired"}, "weekly", "source", False),
+    ({**SENT}, "weekly", "source", False),
+    ({"state": "skipped", "note": mq.HOLD_SKIP_NOTE}, "weekly", "source", True),   # hand-written, fields missing
+])
+def test_only_an_untouched_weekly_hold_skip_with_a_source_reopens(entry, kind, src_state, expected, abandoned):
+    key = "2026-W50" if kind == "weekly" else "2026-12-07"
+    reg = mq.empty_registry()
+    reg[kind][key] = _src() if src_state == "source" else {"state": "blocked", "reason": "x"}
+    assert mq.reopenable(kind, key, entry, reg) is expected
+    assert mq.reopenable("weekly", "2026-W48", _hold_skip(), {"weekly": {"2026-W48": _src()}}) is False   # abandoned
+    assert mq.reopenable("weekly", "2026-W50", None, reg) is False
+
+
+@pytestmark_git
+def test_two_reopenable_weeks_drain_in_chained_runs(tmp_path, abandoned):
+    # DR-11: `more` counts a later reopenable week, so the workflow chains the next run
+    repo, api = _weekly_repo(tmp_path, {"2026-W47": SENT, "2026-W48": OWNER_SKIP, "2026-W49": OWNER_SKIP,
+                                        "2026-W50": _hold_skip(), "2026-W51": _hold_skip()},
+                             {"2026-W50": _src_at(43, utc(2026, 12, 21, 1, 0), "2026-12-11"),
+                              "2026-W51": _src_at(44, utc(2026, 12, 21, 2, 0), "2026-12-18")})
+    p = mq.run_plan(_ctx(repo, api, utc(2026, 12, 21, 3, 0), kind="weekly"), "w", "")
+    assert p.go and p.key == "2026-W50" and p.more
+    assert repo.ledger()["keys"]["2026-W51"]["state"] == "skipped"     # untouched until its own run
