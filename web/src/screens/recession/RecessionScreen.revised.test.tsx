@@ -299,6 +299,25 @@ describe("Recession page against the revised API", () => {
     for (const b of posted) expect(b).toEqual({ inputs: { curve_3m: 0.56, ebp: -0.265 } });
   });
 
+  it("takes a typed value as typed, even the seed's own rounding (Codex S-05)", async () => {
+    render();
+    await awaitHero();
+    const field = () => [...byId("sensitivity").querySelectorAll<HTMLInputElement>("input[type='number']")][1];
+    // Enter without typing keeps the exact seed too.
+    fireEvent.focus(field());
+    fireEvent.keyDown(field(), { key: "Enter" });
+    await waitFor(() => expect(posted.length).toBeGreaterThan(0));
+    for (const b of posted) expect(b).toEqual({ inputs: { curve_3m: 0.56, ebp: -0.265 } });
+    // Typing -0.27, the seed's two-place display, is an edit: it posts -0.27 and the panel reads as modified.
+    // (A user retypes the field: React sees a change only when the text differs, so clear it first.)
+    fireEvent.focus(field());
+    fireEvent.change(field(), { target: { value: "" } });
+    fireEvent.change(field(), { target: { value: "-0.27" } });
+    fireEvent.blur(field());
+    await waitFor(() => expect(posted.at(-1)).toEqual({ inputs: { curve_3m: 0.56, ebp: -0.27 } }));
+    expect(text(byId("sensitivity"))).toContain("modified by you");
+  });
+
   it("prints none of the older model's claims", async () => {
     render();
     await awaitHero();

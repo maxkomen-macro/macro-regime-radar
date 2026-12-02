@@ -395,11 +395,8 @@ function ServedSensitivity({ m, status, inputs: anyInputs, onInputsChange, featu
 
   const update = (key: string, v: number) => {
     if (!effective) return;
-    // The number field commits its rounded display on blur; focusing and leaving it unchanged must not replace the
-    // exact scored input with that rounding (Codex S-02). A value equal to the current one at the field's two
-    // places is no edit.
-    const cur = effective.inputs[key];
-    if (cur !== v && Number.isFinite(cur) && v.toFixed(2) === cur.toFixed(2)) return;
+    // The typed field keeps the exact scored input until the analyst types (`keepUnedited`, Codex S-02, S-05): a
+    // focus and blur never replaces it with its two-place display, and a typed value is taken as typed.
     const next = { inputs: { ...effective.inputs, [key]: v } };
     const seeded = seed != null && features.every((f) => next.inputs[f.key] === seed.inputs[f.key]);
     onInputsChange(seeded ? null : next);
@@ -437,7 +434,7 @@ function ServedSensitivity({ m, status, inputs: anyInputs, onInputsChange, featu
                   min={f.slider.min}
                   max={f.slider.max}
                   step={f.slider.step}
-                  input={{ unit: f.unit, dp: 2 }}
+                  input={{ unit: f.unit, dp: 2, keepUnedited: true }}
                   onChange={(x) => update(f.key, x)}
                   baseline={seed?.inputs[f.key]}
                   format={(x) => `${x} ${f.unit}`}

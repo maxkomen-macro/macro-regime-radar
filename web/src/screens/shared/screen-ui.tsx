@@ -340,6 +340,10 @@ interface NumberFieldProps {
   disabled?: boolean;
   /** Amber text while the value differs from the row's baseline. */
   changed?: boolean;
+  /** Commit only a draft the analyst typed: focusing and leaving the field, or pressing Enter on it, without typing
+   * keeps `value` exactly instead of committing its rounded display (Codex S-02, S-05: an unrounded seed such as
+   * -0.265 at two places). Off by default, so every other caller keeps its behavior. */
+  keepUnedited?: boolean;
 }
 
 function decimalsOf(step: number): number {
@@ -351,7 +355,7 @@ function decimalsOf(step: number): number {
 /** Typed numeric input paired with a slider (2026-09-05). Commits on blur or
  * Enter, clamps to [min, max], and flags out-of-range drafts with
  * aria-invalid while the analyst is still typing. */
-export function NumberField({ id, value, min, max, step, onChange, unit, ariaLabel, dp, disabled, changed }: NumberFieldProps) {
+export function NumberField({ id, value, min, max, step, onChange, unit, ariaLabel, dp, disabled, changed, keepUnedited }: NumberFieldProps) {
   const places = dp ?? decimalsOf(step);
   const fmt = (v: number) => v.toFixed(places);
   const [draft, setDraft] = useState(fmt(value));
@@ -359,6 +363,8 @@ export function NumberField({ id, value, min, max, step, onChange, unit, ariaLab
   // Escape reverts: the blur it triggers must not commit the stale draft
   // (Phase 10 a11y pass, B.4 #4).
   const reverting = useRef(false);
+  // Whether the analyst typed since the field took focus (`keepUnedited`).
+  const typed = useRef(false);
   useEffect(() => {
     if (!editing) setDraft(fmt(value));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -367,6 +373,10 @@ export function NumberField({ id, value, min, max, step, onChange, unit, ariaLab
   const invalid = draft.trim() === "" || Number.isNaN(parsed) || parsed < min || parsed > max;
   const commit = () => {
     setEditing(false);
+    if (keepUnedited && !typed.current) {
+      setDraft(fmt(value));
+      return;
+    }
     if (Number.isNaN(parsed) || draft.trim() === "") {
       setDraft(fmt(value));
       return;
@@ -391,8 +401,14 @@ export function NumberField({ id, value, min, max, step, onChange, unit, ariaLab
         aria-invalid={editing && invalid ? true : undefined}
         title={`Enter a value from ${fmt(min)} to ${fmt(max)}`}
         style={changed ? { color: "var(--amber)" } : undefined}
-        onFocus={() => setEditing(true)}
-        onChange={(e) => setDraft(e.target.value)}
+        onFocus={() => {
+          typed.current = false;
+          setEditing(true);
+        }}
+        onChange={(e) => {
+          typed.current = true;
+          setDraft(e.target.value);
+        }}
         onBlur={() => {
           if (reverting.current) {
             reverting.current = false;
@@ -435,7 +451,7 @@ interface SliderRowProps {
   note?: React.ReactNode;
   /** Render a typed field beside the value so precise assumptions never
    * depend on the slider alone. */
-  input?: { unit?: string; dp?: number };
+  input?: { unit?: string; dp?: number; keepUnedited?: boolean };
   /** Plain-text name for assistive tech when `label` is an element. */
   name?: string;
   disabled?: boolean;
@@ -517,6 +533,7 @@ export function SliderRow({
             onChange={onChange}
             unit={input.unit}
             dp={input.dp}
+            keepUnedited={input.keepUnedited}
             disabled={disabled}
             changed={changed}
             ariaLabel={plainName ? `${plainName} (typed)` : "Typed value"}
