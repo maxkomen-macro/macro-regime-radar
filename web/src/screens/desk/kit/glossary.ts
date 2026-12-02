@@ -164,7 +164,7 @@ export const GLOSSARY: Readonly<Record<string, GlossaryTerm>> = {
   "col-rg-vix-days": { forms: [], text: "VIX days is how many sessions of those months have a stored VIX close; the cell's title gives the sessions due." },
   // Data Pipeline · the series inventory (api/desk_pipeline.py).
   // D2 (desk-upgrade): who stored the rows is api/desk_pipeline.py stored_providers; the policy is policy_of.
-  "col-pl-series": { forms: [], text: "The series by name and frequency, who supplied its stored rows (the series' one writer where rows carry no provider: FRED, or the Federal Reserve Board for the excess bond premium), and the intended provider policy when it differs." },
+  "col-pl-series": { forms: [], text: "The series by name and frequency, who supplied its stored rows (without a provider column, its one writer: FRED, or the Fed Board for the bond premium), and any differing provider policy." },
   "col-pl-id": { forms: [], text: "ID is the series' code at its source: a FRED series ID or a ticker." },
   "col-pl-from": { forms: [], text: "From is the first observation stored." },
   "col-pl-asof": { forms: [], text: "As of is the newest observation stored." },

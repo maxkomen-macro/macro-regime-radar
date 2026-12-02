@@ -382,7 +382,12 @@ def test_inventory_rows_join_is_pure_and_complete():
     ]
     rows = desk_mod.inventory_rows(series)
     assert [r["id"] for r in rows] == ["DGS10", "market_daily", "brand_new"]
-    assert rows[0]["source"] == "FRED" and rows[0]["source_id"] == "DGS10" and "Recession model" in rows[0]["feeds"]
+    assert rows[0]["source"] == "FRED" and rows[0]["source_id"] == "DGS10" and rows[0]["feeds"] == desk_mod.FEEDS["DGS10"]
+    # Recession model revision (plan v2): the model reads the monthly GS10 and TB3MS and the Board's premium,
+    # no longer the daily DGS10, and an inventory row says so.
+    gs10 = desk_mod.inventory_rows([{**series[0], "id": "GS10", "label": "10-year Treasury (monthly)", "cadence": "monthly"}])
+    assert gs10[0]["source"] == "FRED" and gs10[0]["source_id"] == "GS10" and "Recession model" in gs10[0]["feeds"]
+    assert "Recession model" not in rows[0]["feeds"]
     assert rows[1]["source"].startswith("yfinance") and rows[1]["source_id"] is None
     # An id the map does not know still gets a provider word and an empty reader list, never a KeyError.
     assert rows[2]["source"] == "stored market data" and rows[2]["feeds"] == []
