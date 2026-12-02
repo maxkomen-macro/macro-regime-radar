@@ -149,6 +149,48 @@ def test_heldout_record_scores_months_the_fit_did_not_see(db, monkeypatch):
     assert 0.5 < h["auc"] <= 1.0 and 0.0 <= h["brier"] < 0.25 and "24 months" in h["method"]
 
 
+def test_each_recession_is_scored_by_a_fit_without_its_own_window(monkeypatch):
+    """Codex A-09: 1980's and 1981–82's 24-month windows overlap. The 1981–82
+    fold used to overwrite 1980's scores with a fit that had trained on
+    1978–79, inside 1980's window. Overlapping windows are now hidden together,
+    and each score comes from a fit that saw none of its own recession's window
+    (invented series, the real NBER months of those recessions)."""
+    idx = pd.date_range("1973-04-01", "1999-12-01", freq="MS")
+    y = pd.Series(0.0, index=idx)
+    for a, b in (("1973-12", "1975-03"), ("1980-02", "1980-07"), ("1981-08", "1982-11"), ("1990-08", "1991-03")):
+        y[(idx >= pd.Timestamp(a)) & (idx <= pd.Timestamp(b))] = 1.0
+    rng = np.random.default_rng(3)
+    training = pd.DataFrame({"x": rng.normal(size=len(idx)), "y": y}, index=idx)
+
+    fits: list[pd.DatetimeIndex] = []
+
+    class Tagged:                                   # predicts its own fit number for every row
+        def __init__(self, n):
+            self.n = n
+
+        def transform(self, X):
+            return X
+
+        def predict_proba(self, X):
+            return np.column_stack([np.zeros(len(X)), np.full(len(X), float(self.n))])
+
+    def fit(rest, feats):
+        fits.append(rest.index)
+        return Tagged(len(fits) - 1), Tagged(len(fits) - 1)
+
+    monkeypatch.setattr(rec, "_fit", fit)
+    oos = rec.heldout_scores(training, ["x"])
+    assert oos.notna().all()
+    pad = pd.DateOffset(months=rec.HELDOUT_PAD_MONTHS)
+    for a, b in rec._recession_runs(training["y"]):
+        window = (idx >= a - pad) & (idx <= b + pad)
+        for month in idx[(idx >= a) & (idx <= b)]:
+            seen = fits[int(oos[month])]
+            assert not seen.isin(idx[window]).any(), (month, a, b)
+    assert rec._heldout_windows(training["y"])[1] == (pd.Timestamp("1978-02-01"), pd.Timestamp("1984-11-01"))
+    assert "overlap" in rec.HELDOUT_METHOD
+
+
 def test_provenance_matches_the_served_series(db, monkeypatch):
     freeze(monkeypatch, "2026-09-15")
     m = rec.get_recession_metrics()

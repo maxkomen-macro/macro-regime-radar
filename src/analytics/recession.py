@@ -31,7 +31,8 @@ the page says the model has no data); no other source is substituted.
 Beside the model it serves the NY Fed's yield-curve probit for the same months
 (published coefficients, the same spread at T−12) as a benchmark, and a
 held-out record of the served fit (each recession hidden in turn with 24
-months either side, the remaining months in five-year blocks), recomputed
+months either side, overlapping windows together, the remaining months in
+five-year blocks), recomputed
 every generation.
 """
 from __future__ import annotations
@@ -61,8 +62,9 @@ NYFED_INTERCEPT, NYFED_SLOPE = -0.5333, -0.6330  # the NY Fed's published probit
 EXTEND_MONTHS = 18                             # target months scored past the newest stored input
 HELDOUT_PAD_MONTHS = 24
 HELDOUT_BLOCK_YEARS = 5
-HELDOUT_METHOD = ("Each recession hidden in turn with 24 months either side and the model refitted without them; "
-                  "the remaining months scored in five-year blocks, each refitted without its block.")
+HELDOUT_METHOD = ("Each recession hidden in turn with 24 months either side and the model refitted without them "
+                  "(recessions whose windows overlap hidden together); the remaining months scored in five-year "
+                  "blocks, each refitted without its block.")
 
 # Every input the served models read: its label, lag, unit, source, the stored
 # series it is built from, the first month the training sample needs from it,
@@ -289,15 +291,31 @@ def _recession_runs(y: pd.Series) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
     return list(zip(starts, ends[: len(starts)]))
 
 
+def _heldout_windows(y: pd.Series) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
+    """Each recession's window, HELDOUT_PAD_MONTHS either side, with windows
+    that overlap merged into one (Codex A-09: 1980 and 1981–82). A merged
+    window is hidden whole, so every recession month is scored by a fit that
+    saw none of its own window; a later fold never overwrites an earlier one."""
+    pad = pd.DateOffset(months=HELDOUT_PAD_MONTHS)
+    merged: list[list[pd.Timestamp]] = []
+    for a, b in _recession_runs(y):
+        lo, hi = a - pad, b + pad
+        if merged and lo <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], hi)
+        else:
+            merged.append([lo, hi])
+    return [(lo, hi) for lo, hi in merged]
+
+
 def heldout_scores(training: pd.DataFrame, feats: list[str]) -> pd.Series:
     """Each training month scored by a fit that did not see it: every recession
-    with HELDOUT_PAD_MONTHS either side is hidden in turn and scored by a fit on
-    the rest; the months still unscored are scored in HELDOUT_BLOCK_YEARS-year
-    blocks (calendar years 1955, 1960, …), each by a fit without its block."""
+    with HELDOUT_PAD_MONTHS either side is hidden in turn (recessions whose
+    windows overlap together) and scored by a fit on the rest; the months still
+    unscored are scored in HELDOUT_BLOCK_YEARS-year blocks (calendar years
+    1955, 1960, …), each by a fit without its block."""
     oos = pd.Series(np.nan, index=training.index)
-    pad = pd.DateOffset(months=HELDOUT_PAD_MONTHS)
-    for a, b in _recession_runs(training["y"]):
-        test = (training.index >= a - pad) & (training.index <= b + pad)
+    for lo, hi in _heldout_windows(training["y"]):
+        test = (training.index >= lo) & (training.index <= hi)
         rest = training[~test]
         if rest["y"].sum() == 0:
             continue
