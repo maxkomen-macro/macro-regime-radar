@@ -1,17 +1,33 @@
 // Cloudflare Worker: every five minutes, start the refresh run that is due
 // through GitHub's workflow_dispatch API (timetable and rules: plan.mjs).
 //
+// Every tick runs inside one Durable Object (DispatchGate, SQLite-backed, on the
+// Workers Free plan), which keeps the little state the rules need between ticks:
+// a lease so two invocations never decide off the same snapshot, the tick and
+// time of the last dispatch, how often this slot's full refresh was started, the
+// mode of finished runs, and GitHub's cooldown after a rate limit.
+//
 // Secret GITHUB_TOKEN: a fine-grained token for this one repository with
 // Actions read and write only. Var GITHUB_REPO: "owner/name". Var DRY_RUN:
 // "true" logs the decision and starts nothing. The token is never logged.
 
 import {
-  DATA_WRITE, REFRESH, WAITING, dataWriteWaiting, decide, fullCandidates, fullDispatchedSince, openFullSlot,
-  refreshRunning, tickOf,
+  DATA_WRITE, FULL_ONLY_STEP, LOOKBACK_HOURS, MODE_STEP, dataWriteWaiting, decide, dueAt, fullCandidates, fullState, ownRunUnlisted,
+  provenFull, provenNotFull, refreshRunning, tickOf,
 } from "./plan.mjs";
 
 const API = "https://api.github.com";
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const MINUTE = 60 * 1000;
+const REQUEST_TIMEOUT_MS = 15 * 1000;
+const MAX_PAGES = 5;
+// A tick holds the lease at most this long (a few bounded requests; the next tick is 5 minutes away).
+const LEASE_MS = 4 * MINUTE;
+// After a rate limit with no wait named by GitHub: one minute, doubling, capped.
+const COOLDOWN_FLOOR_MS = MINUTE;
+const COOLDOWN_CAP_MS = 60 * MINUTE;
+const COOLDOWN_HEADER_CAP_MS = 24 * 60 * MINUTE;
+const RUN_CACHE_SIZE = 200;
 
 function headers(env) {
   return {
@@ -22,66 +38,225 @@ function headers(env) {
   };
 }
 
-async function getJson(env, path) {
-  const res = await fetch(`${API}/repos/${env.GITHUB_REPO}${path}`, { headers: headers(env) });
-  if (!res.ok) throw new Error(`GET ${path.split("?")[0]} answered HTTP ${res.status}`);
-  return res.json();
+/** GitHub asked the Worker to slow down; `waitMs` is how long, from its headers or our backoff. */
+export class RateLimited extends Error {
+  constructor(what, status, waitMs) {
+    super(`${what} answered HTTP ${status} (rate limited); waiting ${Math.ceil(waitMs / 1000)} s`);
+    this.waitMs = waitMs;
+  }
+}
+
+/** The wait a rate-limited response asks for, or null when it is not one (GitHub's REST guidance). */
+export function rateLimitWait(res, nowMs, strikes) {
+  const h = res.headers;
+  const remaining = h.get("x-ratelimit-remaining");
+  const limited = res.status === 429 || (res.status === 403 && (h.has("retry-after") || remaining === "0"));
+  if (!limited) return null;
+  const retryAfter = Number(h.get("retry-after"));
+  const reset = Number(h.get("x-ratelimit-reset"));
+  let wait;
+  if (h.has("retry-after") && Number.isFinite(retryAfter) && retryAfter >= 0) wait = retryAfter * 1000;
+  else if (remaining === "0" && Number.isFinite(reset) && reset > 0) wait = reset * 1000 - nowMs;
+  else return Math.min(COOLDOWN_FLOOR_MS * 2 ** strikes, COOLDOWN_CAP_MS);
+  return Math.min(Math.max(wait, COOLDOWN_FLOOR_MS), COOLDOWN_HEADER_CAP_MS);
+}
+
+function client(env, nowMs, strikes) {
+  async function call(what, url, init = {}) {
+    const res = await fetch(url, { ...init, headers: { ...headers(env), ...(init.headers || {}) }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    if (res.ok) return res;
+    const wait = rateLimitWait(res, nowMs, strikes);
+    if (wait !== null) throw new RateLimited(what, res.status, wait);
+    const err = new Error(`${what} answered HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
+  return {
+    async get(path) {
+      return (await call(`GET ${path.split("?")[0]}`, `${API}/repos/${env.GITHUB_REPO}${path}`)).json();
+    },
+    async dispatch(workflow, inputs) {
+      await call(`dispatch of ${workflow}`, `${API}/repos/${env.GITHUB_REPO}/actions/workflows/${workflow}/dispatches`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref: "main", inputs }),
+      });
+    },
+  };
+}
+
+const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+
+/**
+ * Every run of `workflow` created in its lookback window, whatever its status, in
+ * one listing (pages only when GitHub has more than 100). A run is listed once in
+ * whatever state it is in at that moment, so a run moving from waiting to in
+ * progress cannot fall between two status-filtered reads.
+ */
+async function recentRuns(gh, workflow, nowMs) {
+  const since = iso(nowMs - LOOKBACK_HOURS[workflow] * 60 * MINUTE);
+  const out = [];
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const body = await gh.get(`/actions/workflows/${workflow}/runs?created=%3E%3D${since}&per_page=100&page=${page}`);
+    out.push(...body.workflow_runs);
+    if (body.workflow_runs.length < 100 || out.length >= (body.total_count ?? 0)) break;
+  }
+  return out;
+}
+
+/** A finished run's mode, from its jobs: "full", "other" or "unknown". Cached, since a finished run never changes. */
+function modeOf(jobs) {
+  if (provenFull(jobs)) return "full";
+  if (provenNotFull(jobs)) return "other";
+  return "unknown";
+}
+
+/** The jobs fullState needs for each candidate, from the cache where the run has finished. */
+async function candidateJobs(gh, store, cands) {
+  const cache = store.get("runModes") || {};
+  const jobsByRun = {};
+  const asJobs = (mode) => (mode === "unknown" ? [] : [{ steps: [
+    { name: MODE_STEP, conclusion: "success" }, { name: FULL_ONLY_STEP, conclusion: mode === "full" ? "success" : "skipped" }] }]);
+  await Promise.all(cands.map(async (r) => {
+    if (r.status === "completed" && cache[r.id]) { jobsByRun[r.id] = asJobs(cache[r.id]); return; }
+    const jobs = (await gh.get(`/actions/runs/${r.id}/jobs?per_page=100`)).jobs;
+    jobsByRun[r.id] = jobs;
+    if (r.status === "completed") cache[r.id] = modeOf(jobs);
+  }));
+  const ids = Object.keys(cache).map(Number).sort((a, b) => b - a).slice(0, RUN_CACHE_SIZE);
+  store.put("runModes", Object.fromEntries(ids.map((id) => [id, cache[id]])));
+  return jobsByRun;
+}
+
+/** An in-memory store (tests, and a tick run outside the Durable Object). */
+export function memoryStore() {
+  const m = new Map();
+  return { get: (k) => (m.has(k) ? JSON.parse(m.get(k)) : undefined), put: (k, v) => { m.set(k, JSON.stringify(v)); } };
+}
+
+/** The Durable Object's SQLite storage as a synchronous get/put store. */
+export function sqlStore(sql) {
+  sql.exec("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
+  return {
+    get(k) {
+      const row = sql.exec("SELECT v FROM kv WHERE k = ?", k).toArray()[0];
+      return row ? JSON.parse(row.v) : undefined;
+    },
+    put(k, v) {
+      sql.exec("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", k, JSON.stringify(v));
+    },
+  };
+}
+
+function finish(plan, env, extra = {}) {
+  const out = { ...plan, ...extra, dryRun: env.DRY_RUN === "true" };
+  console.log(JSON.stringify(out));
+  return out;
+}
+
+function skipAll(tick, due, reason) {
+  const jobs = [...(due.slot ? ["full"] : []), ...(due.news ? ["news-only"] : []), ...(due.intraday ? ["intraday"] : [])];
+  return { tick: tick.toISOString(), dispatch: null, skipped: jobs.map((job) => ({ job, reason })) };
 }
 
 /**
- * Every data-write run that is waiting to start, any workflow, as GitHub lists
- * them. The eight lists are read at once and last, right before the dispatch, so
- * the gap in which a run can join the queue unseen is one round trip plus GitHub's
- * own listing delay (Codex S-05:
- * GitHub has no atomic check-and-dispatch, so the gap cannot be closed here).
+ * One tick. `store` keeps state between ticks (get/put, synchronous); inside the
+ * Durable Object no other tick runs between its lease check and lease write.
+ * Returns the decision; throws (so the Worker logs a failure) when GitHub cannot
+ * be read or refuses.
  */
-async function waitingRuns(env) {
-  const paths = WAITING.flatMap((status) => DATA_WRITE.map((wf) => `/actions/workflows/${wf}/runs?status=${status}&per_page=100`));
-  const bodies = await Promise.all(paths.map((path) => getJson(env, path)));
-  return bodies.flatMap((body) => body.workflow_runs);
-}
-
-async function runningRefreshRuns(env) {
-  const body = await getJson(env, `/actions/workflows/${REFRESH}/runs?status=in_progress&per_page=100`);
-  return body.workflow_runs;
-}
-
-/** Whether this slot's full refresh was already started: its candidate runs, each with its jobs. */
-async function fullDone(env, slot) {
-  const since = slot.toISOString().replace(/\.\d{3}Z$/, "Z");
-  const body = await getJson(env, `/actions/workflows/${REFRESH}/runs?event=workflow_dispatch&created=%3E%3D${since}&per_page=100`);
-  const jobsByRun = {};
-  for (const r of fullCandidates(body.workflow_runs, slot)) {
-    jobsByRun[r.id] = (await getJson(env, `/actions/runs/${r.id}/jobs?per_page=100`)).jobs;
-  }
-  return fullDispatchedSince(body.workflow_runs, slot, jobsByRun);
-}
-
-async function dispatch(env, workflow, inputs) {
-  const res = await fetch(`${API}/repos/${env.GITHUB_REPO}/actions/workflows/${workflow}/dispatches`, {
-    method: "POST",
-    headers: { ...headers(env), "Content-Type": "application/json" },
-    body: JSON.stringify({ ref: "main", inputs }),
-  });
-  if (!res.ok) throw new Error(`dispatch of ${workflow} answered HTTP ${res.status}`);
-}
-
-/** One tick. Returns the decision; throws (so the Worker logs a failure) when GitHub cannot be read or refuses. */
-export async function tick(now, env) {
+export async function tick(now, env, store = memoryStore()) {
   if (!env.GITHUB_TOKEN) throw new Error("the GITHUB_TOKEN secret is not set; nothing started");
   if (!REPO.test(env.GITHUB_REPO || "")) throw new Error("GITHUB_REPO must be owner/name; nothing started");
-  const slot = openFullSlot(tickOf(now));
-  const done = slot ? await fullDone(env, slot) : false;
-  const running = refreshRunning(await runningRefreshRuns(env));
-  const waiting = dataWriteWaiting(await waitingRuns(env)); // last read before the dispatch
-  const plan = decide(now, { waiting, refreshRunning: running, fullDone: done });
-  if (plan.dispatch && env.DRY_RUN !== "true") await dispatch(env, plan.dispatch.workflow, plan.dispatch.inputs);
-  console.log(JSON.stringify({ ...plan, dryRun: env.DRY_RUN === "true" }));
-  return plan;
+  const nowMs = now.getTime();
+  const t = tickOf(now);
+  const due = dueAt(t);
+  if (!due.slot && !due.news && !due.intraday) return finish({ tick: t.toISOString(), dispatch: null, skipped: [] }, env, { reads: 0 });
+
+  const cooldown = store.get("cooldown") || { until: 0, strikes: 0 };
+  if (cooldown.until > nowMs) {
+    return finish(skipAll(t, due, `GitHub asked to wait until ${iso(cooldown.until)}`), env, { reads: 0 });
+  }
+  const lease = store.get("lease") || 0;
+  if (lease > nowMs) return finish(skipAll(t, due, "another tick is still running"), env, { reads: 0 });
+  if (store.get("lastDispatchTick") === t.toISOString()) {
+    return finish(skipAll(t, due, "a run was already started at this tick"), env, { reads: 0 });
+  }
+  store.put("lease", nowMs + LEASE_MS); // no await between the check and this write
+
+  let reads = 0;
+  const gh = client(env, nowMs, cooldown.strikes);
+  const counted = { get: async (p) => { reads += 1; return gh.get(p); }, dispatch: gh.dispatch };
+  try {
+    const slotKey = due.slot ? due.slot.toISOString() : null;
+    const own = store.get("fullSlot");
+    const starts = own && own.slot === slotKey ? own.starts : 0;
+    // The listings are read together, last before the dispatch apart from the
+    // candidates' jobs (one more round trip, only the first time a finished run is seen).
+    const [refreshRuns, intradayRuns] = await Promise.all(DATA_WRITE.map((wf) => recentRuns(counted, wf, nowMs)));
+    const runs = [...refreshRuns, ...intradayRuns];
+    let full = null;
+    if (due.slot) {
+      const cands = fullCandidates(refreshRuns, due.slot);
+      full = fullState(refreshRuns, due.slot, await candidateJobs(counted, store, cands), starts);
+    }
+    const state = {
+      waiting: dataWriteWaiting(runs),
+      refreshRunning: refreshRunning(runs),
+      unlisted: ownRunUnlisted(runs, store.get("lastDispatch"), nowMs),
+      full,
+    };
+    const plan = decide(now, state);
+    if (plan.dispatch && env.DRY_RUN !== "true") {
+      const { workflow, inputs, job } = plan.dispatch;
+      // Recorded before the request: if its answer is lost, the run may exist, so this
+      // tick never sends it twice and the next ones wait until it is listed.
+      store.put("lastDispatchTick", t.toISOString());
+      store.put("lastDispatch", { workflow, at: nowMs });
+      if (job === "full") store.put("fullSlot", { slot: slotKey, starts: starts + 1 });
+      try {
+        await counted.dispatch(workflow, inputs);
+      } catch (err) {
+        if (err.status) { // GitHub answered and refused: nothing was started
+          store.put("lastDispatch", null);
+          if (job === "full") store.put("fullSlot", { slot: slotKey, starts });
+        }
+        throw err;
+      }
+    }
+    store.put("cooldown", { until: 0, strikes: 0 });
+    return finish(plan, env, { full, reads });
+  } catch (err) {
+    if (err instanceof RateLimited) store.put("cooldown", { until: nowMs + err.waitMs, strikes: cooldown.strikes + 1 });
+    throw err;
+  } finally {
+    store.put("lease", 0);
+  }
+}
+
+/** The one Durable Object every tick runs in (named "refresh"). */
+export class DispatchGate {
+  constructor(state, env) {
+    this.env = env;
+    this.store = sqlStore(state.storage.sql);
+  }
+
+  async fetch(request) {
+    const { now } = await request.json();
+    try {
+      return Response.json(await tick(new Date(now), this.env, this.store));
+    } catch (err) {
+      return Response.json({ error: String(err.message || err) }, { status: 500 });
+    }
+  }
 }
 
 export default {
   async scheduled(controller, env, ctx) {
-    ctx.waitUntil(tick(new Date(controller.scheduledTime), env));
+    const gate = env.GATE.get(env.GATE.idFromName("refresh"));
+    ctx.waitUntil((async () => {
+      const res = await gate.fetch("https://dispatch-gate.internal/tick", {
+        method: "POST", body: JSON.stringify({ now: controller.scheduledTime }),
+      });
+      if (!res.ok) throw new Error((await res.json()).error);
+    })());
   },
 };

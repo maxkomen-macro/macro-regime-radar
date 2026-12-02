@@ -1,12 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  FULL_ONLY_STEP, INTRADAY, MODE_STEP, REFRESH, TIMETABLE, dataWriteWaiting, decide, fullDispatchedSince, openFullSlot,
-  provenNotFull, refreshRunning, tickOf,
+  FULL_ONLY_STEP, INTRADAY, MAX_FULL_STARTS, MODE_STEP, REFRESH, TIMETABLE, dataWriteWaiting, decide, dueAt, fullState,
+  openFullSlot, ownRunUnlisted, provenFull, provenNotFull, refreshRunning, tickOf,
 } from "../src/plan.mjs";
 
 const at = (iso) => new Date(iso);
-const idle = { waiting: false, refreshRunning: false, fullDone: false };
+const idle = { waiting: false, refreshRunning: false, unlisted: false, full: "due" };
+const covered = { ...idle, full: "covered" };
 
 test("ticks floor to five minutes", () => {
   assert.equal(tickOf(at("2026-12-01T11:19:59.900Z")).toISOString(), "2026-12-01T11:15:00.000Z");
@@ -35,8 +36,7 @@ test("a full slot starts the full refresh, one run per tick", () => {
 });
 
 test("a started full refresh is not started again in its window", () => {
-  const p = decide(at("2026-12-01T11:20:00Z"), { ...idle, fullDone: true });
-  assert.equal(p.dispatch, null);
+  for (const full of ["covered", "active"]) assert.equal(decide(at("2026-12-01T11:20:00Z"), { ...idle, full }).dispatch, null, full);
 });
 
 test("nothing starts while a data-write run waits, so a queued run is never cancelled", () => {
@@ -53,7 +53,7 @@ test("news-only runs hourly at :40 every day, and waits for an outstanding full 
   assert.equal(held.dispatch.job, "full"); // the outstanding full is retried instead
   assert.ok(held.skipped.some((s) => s.job === "news-only" && /full refresh/.test(s.reason)));
   // once the full refresh has started and finished, :40 news runs as usual
-  assert.equal(decide(at("2026-12-01T11:40:00Z"), { ...idle, fullDone: true }).dispatch.job, "news-only");
+  assert.equal(decide(at("2026-12-01T11:40:00Z"), covered).dispatch.job, "news-only");
   assert.equal(decide(at("2026-12-06T03:45:00Z"), idle).dispatch, null);
 });
 
@@ -71,14 +71,14 @@ test("intraday runs every tick 13:00-21:55 UTC on weekdays only", () => {
 
 test("a whole weekday starts the expected number of runs when GitHub is idle", () => {
   const counts = {};
-  let fullDone = false;
+  let full = "due";
   for (let m = 0; m < 24 * 60; m += 5) {
     const now = new Date(Date.UTC(2026, 11, 1, 0, m)); // Tue 2026-12-01
-    if (!openFullSlot(tickOf(now))) fullDone = false;
-    const p = decide(now, { ...idle, fullDone });
+    if (!openFullSlot(tickOf(now))) full = "due";
+    const p = decide(now, { ...idle, full });
     if (p.dispatch) {
       counts[p.dispatch.job] = (counts[p.dispatch.job] || 0) + 1;
-      if (p.dispatch.job === "full") fullDone = true;
+      if (p.dispatch.job === "full") full = "covered";
     }
   }
   // 2 full; 24 news; 108 intraday ticks less the 9 :40 ticks news takes in 13:00-21:55
@@ -104,24 +104,13 @@ test("waiting means a data-write run in queued, pending, waiting or requested", 
   assert.equal(dataWriteWaiting([]), false);
 });
 
-test("a full refresh counts as started unless it was cancelled or predates the slot", () => {
-  const slot = at("2026-12-01T11:15:00Z");
-  const d = (o) => run({ wf: "refresh-data.yml", event: "workflow_dispatch", ...o });
-  assert.equal(fullDispatchedSince([d({ status: "queued" })], slot), true);
-  assert.equal(fullDispatchedSince([d({ status: "completed", conclusion: "success" })], slot), true);
-  assert.equal(fullDispatchedSince([d({ status: "completed", conclusion: "cancelled" })], slot), false);
-  assert.equal(fullDispatchedSince([d({ created: "2026-12-01T10:40:00Z" })], slot), false);
-  assert.equal(fullDispatchedSince([run({ wf: "refresh-data.yml", event: "schedule" })], slot), false);
-  assert.equal(fullDispatchedSince([run({ wf: "intraday-refresh.yml", event: "workflow_dispatch" })], slot), false);
-});
-
 test("a running Refresh Data run (a full refresh past its slot) holds news and intraday, not a full slot", () => {
   // Codex S-01: a full created 11:15 still in_progress at 11:40 and into market hours
   assert.equal(refreshRunning([run({ wf: "refresh-data.yml", status: "in_progress" })]), true);
   assert.equal(refreshRunning([run({ wf: "refresh-data.yml", status: "queued" })]), false);
   assert.equal(refreshRunning([run({ wf: "intraday-refresh.yml", status: "in_progress" })]), false);
   assert.equal(refreshRunning([run({ wf: "refresh-data.yml", status: "completed", conclusion: "success" })]), false);
-  const busy = { ...idle, refreshRunning: true, fullDone: true };
+  const busy = { ...idle, refreshRunning: true, full: "active" };
   for (const iso of ["2026-12-01T11:40:00Z", "2026-12-01T13:00:00Z", "2026-12-01T13:05:00Z", "2026-12-01T15:40:00Z"]) {
     const p = decide(at(iso), busy);
     assert.equal(p.dispatch, null, iso);
@@ -153,51 +142,91 @@ test("only a resolved mode with the full-only step skipped proves a run is not a
   for (const failing of ["checkout", "python", "mode"]) assert.equal(provenNotFull(failedEarly(failing)), false, failing);
 });
 
-test("a full refresh on another branch is not main's full refresh for the slot", () => {
-  // Codex S-04: a successful full dispatched by hand on a feature branch at 11:16
-  const slot = at("2026-12-01T11:15:00Z");
-  const other = [run({ id: 5, wf: "refresh-data.yml", event: "workflow_dispatch", status: "completed", conclusion: "success",
-    branch: "feature/test" })];
-  const done = fullDispatchedSince(other, slot, { 5: jobsFor("full") });
-  assert.equal(done, false);
-  assert.equal(decide(at("2026-12-01T11:20:00Z"), { ...idle, fullDone: done }).dispatch.job, "full");
-  const onMain = [{ ...other[0], head_branch: "main" }];
-  assert.equal(fullDispatchedSince(onMain, slot, { 5: jobsFor("full") }), true);
-  // a run whose branch GitHub does not report is not trusted either
-  assert.equal(fullDispatchedSince([{ ...other[0], head_branch: undefined }], slot, { 5: jobsFor("full") }), false);
-});
+const slot = at("2026-12-01T11:15:00Z");
+const cand = (o) => run({ wf: "refresh-data.yml", event: "workflow_dispatch", ...o });
 
-test("a full dispatch that failed before its mode was resolved is not dispatched again in its window", () => {
-  const slot = at("2026-12-01T11:15:00Z");
-  const failed = [run({ id: 9, wf: "refresh-data.yml", event: "workflow_dispatch", status: "completed", conclusion: "failure" })];
-  const jobs = { 9: [{ name: "refresh", steps: [
-    { name: "Checkout repo", conclusion: "success" },
-    { name: "Set up Python 3.12", conclusion: "failure" },
-    { name: MODE_STEP, conclusion: "skipped" },
-    { name: FULL_ONLY_STEP, conclusion: "skipped" },
-  ] }] };
-  const done = fullDispatchedSince(failed, slot, jobs);
-  assert.equal(done, true);
-  assert.equal(decide(at("2026-12-01T11:20:00Z"), { ...idle, fullDone: done }).dispatch, null);
-});
-
-test("a hand-started news, market or verify run in the window is not the slot's full refresh", () => {
-  // Codex S-02: a completed manual news run created 11:16 must not satisfy the 11:15 slot
-  const slot = at("2026-12-01T11:15:00Z");
-  const d = (o) => run({ wf: "refresh-data.yml", event: "workflow_dispatch", ...o });
-  for (const mode of ["news-only", "market-only", "verify-only"]) {
-    const runs = [d({ id: 7, status: "completed", conclusion: "success" })];
-    assert.equal(fullDispatchedSince(runs, slot, { 7: jobsFor(mode) }), false, mode);
+test("only a successful run proven full covers the slot, dispatched or scheduled", () => {
+  // Reviewer P1: a completed scheduled full must count, or the Worker starts a second one
+  for (const event of ["workflow_dispatch", "schedule"]) {
+    const ok = [cand({ id: 1, event, status: "completed", conclusion: "success" })];
+    assert.equal(fullState(ok, slot, { 1: jobsFor("full") }), "covered", event);
   }
-  assert.equal(fullDispatchedSince([d({ id: 7, status: "completed", conclusion: "success" })], slot, { 7: jobsFor("full") }), true);
-  // a run whose mode is not known yet (queued, or no jobs listed) still counts, so it is not started twice
-  assert.equal(fullDispatchedSince([d({ id: 8, status: "queued" })], slot, {}), true);
-  // Codex S-02: a cancelled full and a later news run leave the slot open, so the full is retried
-  const runs = [d({ id: 1, conclusion: "cancelled", created: "2026-12-01T11:15:01Z" }),
-    d({ id: 2, status: "completed", conclusion: "success", created: "2026-12-01T11:40:02Z" })];
-  const done = fullDispatchedSince(runs, slot, { 1: jobsFor("full"), 2: jobsFor("news-only") });
-  assert.equal(done, false);
-  assert.equal(decide(at("2026-12-01T11:45:00Z"), { ...idle, fullDone: done }).dispatch.job, "full");
+  // Reviewer P1: a known full that failed validation is not coverage; it is started again
+  assert.equal(fullState([cand({ id: 1, status: "completed", conclusion: "failure" })], slot, { 1: jobsFor("full") }), "due");
+  // a successful run whose mode is not proven (jobs unreadable or empty) is not coverage either
+  assert.equal(fullState([cand({ id: 1, status: "completed", conclusion: "success" })], slot, {}), "due");
+  for (const mode of ["news-only", "market-only", "verify-only"]) {
+    assert.equal(fullState([cand({ id: 1, status: "completed", conclusion: "success" })], slot, { 1: jobsFor(mode) }), "due", mode);
+  }
+  assert.equal(provenFull(jobsFor("full")), true);
+  assert.equal(provenFull(jobsFor("news-only")), false);
+  assert.equal(provenFull(undefined), false);
+});
+
+test("a failed run whose mode was never resolved does not hold the slot once it has finished", () => {
+  // Reviewer P1: a hand-started news run that fails at checkout suppressed the full for the whole window
+  const failedEarly = [{ name: "refresh", conclusion: "failure", steps: [
+    { name: "Checkout repo", conclusion: "failure" }, { name: MODE_STEP, conclusion: "skipped" }, { name: FULL_ONLY_STEP, conclusion: "skipped" },
+  ] }];
+  assert.equal(fullState([cand({ id: 9, status: "completed", conclusion: "failure" })], slot, { 9: failedEarly }), "due");
+  assert.equal(decide(at("2026-12-01T11:20:00Z"), { ...idle, full: "due" }).dispatch.job, "full");
+});
+
+test("a run that may still be the full refresh holds the slot only while it is waiting or running", () => {
+  for (const status of ["queued", "pending", "waiting", "requested", "in_progress"]) {
+    assert.equal(fullState([cand({ id: 3, status })], slot, {}), "active", status);
+    assert.equal(fullState([cand({ id: 3, status })], slot, { 3: jobsFor("full") }), "active", status);
+    // an active run already proven another mode holds nothing
+    assert.equal(fullState([cand({ id: 3, status })], slot, { 3: jobsFor("news-only") }), "due", status);
+  }
+  assert.equal(fullState([cand({ id: 3, status: "completed", conclusion: "cancelled" })], slot, {}), "due");
+});
+
+test("only main's runs in the slot's window are candidates", () => {
+  // Codex S-04: a successful full on a feature branch, and one whose branch GitHub does not report
+  for (const branch of ["feature/test", undefined]) {
+    const r = { ...cand({ id: 5, status: "completed", conclusion: "success" }), head_branch: branch };
+    assert.equal(fullState([r], slot, { 5: jobsFor("full") }), "due", String(branch));
+  }
+  assert.equal(fullState([cand({ id: 5, status: "completed", conclusion: "success", created: "2026-12-01T10:40:00Z" })], slot,
+    { 5: jobsFor("full") }), "due");
+  assert.equal(fullState([run({ id: 5, wf: "intraday-refresh.yml", event: "workflow_dispatch", status: "completed", conclusion: "success" })],
+    slot, { 5: jobsFor("full") }), "due");
+  assert.equal(fullState([run({ id: 5, wf: "refresh-data.yml", event: "push", status: "completed", conclusion: "success" })],
+    slot, { 5: jobsFor("full") }), "due");
+});
+
+test("the Worker starts a slot's full refresh at most MAX_FULL_STARTS times", () => {
+  assert.equal(MAX_FULL_STARTS, 3);
+  assert.equal(fullState([], slot, {}, MAX_FULL_STARTS - 1), "due");
+  assert.equal(fullState([], slot, {}, MAX_FULL_STARTS), "exhausted");
+  const p = decide(at("2026-12-01T11:40:00Z"), { ...idle, full: "exhausted" });
+  assert.equal(p.dispatch.job, "news-only"); // the hour's news is no longer held for it
+  assert.ok(p.skipped.some((s) => s.job === "full" && /3 times/.test(s.reason)));
+});
+
+test("every dispatch waits while a run this Worker started is not listed yet", () => {
+  // Reviewer P1: a second invocation reading a snapshot taken before GitHub listed the first's run
+  const now = at("2026-12-01T14:10:00Z").getTime();
+  const last = { workflow: "intraday-refresh.yml", at: at("2026-12-01T14:05:10Z").getTime() };
+  assert.equal(ownRunUnlisted([], last, now), true);
+  assert.equal(ownRunUnlisted([run({ wf: "intraday-refresh.yml", created: "2026-12-01T14:05:12Z" })], last, now), false);
+  assert.equal(ownRunUnlisted([run({ wf: "refresh-data.yml", created: "2026-12-01T14:05:12Z" })], last, now), true);
+  assert.equal(ownRunUnlisted([run({ wf: "intraday-refresh.yml", created: "2026-12-01T13:50:00Z" })], last, now), true);
+  assert.equal(ownRunUnlisted([], last, last.at + 10 * 60 * 1000), false); // gives up after the grace period
+  assert.equal(ownRunUnlisted([], null, now), false);
+  for (const iso of ["2026-12-01T11:15:00Z", "2026-12-01T14:40:00Z", "2026-12-01T15:05:00Z"]) {
+    const p = decide(at(iso), { ...idle, unlisted: true });
+    assert.equal(p.dispatch, null, iso);
+    assert.ok(p.skipped.some((s) => /not listed yet/.test(s.reason)), iso);
+  }
+});
+
+test("what is due is known from the time alone", () => {
+  assert.deepEqual(dueAt(at("2026-12-06T03:05:00Z")), { slot: null, news: false, intraday: false }); // Sat night: nothing
+  assert.equal(dueAt(at("2026-12-06T03:40:00Z")).news, true);
+  assert.equal(dueAt(at("2026-12-01T14:05:00Z")).intraday, true);
+  assert.equal(dueAt(at("2026-12-01T11:20:00Z")).slot.toISOString(), "2026-12-01T11:15:00.000Z");
 });
 
 test("the timetable is the one the docs and the GitHub crons describe", () => {

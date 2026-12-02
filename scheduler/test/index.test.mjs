@@ -1,145 +1,269 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { tick } from "../src/index.mjs";
+import { DispatchGate, memoryStore, rateLimitWait, sqlStore, tick } from "../src/index.mjs";
 
 const ENV = { GITHUB_TOKEN: "test-token-value", GITHUB_REPO: "owner/repo", DRY_RUN: "false" };
-let calls, logs, realFetch, realLog, answers;
+let calls, logs, realFetch, realLog, answers, store;
 
+// A fake GitHub: `answers.runs` are the repo's runs; a listing returns those of its
+// workflow created at or after its `created` filter, whatever their status.
 beforeEach(() => {
-  calls = []; logs = []; answers = { waiting: [], dispatched: [], jobs: {}, listStatus: 200, dispatchStatus: 204 };
+  calls = []; logs = []; store = memoryStore();
+  answers = { runs: [], jobs: {}, listStatus: 200, listHeaders: {}, dispatchStatus: 204, dispatchHeaders: {}, onDispatch: null, onList: null };
   realFetch = globalThis.fetch; realLog = console.log;
   console.log = (line) => logs.push(line);
   globalThis.fetch = async (url, init = {}) => {
     calls.push({ url: String(url), method: init.method || "GET", headers: init.headers, body: init.body });
     const u = new URL(url);
-    if (u.pathname.endsWith("/dispatches")) return new Response(null, { status: answers.dispatchStatus });
-    if (answers.listStatus !== 200) return new Response("{}", { status: answers.listStatus });
+    if (u.pathname.endsWith("/dispatches")) {
+      if (answers.onDispatch) return answers.onDispatch(JSON.parse(init.body));
+      return new Response(null, { status: answers.dispatchStatus, headers: answers.dispatchHeaders });
+    }
+    if (answers.listStatus !== 200) return new Response("{}", { status: answers.listStatus, headers: answers.listHeaders });
     const jobsPath = u.pathname.match(/\/actions\/runs\/(\d+)\/jobs$/);
     if (jobsPath) return Response.json({ jobs: answers.jobs[jobsPath[1]] ?? [] });
     const wf = u.pathname.split("/").at(-2);
-    let runs;
-    if (u.searchParams.get("status")) runs = answers.waiting.filter((r) => r.wf === wf && r.status === u.searchParams.get("status"));
-    else runs = answers.dispatched;
-    return Response.json({ workflow_runs: runs.map((r) => ({ id: r.id ?? 1, head_branch: r.branch ?? "main", path: `.github/workflows/${r.wf}`, event: r.event ?? "schedule",
-      status: r.status ?? "completed", conclusion: r.conclusion ?? null, created_at: r.created ?? "2026-12-01T11:16:00Z" })) });
+    if (answers.onList) await answers.onList(wf);
+    const since = new Date(u.searchParams.get("created").replace(/^>=/, "")).getTime();
+    const runs = answers.runs.filter((r) => r.wf === wf && new Date(r.created ?? "2026-12-01T11:16:00Z").getTime() >= since)
+      .map((r) => ({ id: r.id ?? 1, head_branch: r.branch ?? "main", path: `.github/workflows/${r.wf}`, event: r.event ?? "schedule",
+        status: typeof r.status === "function" ? r.status() : (r.status ?? "completed"), conclusion: r.conclusion ?? null,
+        created_at: r.created ?? "2026-12-01T11:16:00Z" }));
+    return Response.json({ total_count: runs.length, workflow_runs: runs });
   };
 });
 afterEach(() => { globalThis.fetch = realFetch; console.log = realLog; });
 
-const dispatches = () => calls.filter((c) => c.method === "POST");
+const posts = () => calls.filter((c) => c.method === "POST");
+const gets = () => calls.filter((c) => c.method === "GET");
 const jobsFor = (mode) => [{ name: "refresh", steps: [
   { name: "Resolve refresh mode", conclusion: "success" },
   { name: "Install dependencies (full)", conclusion: mode === "full" ? "success" : "skipped" },
 ] }];
+const at = (iso) => new Date(iso);
+const run = (t) => tick(at(t), ENV, store);
 
 test("a due run is started through workflow_dispatch on main with its mode", async () => {
-  const plan = await tick(new Date("2026-12-01T11:15:00Z"), ENV);
+  const plan = await run("2026-12-01T11:15:00Z");
   assert.equal(plan.dispatch.job, "full");
-  const [post] = dispatches();
+  const [post] = posts();
   assert.equal(post.url, "https://api.github.com/repos/owner/repo/actions/workflows/refresh-data.yml/dispatches");
   assert.deepEqual(JSON.parse(post.body), { ref: "main", inputs: { mode: "full" } });
   assert.equal(post.headers.Authorization, "Bearer test-token-value");
-  // every call goes to this repo's API only
   assert.ok(calls.every((c) => c.url.startsWith("https://api.github.com/repos/owner/repo/actions/")));
-  // the token never reaches the log
   assert.ok(logs.every((l) => !l.includes("test-token-value")));
 });
 
-test("the full slot looks for its own earlier dispatch with an encoded created filter", async () => {
-  answers.dispatched = [{ wf: "refresh-data.yml", event: "workflow_dispatch", status: "in_progress" }];
-  const plan = await tick(new Date("2026-12-01T11:20:00Z"), ENV);
+test("each workflow is listed once per tick, every status at once, with an encoded created filter", async () => {
+  await run("2026-12-01T14:05:00Z");
+  const lists = gets().map((c) => c.url);
+  assert.equal(lists.length, 2, lists.join("\n"));
+  assert.ok(lists.some((u) => u.includes("/actions/workflows/refresh-data.yml/runs?created=%3E%3D2026-12-01T02:05:00Z&per_page=100&page=1")), lists.join("\n"));
+  assert.ok(lists.some((u) => u.includes("/actions/workflows/intraday-refresh.yml/runs?created=%3E%3D2026-12-01T06:05:00Z&per_page=100&page=1")), lists.join("\n"));
+  assert.ok(lists.every((u) => !u.includes("status=")));
+});
+
+test("a run moving from waiting to in progress during the reads is still seen", async () => {
+  // Reviewer P1: in_progress was read before the waiting lists, so a full that started in between was missed
+  let reads = 0;
+  answers.runs = [{ id: 7, wf: "refresh-data.yml", event: "schedule", created: "2026-12-01T14:30:00Z",
+    status: () => (reads++ === 0 ? "pending" : "in_progress") }];
+  const plan = await run("2026-12-01T14:40:00Z");
   assert.equal(plan.dispatch, null);
-  const q = calls.find((c) => c.url.includes("event=workflow_dispatch"));
-  assert.ok(q.url.includes("created=%3E%3D2026-12-01T11:15:00Z"), q.url);
-  assert.equal(dispatches().length, 0);
+  assert.equal(posts().length, 0);
 });
 
-test("the full slot reads each candidate run's jobs and ignores a hand-started news run", async () => {
-  answers.dispatched = [{ id: 41, wf: "refresh-data.yml", event: "workflow_dispatch", status: "completed", conclusion: "success" }];
-  answers.jobs = { 41: jobsFor("news-only") };
-  const plan = await tick(new Date("2026-12-01T11:20:00Z"), ENV);
-  assert.ok(calls.some((c) => c.url === "https://api.github.com/repos/owner/repo/actions/runs/41/jobs?per_page=100"));
+test("an idle tick makes no read, and a market-hours tick two", async () => {
+  await run("2026-12-06T03:05:00Z"); // Saturday night, not :40
+  assert.equal(calls.length, 0);
+  const plan = await run("2026-12-01T14:05:00Z");
+  assert.equal(plan.reads, 2);
+});
+
+test("a completed scheduled full refresh covers the slot", async () => {
+  // Reviewer P1: scheduled runs were left out, so a finished scheduled full left the slot open
+  answers.runs = [{ id: 40, wf: "refresh-data.yml", event: "schedule", status: "completed", conclusion: "success", created: "2026-12-01T11:17:30Z" }];
+  answers.jobs = { 40: jobsFor("full") };
+  const plan = await run("2026-12-01T11:25:00Z");
+  assert.equal(plan.full, "covered");
+  assert.equal(posts().length, 0);
+});
+
+test("a hand-started news run that failed at checkout does not stand in for the full refresh", async () => {
+  // Reviewer P1: its unknown mode suppressed the Worker's full for the rest of the window
+  answers.runs = [{ id: 41, wf: "refresh-data.yml", event: "workflow_dispatch", status: "completed", conclusion: "failure" }];
+  answers.jobs = { 41: [{ name: "refresh", steps: [{ name: "Checkout repo", conclusion: "failure" },
+    { name: "Resolve refresh mode", conclusion: "skipped" }, { name: "Install dependencies (full)", conclusion: "skipped" }] }] };
+  const plan = await run("2026-12-01T11:20:00Z");
   assert.equal(plan.dispatch.job, "full");
-  assert.deepEqual(JSON.parse(dispatches()[0].body), { ref: "main", inputs: { mode: "full" } });
 });
 
-test("a hand-started full in the window satisfies the slot", async () => {
-  answers.dispatched = [{ id: 42, wf: "refresh-data.yml", event: "workflow_dispatch", status: "completed", conclusion: "success" }];
+test("a full refresh that failed validation is started again", async () => {
+  answers.runs = [{ id: 42, wf: "refresh-data.yml", event: "workflow_dispatch", status: "completed", conclusion: "failure" }];
   answers.jobs = { 42: jobsFor("full") };
-  const plan = await tick(new Date("2026-12-01T11:20:00Z"), ENV);
-  assert.equal(plan.dispatch, null);
-  assert.equal(dispatches().length, 0);
+  assert.equal((await run("2026-12-01T11:45:00Z")).dispatch.job, "full");
 });
 
-test("a full refresh on another branch does not satisfy the slot, and its jobs are not read", async () => {
-  answers.dispatched = [{ id: 43, branch: "feature/test", wf: "refresh-data.yml", event: "workflow_dispatch",
-    status: "completed", conclusion: "success" }];
+test("a full refresh on another branch does not satisfy the slot", async () => {
+  answers.runs = [{ id: 43, branch: "feature/test", wf: "refresh-data.yml", event: "workflow_dispatch", status: "completed", conclusion: "success" }];
   answers.jobs = { 43: jobsFor("full") };
-  const plan = await tick(new Date("2026-12-01T11:20:00Z"), ENV);
-  assert.equal(plan.dispatch.job, "full");
+  assert.equal((await run("2026-12-01T11:20:00Z")).dispatch.job, "full");
   assert.ok(!calls.some((c) => c.url.includes("/actions/runs/43/jobs")));
 });
 
-test("a Refresh Data run in progress holds news and intraday", async () => {
-  answers.waiting = [{ wf: "refresh-data.yml", status: "in_progress" }];
-  for (const iso of ["2026-12-01T13:40:00Z", "2026-12-01T14:05:00Z"]) {
-    const plan = await tick(new Date(iso), ENV);
-    assert.equal(plan.dispatch, null, iso);
-  }
-  assert.ok(calls.some((c) => c.url.endsWith("/actions/workflows/refresh-data.yml/runs?status=in_progress&per_page=100")));
-  assert.equal(dispatches().length, 0);
+test("a finished run's jobs are read once, then remembered", async () => {
+  answers.runs = [{ id: 44, wf: "refresh-data.yml", event: "workflow_dispatch", status: "completed", conclusion: "success" }];
+  answers.jobs = { 44: jobsFor("full") };
+  await run("2026-12-01T11:20:00Z");
+  await run("2026-12-01T11:25:00Z");
+  assert.equal(calls.filter((c) => c.url.includes("/actions/runs/44/jobs")).length, 1);
 });
 
-test("the waiting-run lists are read together and last, right before the dispatch", async () => {
-  let inFlight = 0, peak = 0;
-  const inner = globalThis.fetch;
-  globalThis.fetch = async (url, init) => {
-    const waitingList = /status=(queued|pending|waiting|requested)/.test(String(url));
-    if (waitingList) { inFlight += 1; peak = Math.max(peak, inFlight); await new Promise((r) => setTimeout(r, 5)); }
-    try { return await inner(url, init); } finally { if (waitingList) inFlight -= 1; }
+test("two invocations at once start one run", async () => {
+  // Reviewer P1: two invocations that read the same idle snapshot both dispatched
+  answers.onList = () => new Promise((r) => setTimeout(r, 5));
+  const plans = await Promise.all([run("2026-12-01T14:05:00Z"), run("2026-12-01T14:05:01Z")]);
+  assert.equal(posts().length, 1);
+  assert.ok(plans.some((p) => p.skipped.some((s) => /another tick is still running/.test(s.reason))));
+});
+
+test("a second invocation of a tick that already started a run starts nothing", async () => {
+  await run("2026-12-01T14:05:00Z");
+  const again = await run("2026-12-01T14:05:30Z");
+  assert.equal(posts().length, 1);
+  assert.ok(again.skipped.some((s) => /already started at this tick/.test(s.reason)));
+});
+
+test("the next tick waits while the run it started is not listed yet", async () => {
+  await run("2026-12-01T14:05:00Z"); // starts intraday; the fake never lists it
+  const next = await run("2026-12-01T14:10:00Z");
+  assert.equal(next.dispatch, null);
+  assert.ok(next.skipped.some((s) => /not listed yet/.test(s.reason)));
+  answers.runs = [{ wf: "intraday-refresh.yml", status: "completed", conclusion: "success", created: "2026-12-01T14:05:02Z" }];
+  assert.equal((await run("2026-12-01T14:15:00Z")).dispatch.job, "intraday");
+});
+
+test("a lost dispatch answer counts as started; a refused one does not", async () => {
+  answers.onDispatch = () => { throw new TypeError("network connection lost"); };
+  await assert.rejects(run("2026-12-01T14:05:00Z"), /network connection lost/);
+  assert.equal((await run("2026-12-01T14:10:00Z")).dispatch, null); // it may exist: wait for it to be listed
+  store = memoryStore(); answers.onDispatch = null; answers.dispatchStatus = 403; calls = [];
+  await assert.rejects(run("2026-12-01T14:05:00Z"), /dispatch of intraday-refresh.yml answered HTTP 403/);
+  answers.dispatchStatus = 204;
+  assert.equal((await run("2026-12-01T14:10:00Z")).dispatch.job, "intraday"); // nothing was started: try again
+});
+
+test("a 429 with Retry-After stops every call until GitHub's wait is over", async () => {
+  // Reviewer P2: a 429 with Retry-After: 3600 still produced 11 dispatches in one full-refresh window
+  answers.dispatchStatus = 429; answers.dispatchHeaders = { "retry-after": "3600" };
+  await assert.rejects(run("2026-12-01T11:15:00Z"), /rate limited/);
+  for (let m = 20; m < 70; m += 5) {
+    const t = new Date(at("2026-12-01T11:15:00Z").getTime() + (m - 15) * 60000);
+    const plan = await tick(t, ENV, store);
+    assert.equal(plan.dispatch, null);
+    assert.ok(plan.skipped.every((s) => /GitHub asked to wait until 2026-12-01T12:15:00Z/.test(s.reason)), JSON.stringify(plan));
+  }
+  assert.equal(posts().length, 1);
+  assert.equal(calls.length, 3); // the first tick's two listings and its one dispatch
+});
+
+test("a rate-limited listing backs off without a Retry-After", async () => {
+  answers.listStatus = 403; answers.listHeaders = { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Date.parse("2026-12-01T14:30:00Z") / 1000) };
+  await assert.rejects(run("2026-12-01T14:05:00Z"), /rate limited/);
+  assert.equal((await run("2026-12-01T14:25:00Z")).reads, 0);
+  answers.listStatus = 200;
+  assert.equal((await run("2026-12-01T14:30:00Z")).dispatch.job, "intraday");
+});
+
+test("rate limits are read the way GitHub documents them", () => {
+  const r = (status, h) => new Response(null, { status, headers: h });
+  const now = Date.parse("2026-12-01T14:00:00Z");
+  assert.equal(rateLimitWait(r(429, { "retry-after": "120" }), now, 0), 120000);
+  assert.equal(rateLimitWait(r(403, { "retry-after": "5" }), now, 0), 60000); // at least a minute
+  assert.equal(rateLimitWait(r(403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(now / 1000 + 900) }), now, 0), 900000);
+  assert.equal(rateLimitWait(r(429, {}), now, 0), 60000);
+  assert.equal(rateLimitWait(r(429, {}), now, 3), 480000);
+  assert.equal(rateLimitWait(r(429, {}), now, 10), 3600000);
+  assert.equal(rateLimitWait(r(403, {}), now, 0), null); // a plain 403 is a permission problem, not a rate limit
+  assert.equal(rateLimitWait(r(502, {}), now, 0), null);
+});
+
+test("a slot's full refresh is started at most three times when each attempt fails", async () => {
+  let id = 100;
+  answers.onDispatch = (body) => {
+    id += 1;
+    answers.runs.push({ id, wf: "refresh-data.yml", event: "workflow_dispatch", status: "completed", conclusion: "failure",
+      created: new Date(Date.now()).toISOString() });
+    answers.jobs[id] = jobsFor(body.inputs.mode);
+    return new Response(null, { status: 204 });
   };
-  answers.dispatched = [{ id: 41, wf: "refresh-data.yml", event: "workflow_dispatch", status: "completed", conclusion: "success" }];
-  answers.jobs = { 41: jobsFor("news-only") };
-  await tick(new Date("2026-12-01T11:20:00Z"), ENV); // a full slot: every kind of read happens
-  assert.equal(peak, 8); // 4 statuses x 2 workflows, all in flight at once
-  const reads = calls.filter((c) => c.method === "GET").map((c) => c.url);
-  const lastNonWaiting = reads.findLastIndex((u) => !/status=(queued|pending|waiting|requested)/.test(u));
-  assert.equal(reads.length - lastNonWaiting - 1, 8, reads.join("\n"));
-  assert.equal(calls.at(-1).method, "POST");
+  const realNow = Date.now;
+  try {
+    for (let m = 0; m < 55; m += 5) {
+      const t = new Date(at("2026-12-01T11:15:00Z").getTime() + m * 60000);
+      Date.now = () => t.getTime() + 1000;
+      await tick(t, ENV, store);
+    }
+  } finally { Date.now = realNow; }
+  assert.equal(posts().filter((p) => JSON.parse(p.body).inputs.mode === "full").length, 3);
+});
+
+test("a Refresh Data run in progress holds news and intraday", async () => {
+  answers.runs = [{ wf: "refresh-data.yml", status: "in_progress", created: "2026-12-01T13:30:00Z" }];
+  for (const iso of ["2026-12-01T13:40:00Z", "2026-12-01T14:05:00Z"]) assert.equal((await run(iso)).dispatch, null, iso);
+  assert.equal(posts().length, 0);
 });
 
 test("a waiting intraday run holds every dispatch", async () => {
-  answers.waiting = [{ wf: "intraday-refresh.yml", status: "pending" }];
-  const plan = await tick(new Date("2026-12-01T14:05:00Z"), ENV);
-  assert.equal(plan.dispatch, null);
-  assert.equal(dispatches().length, 0);
+  answers.runs = [{ wf: "intraday-refresh.yml", status: "pending", created: "2026-12-01T14:01:00Z" }];
+  assert.equal((await run("2026-12-01T14:05:00Z")).dispatch, null);
+  assert.equal(posts().length, 0);
 });
 
-test("outside a full slot no dispatch lookup is made", async () => {
-  await tick(new Date("2026-12-01T14:05:00Z"), ENV);
-  assert.ok(!calls.some((c) => c.url.includes("event=workflow_dispatch")));
-});
-
-test("an unreadable run list starts nothing and fails the tick", async () => {
+test("an unreadable run list starts nothing, fails the tick and frees the lease", async () => {
   answers.listStatus = 502;
-  await assert.rejects(tick(new Date("2026-12-01T14:05:00Z"), ENV), /HTTP 502/);
-  assert.equal(dispatches().length, 0);
-});
-
-test("a refused dispatch fails the tick", async () => {
-  answers.dispatchStatus = 403;
-  await assert.rejects(tick(new Date("2026-12-01T14:05:00Z"), ENV), /dispatch of intraday-refresh.yml answered HTTP 403/);
+  await assert.rejects(run("2026-12-01T14:05:00Z"), /HTTP 502/);
+  assert.equal(posts().length, 0);
+  answers.listStatus = 200;
+  assert.equal((await run("2026-12-01T14:05:10Z")).dispatch.job, "intraday");
 });
 
 test("DRY_RUN logs the decision and starts nothing", async () => {
-  const plan = await tick(new Date("2026-12-01T14:05:00Z"), { ...ENV, DRY_RUN: "true" });
+  const plan = await tick(at("2026-12-01T14:05:00Z"), { ...ENV, DRY_RUN: "true" }, store);
   assert.equal(plan.dispatch.job, "intraday");
-  assert.equal(dispatches().length, 0);
+  assert.equal(posts().length, 0);
   assert.equal(JSON.parse(logs.at(-1)).dryRun, true);
 });
 
 test("a missing token or malformed repo starts nothing and makes no call", async () => {
-  await assert.rejects(tick(new Date("2026-12-01T14:05:00Z"), { ...ENV, GITHUB_TOKEN: "" }), /GITHUB_TOKEN/);
-  await assert.rejects(tick(new Date("2026-12-01T14:05:00Z"), { ...ENV, GITHUB_REPO: "owner/repo/../x?y" }), /GITHUB_REPO/);
+  await assert.rejects(tick(at("2026-12-01T14:05:00Z"), { ...ENV, GITHUB_TOKEN: "" }, store), /GITHUB_TOKEN/);
+  await assert.rejects(tick(at("2026-12-01T14:05:00Z"), { ...ENV, GITHUB_REPO: "owner/repo/../x?y" }, store), /GITHUB_REPO/);
   assert.equal(calls.length, 0);
+});
+
+// The Durable Object's storage, on Node's own SQLite (same SQL as Cloudflare's).
+async function sqliteStorage() {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  return { sql: { exec: (q, ...params) => {
+    const stmt = db.prepare(q);
+    if (/^\s*select/i.test(q)) { const rows = stmt.all(...params); return { toArray: () => rows }; }
+    stmt.run(...params); return { toArray: () => [] };
+  } } };
+}
+
+test("the Durable Object keeps state in SQLite between ticks and runs each tick", async () => {
+  const storage = await sqliteStorage();
+  const s = sqlStore(storage.sql);
+  s.put("lease", 5); assert.equal(s.get("lease"), 5);
+  s.put("lease", { a: 1 }); assert.deepEqual(s.get("lease"), { a: 1 });
+  assert.equal(s.get("missing"), undefined);
+  const gate = new DispatchGate({ storage }, ENV);
+  const first = await gate.fetch(new Request("https://dispatch-gate.internal/tick", { method: "POST", body: JSON.stringify({ now: Date.parse("2026-12-01T14:05:00Z") }) }));
+  assert.equal((await first.json()).dispatch.job, "intraday");
+  // a second gate on the same storage (the object restarted) remembers the dispatch
+  const again = new DispatchGate({ storage }, ENV);
+  const second = await again.fetch(new Request("https://dispatch-gate.internal/tick", { method: "POST", body: JSON.stringify({ now: Date.parse("2026-12-01T14:05:20Z") }) }));
+  assert.ok((await second.json()).skipped.some((x) => /already started at this tick/.test(x.reason)));
+  assert.equal(posts().length, 1);
 });

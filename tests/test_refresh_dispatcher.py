@@ -39,7 +39,8 @@ def _node_json(expr: str) -> object:
 def test_the_worker_suite_passes():
     files = sorted(str(p) for p in (SCHED / "test").glob("*.test.mjs"))
     assert len(files) >= 2, files
-    done = subprocess.run([NODE, "--test", *files], capture_output=True, text=True, timeout=120)
+    # The TAP reporter by name: Node 23+ prints the "spec" reporter by default (reviewer P3, Node 26).
+    done = subprocess.run([NODE, "--test", "--test-reporter=tap", *files], capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stdout[-4000:] + done.stderr[-2000:]
     assert re.search(r"^# fail 0$", done.stdout, re.M), done.stdout[-2000:]
 
@@ -93,13 +94,19 @@ def test_the_worker_config_holds_no_secret_and_targets_this_repo():
     assert cfg["main"] == "src/index.mjs" and (SCHED / cfg["main"]).is_file()
     assert cfg["triggers"]["crons"] == ["*/5 * * * *"]
     assert cfg["vars"] == {"GITHUB_REPO": "maxkomen-macro/macro-regime-radar", "DRY_RUN": "false"}
+    # every tick runs in one SQLite-backed Durable Object (the only kind the Workers Free plan offers)
+    assert cfg["durable_objects"]["bindings"] == [{"name": "GATE", "class_name": "DispatchGate"}]
+    assert cfg["migrations"] == [{"tag": "v1", "new_sqlite_classes": ["DispatchGate"]}]
     text = "\n".join(p.read_text() for p in SCHED.rglob("*") if p.is_file())
     for pattern in (r"gh[pousr]_[A-Za-z0-9]{20,}", r"github_pat_[A-Za-z0-9_]{20,}"):
         assert not re.search(pattern, text), pattern
     index = (SCHED / "src" / "index.mjs").read_text()
     # the token only ever goes into the Authorization header, and the Worker calls only GitHub's API
-    assert index.count("env.GITHUB_TOKEN") == 2 and "console.log(JSON.stringify({ ...plan" in index
-    assert re.findall(r'https://[a-z.]+', index) == ["https://api.github.com"]
+    assert index.count("env.GITHUB_TOKEN") == 2 and index.count("console.log(") == 1 and "console.log(JSON.stringify(out))" in index
+    # api.github.com is the only host it calls; the other URL is the Durable Object's own request
+    # (a stub's fetch() never leaves Cloudflare), sent only through the GATE binding
+    assert re.findall(r'https://[a-z.-]+', index) == ["https://api.github.com", "https://dispatch-gate.internal"]
+    assert re.search(r'gate\.fetch\("https://dispatch-gate\.internal/tick"', index)
 
 
 @needs_node
