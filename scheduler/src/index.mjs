@@ -188,15 +188,19 @@ function skipAll(tick, due, reason) {
 }
 
 /**
- * One tick. `store` keeps state between ticks (get/put, synchronous); inside the
- * Durable Object no other tick runs between its lease check and lease write.
+ * One tick. `now` is the event's scheduled time and picks what is due; `clockMs`
+ * is when the tick really runs (Date.now() in the Durable Object) and times the
+ * lease, the cooldown and the dispatch record, so an event delivered late never
+ * takes a lease that has already expired (Codex S-10). `store` keeps state between
+ * ticks (get/put, synchronous); inside the Durable Object no other tick runs
+ * between its lease check and lease write.
  * Returns the decision; throws (so the Worker logs a failure) when GitHub cannot
  * be read or refuses.
  */
-export async function tick(now, env, store = memoryStore()) {
+export async function tick(now, env, store = memoryStore(), clockMs = now.getTime()) {
   if (!env.GITHUB_TOKEN) throw new Error("the GITHUB_TOKEN secret is not set; nothing started");
   if (!REPO.test(env.GITHUB_REPO || "")) throw new Error("GITHUB_REPO must be owner/name; nothing started");
-  const nowMs = now.getTime();
+  const nowMs = clockMs;
   const t = tickOf(now);
   const due = dueAt(t);
   if (!due.slot && !due.news && !due.intraday) return finish({ tick: t.toISOString(), dispatch: null, skipped: [] }, env, { reads: 0 });
@@ -222,7 +226,7 @@ export async function tick(now, env, store = memoryStore()) {
     // The listings are read together, last before the dispatch apart from the
     // candidates' jobs (one more round trip, only the first time a finished run is seen).
     const [[refreshRuns, intradayRuns], active] = await Promise.all([
-      Promise.all(DATA_WRITE.map((wf) => recentRuns(counted, wf, nowMs))), activeRuns(counted)]);
+      Promise.all(DATA_WRITE.map((wf) => recentRuns(counted, wf, Math.min(now.getTime(), nowMs)))), activeRuns(counted)]);
     const runs = [...refreshRuns, ...intradayRuns, ...active];
     let full = null;
     if (due.slot) {
@@ -273,7 +277,7 @@ export class DispatchGate {
   async fetch(request) {
     const { now } = await request.json();
     try {
-      return Response.json(await tick(new Date(now), this.env, this.store));
+      return Response.json(await tick(new Date(now), this.env, this.store, Date.now()));
     } catch (err) {
       return Response.json({ error: String(err.message || err) }, { status: 500 });
     }

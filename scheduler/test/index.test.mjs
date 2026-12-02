@@ -173,6 +173,21 @@ test("two invocations at once start one run", async () => {
   assert.ok(plans.some((p) => p.skipped.some((s) => /another tick is still running/.test(s.reason))));
 });
 
+test("a delayed invocation of an earlier tick and the next tick start one run", async () => {
+  // Codex S-10: the lease was stamped with the scheduled time, so the 11:15 event delivered at
+  // 11:20:30 took a lease that had already expired and both ticks dispatched a full refresh
+  answers.onList = () => new Promise((r) => setTimeout(r, 5));
+  const clock = Date.parse("2026-12-01T11:20:30Z");
+  const plans = await Promise.all([
+    tick(at("2026-12-01T11:15:00Z"), ENV, store, clock),
+    tick(at("2026-12-01T11:20:00Z"), ENV, store, clock + 1000),
+  ]);
+  assert.equal(posts().length, 1);
+  assert.ok(plans.some((p) => p.skipped.some((s) => /another tick is still running/.test(s.reason))), JSON.stringify(plans));
+  assert.deepEqual(store.get("fullSlot"), { slot: "2026-12-01T11:15:00.000Z", starts: 1 });
+  assert.equal(store.get("lastDispatch").at, clock); // the time the run was really asked for
+});
+
 test("a second invocation of a tick that already started a run starts nothing", async () => {
   await run("2026-12-01T14:05:00Z");
   const again = await run("2026-12-01T14:05:30Z");
@@ -325,4 +340,7 @@ test("the Durable Object keeps state in SQLite between ticks and runs each tick"
   const second = await again.fetch(new Request("https://dispatch-gate.internal/tick", { method: "POST", body: JSON.stringify({ now: Date.parse("2026-12-01T14:05:20Z") }) }));
   assert.ok((await second.json()).skipped.some((x) => /already started at this tick/.test(x.reason)));
   assert.equal(posts().length, 1);
+  // the gate times its bookkeeping by the clock, not by the event's scheduled time (Codex S-10)
+  const recorded = s.get("lastDispatch").at;
+  assert.ok(Math.abs(recorded - Date.now()) < 60000, String(recorded));
 });
