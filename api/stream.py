@@ -169,6 +169,14 @@ BACKFILL_RETRY_S = 600.0
 BACKFILL_VISITOR_RESERVE = 10
 BUDGET_WAIT_S = 20.0
 
+def _background_read(fn, *args):
+    """Run a provider read for the relay's backfill or split check so that it
+    takes a token only while BACKFILL_VISITOR_RESERVE stay for visitors,
+    checked and taken atomically (review 2). Runs in a worker thread."""
+    with _eod.background_reads(BACKFILL_VISITOR_RESERVE):
+        return fn(*args)
+
+
 # Codex R-25: a prior-session REST row anchors the next session only when it
 # is that session's regular close: stamped within this many seconds before the
 # regular close, up to and including it (early closes included).
@@ -1026,9 +1034,18 @@ class QuoteHub:
             # A daily-bar read and, uncached, the split list behind it.
             if not await self._await_budget(2):
                 return
+            # Review 2: another pass may have started this read while we waited.
+            tried = self._backfill_tried.get((sym, session))
+            if (tried is not None and mono - tried < BACKFILL_RETRY_S) or self._anchor_for(sym, session) is not None:
+                continue
             self._backfill_tried[(sym, session)] = mono
             try:
-                prev = await asyncio.to_thread(_market.previous_close, codes[0], session)
+                prev = await asyncio.to_thread(_background_read, _market.previous_close, codes[0], session)
+            except _eod.RateLimited:
+                # Refused for budget, not a miss: stop here, ask again next pass.
+                self._backfill_tried.pop((sym, session), None)
+                self.stats["us_anchor_budget_waits"] += 1
+                return
             except Exception as exc:  # noqa: BLE001
                 log.warning("previous close for %s (%s) unavailable: %s", sym, session, self._redact(str(exc)))
                 continue
@@ -1080,9 +1097,16 @@ class QuoteHub:
                 continue
             if not await self._await_budget(1):
                 return
+            tried = self._backfill_tried.get((sym, session, "split"))
+            if (tried is not None and mono - tried < BACKFILL_RETRY_S) or (sym, session) not in self._b_unchecked:
+                continue  # review 2: started by another pass while we waited, or settled
             self._backfill_tried[(sym, session, "split")] = mono
             try:
-                factor = await asyncio.to_thread(_market.split_factor, codes[0], session)
+                factor = await asyncio.to_thread(_background_read, _market.split_factor, codes[0], session)
+            except _eod.RateLimited:
+                self._backfill_tried.pop((sym, session, "split"), None)
+                self.stats["us_anchor_budget_waits"] += 1
+                return
             except Exception as exc:  # noqa: BLE001
                 log.warning("split list for %s (%s) unavailable: %s", sym, session, self._redact(str(exc)))
                 continue
@@ -1092,7 +1116,16 @@ class QuoteHub:
             if factor is None:
                 slot.pop(sym, None)
                 q = self.quotes.get(sym)
-                if q and q.get("t") is not None and _ny_day(q["t"] / 1000.0) == session and q.get("dc") is not None:
+                # Review 2: only a change the relay computed rests on this
+                # anchor; a REST row stamped before the close carries EODHD's
+                # own change and keeps it.
+                if (
+                    q
+                    and q.get("t") is not None
+                    and _ny_day(q["t"] / 1000.0) == session
+                    and q.get("dc") is not None
+                    and not (q.get("src") == "rest" and not _market.us_row_after_close(q["t"] / 1000.0))
+                ):
                     self.quotes[sym] = {**q, "dc": None, "dd": None}
                     self._dirty.add(sym)
                 continue

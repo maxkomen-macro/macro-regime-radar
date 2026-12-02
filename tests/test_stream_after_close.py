@@ -747,3 +747,117 @@ def test_v1_the_split_check_waits_for_budget_and_keeps_the_anchor_held_back(monk
     asyncio.run(h._check_b_splits(1001.0))
     assert splits.calls == [("SYN.US", WED)] and ("SYN", WED) not in h._b_unchecked
     assert h.quotes["SYN"]["dc"] == pytest.approx(1.0)
+
+
+# ── independent review, round 2 (on c7a8695) ───────────────────────────────
+
+
+@pytest.mark.parametrize("bad_day", ["2026-11-31", "2026-13-01", "2026-02-30", "2026-12-01junk"])
+def test_review2_an_impossible_split_date_is_malformed_never_a_split_or_none(upstream, bad_day):
+    """Review 2, P2: a split dated 2026-11-31 passed the shape check and, compared
+    as text, fell inside the window: a bogus 2-for-1 turned +2.50% into +105%.
+    2026-13-01 fell outside it and cached "no split", so the corrected record
+    never priced the day. Either is a malformed answer: a dash, nothing cached."""
+    script, _calls = upstream
+    script["/api/real-time/SYN.US"] = (200, _row("SYN", TUE_CLOSE, BAD_PREV, CLOSE))
+    script["/api/eod/SYN.US"] = (200, _bars(("2026-11-30", 200.0)))
+    script["/api/splits/SYN.US"] = (200, [{"date": bad_day, "split": "2.000000/1.000000"}])
+    p = market.profile("SYN")
+    assert p["last"] == TUE_CLOSE and p["prev_close"] is None and p["day_change_pct"] is None
+    with pytest.raises(market.ProviderError):
+        market.split_factor("SYN.US", TUE)
+    assert len(market._split_factor_cache._data) == 0 and len(market._prev_close_cache._data) == 0
+    script["/api/splits/SYN.US"] = (200, [{"date": "2026-12-01", "split": "2.000000/1.000000"}])
+    market._profile_cache.clear()
+    p = market.profile("SYN")
+    assert p["prev_close"] == pytest.approx(MON_CLOSE) and p["day_change_pct"] == pytest.approx(2.5)
+
+
+def test_review2_a_failed_split_check_leaves_eodhds_own_change_on_a_pre_close_row(monkeypatch):
+    """Review 2, P2: a pre-close REST row carries EODHD's own change (as main).
+    An unreadable split for the pending (b) anchor drops the anchor, but must not
+    blank a change the relay never computed."""
+    monkeypatch.setattr(stream._market, "split_factor", lambda code, session: None)
+    h = _hub()
+    h._store_rest_quote(_row("SYN", TUE_CLOSE, BAD_PREV, CLOSE), delayed=True, now=WED_PRE)
+    assert ("SYN", WED) in h._b_unchecked
+    pre = {**_row("SYN", 102.0, 100.0, _utc(2026, 12, 2, 15)), "previousClose": None}  # 10:00 ET Wed
+    h._store_rest_quote(pre, delayed=True, now=_utc(2026, 12, 2, 15, 1))
+    assert h.quotes["SYN"]["dc"] == pytest.approx(2.0) and h.quotes["SYN"]["dd"] == pytest.approx(2.0)
+    asyncio.run(h._check_b_splits(1000.0))
+    assert "SYN" not in h._prev_close and ("SYN", WED) not in h._b_unchecked
+    assert h.quotes["SYN"]["dc"] == pytest.approx(2.0) and h.quotes["SYN"]["dd"] == pytest.approx(2.0)
+    # A change the relay computed from that anchor is still withdrawn.
+    h2 = _hub()
+    h2._store_rest_quote(_row("SYN", TUE_CLOSE, BAD_PREV, CLOSE), delayed=True, now=WED_PRE)
+    h2._b_unchecked.discard(("SYN", WED))
+    h2._handle_tick("us", _tick("SYN", 103.525, WED_OPEN_TICK))
+    assert h2.quotes["SYN"]["dc"] == pytest.approx(1.0)
+    h2._b_unchecked.add(("SYN", WED))
+    asyncio.run(h2._check_b_splits(1000.0))
+    assert h2.quotes["SYN"]["dc"] is None
+
+
+def test_review2_overlapping_backfills_read_each_symbol_once_and_keep_the_reserve(monkeypatch):
+    """Review 2, P2: six overlapping passes for one symbol made 12 upstream calls
+    and spent the visitors' reserve. A read already started is not started again,
+    and a background read takes a token only while the reserve stays behind,
+    atomically, so racing reads cannot spend it either."""
+    import threading
+
+    # Start short of budget so every pass waits, then refill: the passes all
+    # wake to the same available() and, before the fix, all started the read.
+    bucket = cache_mod.TokenBucket(rate=100.0, burst=stream.BACKFILL_VISITOR_RESERVE + 12)
+    assert bucket.take(stream.BACKFILL_VISITOR_RESERVE + 12)
+    monkeypatch.setattr(eod, "_bucket", bucket)
+    calls: list[str] = []
+    gate = threading.Event()
+
+    def bars(code, session):
+        calls.append(code)
+        gate.wait(2.0)  # hold the read open so the passes really overlap
+        for _ in range(2):  # the daily bar and the split list behind it
+            if not eod._take_token():
+                raise eod.RateLimited(eod.PROVIDER, "throttled")
+        return MON_CLOSE
+
+    monkeypatch.setattr(stream._market, "previous_close", bars)
+    h = _hub()
+    h._store_rest_quote(_row("SPY", TUE_CLOSE, BAD_PREV, CLOSE), delayed=True, now=EVENING)
+
+    async def six():
+        tasks = [asyncio.create_task(h._backfill_anchors(now=EVENING)) for _ in range(6)]
+        await asyncio.sleep(0.3)
+        gate.set()
+        await asyncio.gather(*tasks)
+
+    asyncio.run(six())
+    assert calls == ["SPY.US"] and h.quotes["SPY"]["dc"] == pytest.approx(2.5)
+
+    # Racing reads for different symbols: the take itself keeps the reserve.
+    monkeypatch.setattr(eod, "_bucket", cache_mod.TokenBucket(rate=0.0, burst=stream.BACKFILL_VISITOR_RESERVE + 1))
+    with eod.background_reads(keep=stream.BACKFILL_VISITOR_RESERVE):
+        assert eod._take_token() and not eod._take_token()
+    assert eod._take_token()  # a visitor's call still gets the reserve
+
+
+def test_review2_a_throttled_background_read_is_asked_again_on_the_next_pass(monkeypatch):
+    """A read refused for budget is not a miss: the pass stops, the symbol is
+    left unmarked, and the next pass reads it."""
+    answers = [eod.RateLimited(eod.PROVIDER, "throttled"), MON_CLOSE]
+    calls: list[str] = []
+
+    def bars(code, session):
+        calls.append(code)
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+    monkeypatch.setattr(stream._market, "previous_close", bars)
+    h = _hub()
+    h._store_rest_quote(_row("SPY", TUE_CLOSE, BAD_PREV, CLOSE), delayed=True, now=EVENING)
+    asyncio.run(h._backfill_anchors(now=EVENING))
+    assert h.quotes["SPY"]["dc"] is None and ("SPY", TUE) not in h._backfill_tried
+    asyncio.run(h._backfill_anchors(now=EVENING))
+    assert calls == ["SPY.US", "SPY.US"] and h.quotes["SPY"]["dc"] == pytest.approx(2.5)

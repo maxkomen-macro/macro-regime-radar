@@ -636,6 +636,18 @@ _split_factor_cache = KeyedTTLCache(12 * 3600.0, 512)
 _ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
+def _split_day(value: object) -> date | None:
+    """A split entry's date as a real calendar date: YYYY-MM-DD, optionally
+    followed by a time ("T…" or " …"). None for anything else, an impossible
+    date included (review 2: "2026-11-31" compared as text read as in window)."""
+    if not isinstance(value, str) or not _ISO_DAY.fullmatch(value[:10]) or value[10:11] not in ("", "T", " "):
+        return None
+    try:
+        return date.fromisoformat(value[:10])
+    except ValueError:
+        return None
+
+
 def split_factor(eodhd_code: str, session: date) -> float | None:
     """New shares per old share across every split EODHD lists as effective
     after the trading session before `session`, up to and including `session`
@@ -651,13 +663,13 @@ def split_factor(eodhd_code: str, session: date) -> float | None:
     splits = _with_slot(lambda: client().splits(eodhd_code, from_=(prior + timedelta(days=1)).isoformat(), strict=True))
     factor = 1.0
     for sp in splits:
-        day = sp.get("date")
-        if not (isinstance(day, str) and _ISO_DAY.fullmatch(day[:10])):
+        day = _split_day(sp.get("date"))
+        if day is None:
             # Independent review P2-b: an undated entry may be the split in
             # question; it is no basis for "none", and nothing is cached.
-            raise MalformedResponse(eod.PROVIDER, "EODHD splits came back without a date.")
-        day = day[:10]
-        if not (prior.isoformat() < day <= session.isoformat()):
+            # Review 2: nor is an impossible date (2026-11-31, 2026-13-01).
+            raise MalformedResponse(eod.PROVIDER, "EODHD splits came back without a valid date.")
+        if not (prior < day <= session):
             continue
         ratio = _split_ratio(sp.get("split"))
         if ratio is None:

@@ -102,12 +102,13 @@ class TokenBucket:
             now = time.monotonic()
             return min(self.burst, self._tokens + (now - self._last) * self.rate) >= n
 
-    def take(self, n: int = 1) -> bool:
+    def take(self, n: int = 1, *, keep: int = 0) -> bool:
+        """Take n tokens if n + keep are there (keep stays for other callers)."""
         with self._lock:
             now = time.monotonic()
             self._tokens = min(self.burst, self._tokens + (now - self._last) * self.rate)
             self._last = now
-            if self._tokens >= n:
+            if self._tokens >= n + keep:
                 self._tokens -= n
                 return True
             return False
