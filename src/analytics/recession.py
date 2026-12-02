@@ -297,8 +297,14 @@ def _heldout_windows(y: pd.Series) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
     window is hidden whole, so every recession month is scored by a fit that
     saw none of its own window; a later fold never overwrites an earlier one."""
     pad = pd.DateOffset(months=HELDOUT_PAD_MONTHS)
+    runs = _recession_runs(y)
+    if len(y) and y.iloc[-1] == 1:
+        # Codex A-10: a recession still open at the sample's end is hidden too,
+        # through the end, so no five-year block trains on its other months
+        zeros = y.index[y == 0]
+        runs.append((y.index[0] if len(zeros) == 0 else zeros[-1] + pd.DateOffset(months=1), y.index[-1]))
     merged: list[list[pd.Timestamp]] = []
-    for a, b in _recession_runs(y):
+    for a, b in runs:
         lo, hi = a - pad, b + pad
         if merged and lo <= merged[-1][1]:
             merged[-1][1] = max(merged[-1][1], hi)

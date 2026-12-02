@@ -191,6 +191,41 @@ def test_each_recession_is_scored_by_a_fit_without_its_own_window(monkeypatch):
     assert "overlap" in rec.HELDOUT_METHOD
 
 
+def test_a_recession_open_at_the_sample_end_is_hidden_whole(monkeypatch):
+    """Codex A-10: a recession USREC still flags in the newest month has no end,
+    and was left to the five-year blocks, so the 2020–24 block's fit trained on
+    its 2025–26 months. It is now hidden whole, through the sample's end."""
+    idx = pd.date_range("1973-04-01", "2026-11-01", freq="MS")
+    y = pd.Series(0.0, index=idx)
+    for a, b in (("1973-12", "1975-03"), ("1990-08", "1991-03"), ("2024-12", "2026-11")):
+        y[(idx >= pd.Timestamp(a)) & (idx <= pd.Timestamp(b))] = 1.0
+    training = pd.DataFrame({"x": np.random.default_rng(5).normal(size=len(idx)), "y": y}, index=idx)
+    fits: list[pd.DatetimeIndex] = []
+
+    class Tagged:
+        def __init__(self, n):
+            self.n = n
+
+        def transform(self, X):
+            return X
+
+        def predict_proba(self, X):
+            return np.column_stack([np.zeros(len(X)), np.full(len(X), float(self.n))])
+
+    def fit(rest, feats):
+        fits.append(rest.index)
+        return Tagged(len(fits) - 1), Tagged(len(fits) - 1)
+
+    monkeypatch.setattr(rec, "_fit", fit)
+    oos = rec.heldout_scores(training, ["x"])
+    assert oos.notna().all()
+    open_run = idx[idx >= pd.Timestamp("2024-12-01")]
+    window = idx[idx >= pd.Timestamp("2022-12-01")]
+    for month in open_run:
+        assert not fits[int(oos[month])].isin(window).any(), month
+    assert rec._heldout_windows(training["y"])[-1] == (pd.Timestamp("2022-12-01"), pd.Timestamp("2028-11-01"))
+
+
 def test_provenance_matches_the_served_series(db, monkeypatch):
     freeze(monkeypatch, "2026-09-15")
     m = rec.get_recession_metrics()
