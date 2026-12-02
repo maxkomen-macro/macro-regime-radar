@@ -12,8 +12,8 @@
 // "true" logs the decision and starts nothing. The token is never logged.
 
 import {
-  DATA_WRITE, FULL_ONLY_STEP, LOOKBACK_HOURS, MODE_STEP, dataWriteWaiting, decide, dueAt, fullCandidates, fullState, ownRunUnlisted,
-  provenFull, provenNotFull, refreshRunning, tickOf,
+  DATA_WRITE, FULL_ONLY_STEP, LOOKBACK_HOURS, MODE_STEP, WAITING, dataWriteWaiting, decide, dueAt, fullCandidates, fullState, ownRunUnlisted,
+  provenFull, provenNotFull, refreshRunning, tickOf, workflowFile,
 } from "./plan.mjs";
 
 const API = "https://api.github.com";
@@ -90,17 +90,38 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
  * Every run of `workflow` created in its lookback window, whatever its status, in
  * one listing (pages only when GitHub has more than 100). A run is listed once in
  * whatever state it is in at that moment, so a run moving from waiting to in
- * progress cannot fall between two status-filtered reads.
+ * progress cannot fall between two status-filtered reads. A re-run of an older
+ * run is not in it (its created_at is the first attempt's); activeRuns covers it.
  */
 async function recentRuns(gh, workflow, nowMs) {
   const since = iso(nowMs - LOOKBACK_HOURS[workflow] * 60 * MINUTE);
+  return allPages(gh, `/actions/workflows/${workflow}/runs?created=%3E%3D${since}`);
+}
+
+/** Every page of a run listing (GitHub lists at most 100 a page). */
+async function allPages(gh, path) {
   const out = [];
   for (let page = 1; page <= MAX_PAGES; page += 1) {
-    const body = await gh.get(`/actions/workflows/${workflow}/runs?created=%3E%3D${since}&per_page=100&page=${page}`);
+    const body = await gh.get(`${path}&per_page=100&page=${page}`);
     out.push(...body.workflow_runs);
     if (body.workflow_runs.length < 100 || out.length >= (body.total_count ?? 0)) break;
   }
   return out;
+}
+
+/**
+ * The data-write runs waiting or in progress, whatever their creation date: a
+ * re-run keeps its run's first created_at, so the created>= listing misses an
+ * old run re-run today (Codex S-09). GitHub filters on one status per call, so
+ * the waiting states are read together first and in_progress last: a run moves
+ * forward from waiting to in progress, so one that is active through these reads
+ * is seen by one of them.
+ */
+async function activeRuns(gh) {
+  const read = (status) => allPages(gh, `/actions/runs?status=${status}`);
+  const waiting = (await Promise.all(WAITING.map(read))).flat();
+  const running = await read("in_progress");
+  return [...waiting, ...running].filter((r) => DATA_WRITE.includes(workflowFile(r)));
 }
 
 /** A finished attempt's mode, from its jobs: "full", "other" or "unknown". Cached, since a finished attempt never changes. */
@@ -200,8 +221,9 @@ export async function tick(now, env, store = memoryStore()) {
     const starts = own && own.slot === slotKey ? own.starts : 0;
     // The listings are read together, last before the dispatch apart from the
     // candidates' jobs (one more round trip, only the first time a finished run is seen).
-    const [refreshRuns, intradayRuns] = await Promise.all(DATA_WRITE.map((wf) => recentRuns(counted, wf, nowMs)));
-    const runs = [...refreshRuns, ...intradayRuns];
+    const [[refreshRuns, intradayRuns], active] = await Promise.all([
+      Promise.all(DATA_WRITE.map((wf) => recentRuns(counted, wf, nowMs))), activeRuns(counted)]);
+    const runs = [...refreshRuns, ...intradayRuns, ...active];
     let full = null;
     if (due.slot) {
       const cands = fullCandidates(refreshRuns, due.slot);

@@ -22,14 +22,17 @@ beforeEach(() => {
     if (answers.listStatus !== 200) return new Response("{}", { status: answers.listStatus, headers: answers.listHeaders });
     const jobsPath = u.pathname.match(/\/actions\/runs\/(\d+)\/attempts\/(\d+)\/jobs$/);
     if (jobsPath) return Response.json({ jobs: answers.jobs[`${jobsPath[1]}:${jobsPath[2]}`] ?? answers.jobs[jobsPath[1]] ?? [] });
+    const view = (r) => ({ id: r.id ?? 1, head_branch: r.branch ?? "main", path: `.github/workflows/${r.wf}`, event: r.event ?? "schedule",
+      status: typeof r.status === "function" ? r.status() : (r.status ?? "completed"), conclusion: r.conclusion ?? null,
+      run_attempt: r.attempt ?? 1, created_at: r.created ?? "2026-12-01T11:16:00Z" });
+    if (u.pathname.endsWith("/actions/runs")) { // repo-wide, one status, any creation date
+      const runs = answers.runs.map(view).filter((r) => r.status === u.searchParams.get("status"));
+      return Response.json({ total_count: runs.length, workflow_runs: runs });
+    }
     const wf = u.pathname.split("/").at(-2);
     if (answers.onList) await answers.onList(wf);
     const since = new Date(u.searchParams.get("created").replace(/^>=/, "")).getTime();
-    const runs = answers.runs.filter((r) => r.wf === wf && new Date(r.created ?? "2026-12-01T11:16:00Z").getTime() >= since)
-      .map((r) => ({ id: r.id ?? 1, head_branch: r.branch ?? "main", path: `.github/workflows/${r.wf}`, event: r.event ?? "schedule",
-        status: typeof r.status === "function" ? r.status() : (r.status ?? "completed"), conclusion: r.conclusion ?? null,
-        run_attempt: r.attempt ?? 1,
-        created_at: r.created ?? "2026-12-01T11:16:00Z" }));
+    const runs = answers.runs.filter((r) => r.wf === wf && new Date(r.created ?? "2026-12-01T11:16:00Z").getTime() >= since).map(view);
     return Response.json({ total_count: runs.length, workflow_runs: runs });
   };
 });
@@ -57,7 +60,7 @@ test("a due run is started through workflow_dispatch on main with its mode", asy
 
 test("each workflow is listed once per tick, every status at once, with an encoded created filter", async () => {
   await run("2026-12-01T14:05:00Z");
-  const lists = gets().map((c) => c.url);
+  const lists = gets().map((c) => c.url).filter((u) => u.includes("/actions/workflows/"));
   assert.equal(lists.length, 2, lists.join("\n"));
   assert.ok(lists.some((u) => u.includes("/actions/workflows/refresh-data.yml/runs?created=%3E%3D2026-12-01T02:05:00Z&per_page=100&page=1")), lists.join("\n"));
   assert.ok(lists.some((u) => u.includes("/actions/workflows/intraday-refresh.yml/runs?created=%3E%3D2026-12-01T06:05:00Z&per_page=100&page=1")), lists.join("\n"));
@@ -74,11 +77,36 @@ test("a run moving from waiting to in progress during the reads is still seen", 
   assert.equal(posts().length, 0);
 });
 
-test("an idle tick makes no read, and a market-hours tick two", async () => {
+test("an idle tick makes no read, and a market-hours tick seven", async () => {
   await run("2026-12-06T03:05:00Z"); // Saturday night, not :40
   assert.equal(calls.length, 0);
   const plan = await run("2026-12-01T14:05:00Z");
-  assert.equal(plan.reads, 2);
+  assert.equal(plan.reads, 7); // two workflow listings, five active-status reads (Codex S-09)
+});
+
+test("active runs are read by status, the waiting states before in progress", async () => {
+  await run("2026-12-01T14:05:00Z");
+  const byStatus = gets().map((c) => new URL(c.url)).filter((u) => u.pathname.endsWith("/actions/runs")).map((u) => u.searchParams.get("status"));
+  assert.deepEqual([...byStatus].sort(), ["in_progress", "pending", "queued", "requested", "waiting"]);
+  assert.equal(byStatus.at(-1), "in_progress");
+});
+
+for (const [state, reason] of [["pending", /already waiting/], ["in_progress", /in progress/]]) {
+  test(`a re-run of an older Refresh Data run that is ${state} holds intraday`, async () => {
+    // Codex S-09: a re-run keeps its first creation date, so the created>= listing never showed it
+    answers.runs = [{ id: 50, attempt: 2, wf: "refresh-data.yml", event: "schedule", status: state, created: "2026-11-30T11:17:00Z" }];
+    const plan = await run("2026-12-02T14:05:00Z");
+    assert.equal(plan.dispatch, null);
+    assert.ok(plan.skipped.some((s) => s.job === "intraday" && reason.test(s.reason)), JSON.stringify(plan));
+    assert.equal(posts().length, 0);
+  });
+}
+
+test("a run moving from pending to in progress between the status reads is still seen", async () => {
+  let n = 0; // every read of this run sees it one step further on
+  answers.runs = [{ id: 51, attempt: 2, wf: "refresh-data.yml", created: "2026-11-30T11:17:00Z",
+    status: () => (n++ < 3 ? "pending" : "in_progress") }];
+  assert.equal((await run("2026-12-02T14:05:00Z")).dispatch, null);
 });
 
 test("a completed scheduled full refresh covers the slot", async () => {
@@ -182,7 +210,7 @@ test("a 429 with Retry-After stops every call until GitHub's wait is over", asyn
     assert.ok(plan.skipped.every((s) => /GitHub asked to wait until 2026-12-01T12:15:00Z/.test(s.reason)), JSON.stringify(plan));
   }
   assert.equal(posts().length, 1);
-  assert.equal(calls.length, 3); // the first tick's two listings and its one dispatch
+  assert.equal(calls.length, 8); // the first tick's seven reads and its one dispatch
 });
 
 test("rate-limited dispatches do not use up the slot's full-refresh starts", async () => {
