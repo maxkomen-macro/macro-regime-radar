@@ -256,8 +256,9 @@ class QuoteHub:
         self._backfill_tried: dict[tuple, float] = {}
         # Codex S-02: a (b) anchor is the prior session's close on that
         # session's share basis. Until EODHD's split list is read for the
-        # target session it is (symbol, session) in _b_unchecked; once read,
-        # the factor is kept so a re-polled (b) row lands on the same basis.
+        # target session it is (symbol, session) in _b_unchecked and prices
+        # nothing (Codex S-03); once read, the factor is kept so a re-polled
+        # (b) row lands on the same basis.
         self._b_unchecked: set[tuple[str, date]] = set()
         self._b_factor: dict[tuple[str, date], float] = {}
         # Ops counters for /api/stream/debug — how many raw frames each feed
@@ -731,7 +732,11 @@ class QuoteHub:
 
     def _anchor_for(self, sym: str, session: date) -> float | None:
         """The previous regular-session close the relay holds FOR `session`:
-        the target anchor, or the one kept from the session before it."""
+        the target anchor, or the one kept from the session before it. A rule
+        (b) anchor whose split basis is not yet read prices nothing (Codex
+        S-03: across a split it is on the old share basis)."""
+        if (sym, session) in self._b_unchecked:
+            return None
         for kept in (self._prev_close.get(sym), self._held_close.get(sym)):
             if kept is not None and kept[1] == session:
                 return kept[0]
@@ -1001,9 +1006,10 @@ class QuoteHub:
         """Codex S-02: a (b) anchor is the prior session's close, on that
         session's share basis. Read EODHD's split list for the session it is
         FOR; across a split, divide the anchor by the split factor and
-        re-price the quote. An unreadable split drops the anchor (no basis,
-        no number); a failed read keeps it and asks again after
-        BACKFILL_RETRY_S. Runs right after the REST rows that set it are
+        re-price the quote. Until the read succeeds the anchor prices nothing
+        (Codex S-03, `_anchor_for`). An unreadable split drops the anchor (no
+        basis, no number); a failed read keeps it held back and asks again
+        after BACKFILL_RETRY_S. Runs right after the REST rows that set it are
         stored, before the backfill reads any daily bar."""
         for cutoff_key in [k for k in self._b_factor if k[1] < date.today() - timedelta(days=10)]:
             self._b_factor.pop(cutoff_key, None)
@@ -1039,7 +1045,7 @@ class QuoteHub:
                 prev, _ = slot[sym]
                 slot[sym] = (prev / factor, session)
                 self.stats["us_anchor_split_adjusted"] += 1
-                self._reprice(sym)
+            self._reprice(sym)  # Codex S-03: the anchor prices from here on
 
     async def _seed_loop(self) -> None:
         """Populate every symbol from the delayed REST endpoint at startup,

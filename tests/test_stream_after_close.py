@@ -337,6 +337,40 @@ def test_s02_a_failed_split_read_is_asked_again_later_and_an_a_row_settles_it(mo
     assert len(splits.calls) == 1
 
 
+def test_s03_an_unchecked_rule_b_anchor_prices_nothing_until_its_split_basis_is_read(monkeypatch):
+    """Codex S-03: Tuesday closed at 205; Wednesday opens after a 2-for-1 split and the
+    split list cannot be read. A tick at 105.0625 is +2.5% on the new basis; priced
+    against the unadjusted 205 it would read −48.75%. No number until the basis is read."""
+    clock = {"t": 5_000.0}
+    monkeypatch.setattr(stream.time, "monotonic", lambda: clock["t"])
+    h, splits = _split_night(monkeypatch, ProviderUnavailable("eodhd", "down"))
+    # Before any read: the anchor is held back.
+    assert h._day_change("SYN", 105.0625, _ms(WED_OPEN_TICK)) == (None, None)
+    asyncio.run(h._backfill_anchors(now=AFTER_MIDNIGHT))
+    assert len(splits.calls) == 1 and ("SYN", WED) in h._b_unchecked
+    h._handle_tick("us", _tick("SYN", 105.0625, WED_OPEN_TICK))
+    assert h.quotes["SYN"]["dc"] is None and h.quotes["SYN"]["dd"] is None
+    # A close-stamped Wednesday REST row is held back too.
+    h._store_rest_quote(_row("SYN", 105.0625, 105.0, _utc(2026, 12, 2, 21)), delayed=True, now=_utc(2026, 12, 2, 22))
+    assert h.quotes["SYN"]["dc"] is None
+    # The split list answers on the retry: the anchor goes to 102.5 and the quote is priced.
+    splits.answers[("SYN.US", WED)] = 2.0
+    clock["t"] += stream.BACKFILL_RETRY_S + 1
+    asyncio.run(h._backfill_anchors(now=_utc(2026, 12, 2, 22)))
+    assert len(splits.calls) == 2 and not h._b_unchecked
+    assert h.quotes["SYN"]["dc"] == pytest.approx(2.5) and h.quotes["SYN"]["dd"] == pytest.approx(2.5625)
+
+
+def test_s03_a_checked_anchor_with_no_split_prices_the_quote_once_read(monkeypatch):
+    """No split: the anchor is released by the read, and the quote held back before it is priced."""
+    h, splits = _split_night(monkeypatch, 1.0)
+    h._handle_tick("us", _tick("SYN", 207.05, WED_OPEN_TICK))
+    assert h.quotes["SYN"]["dc"] is None
+    asyncio.run(h._backfill_anchors(now=WED_OPEN_TICK))
+    assert splits.calls == [("SYN.US", WED)]
+    assert h.quotes["SYN"]["dc"] == pytest.approx(1.0) and h.quotes["SYN"]["dd"] == pytest.approx(2.05)
+
+
 # ── the single-name quote (profile) ────────────────────────────────────────
 
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import types
 from datetime import datetime, timezone
 
@@ -31,6 +32,19 @@ def _hub() -> stream.QuoteHub:
     h = stream.QuoteHub()
     h.token = "sekrit-token-value"
     return h
+
+
+@pytest.fixture(autouse=True)
+def _no_split_listed(monkeypatch):
+    """EODHD's split list, as the relay reads it for a rule (b) anchor (Codex
+    S-02/S-03): no split in these sessions. Never a network call."""
+    monkeypatch.setattr(stream._market, "split_factor", lambda code, session: 1.0)
+
+
+def _end_of_seed(h: stream.QuoteHub) -> None:
+    """What the seed pass runs after storing its rows: the split check that
+    releases a rule (b) anchor (Codex S-03: until then it prices nothing)."""
+    asyncio.run(h._check_b_splits(time.monotonic()))
 
 
 def _utc(y, m, d, hh, mm=0, ss=0) -> datetime:
@@ -71,6 +85,7 @@ def _seed_after_sep30_close(h: stream.QuoteHub, now: datetime) -> None:
     """The REST seed as it reads overnight or pre-open: each row is Sep 30's close."""
     for sym, (close, prev) in CLOSES.items():
         h._store_rest_quote(_rest_row(sym, close, prev, SEP30_CLOSE_UTC), delayed=True, now=now)
+    _end_of_seed(h)
 
 
 def _pct(p: float, prev: float) -> float:
@@ -145,6 +160,7 @@ def test_a_holiday_keeps_the_last_session_close_and_the_next_session_reads_again
     assert h.quotes["SPY"]["p"] == 790.00  # the holiday print is held
     # Friday's pre-open seed still sees Wednesday's row: its close is Friday's previous close.
     h._store_rest_quote(_rest_row("SPY", 790.00, 785.00, nov25_close), delayed=True, now=_utc(2026, 11, 27, 14))
+    _end_of_seed(h)
     h._handle_tick("us", _us_frame("SPY", 794.00, _utc(2026, 11, 27, 14, 31)))  # 09:31 ET
     assert h.quotes["SPY"]["dc"] == pytest.approx(_pct(794.00, 790.00))
     assert h.quotes["SPY"]["dd"] == pytest.approx(4.0)
@@ -256,6 +272,7 @@ def test_r01_an_older_sessions_close_never_anchors_fridays_session(order):
     rows = [_row_at("SPY", 90.0, WED_CLOSE), _row_at("SPY", 100.0, THU_LAST_REGULAR)]
     for row in rows if order == "wednesday_first" else rows[::-1]:
         h._store_rest_quote(row, delayed=True, now=FRI_NOON)
+    _end_of_seed(h)
     assert h._prev_close["SPY"] == (100.0, datetime(2026, 10, 2).date())
     h._handle_tick("us", _us_frame("SPY", 102.0, FRI_NOON))
     assert h.quotes["SPY"]["dc"] == pytest.approx(2.0)  # not +13.3333
@@ -296,6 +313,7 @@ def test_r01_on_a_weekend_the_anchor_is_for_mondays_session():
     fri_last_regular = _utc(2026, 10, 2, 19, 59, 50)
     h._store_rest_quote(_row_at("SPY", 103.0, fri_last_regular), delayed=True, now=saturday)
     assert h._prev_close["SPY"] == (103.0, datetime(2026, 10, 5).date())
+    _end_of_seed(h)
     h._handle_tick("us", _us_frame("SPY", 104.03, _utc(2026, 10, 5, 13, 31)))  # 09:31 ET Monday
     assert h.quotes["SPY"]["dc"] == pytest.approx(1.0)
 
@@ -312,6 +330,7 @@ def test_r01_an_early_close_day_bounds_its_regular_close_at_1300():
     assert h._prev_close["SPY"] == (800.0, datetime(2026, 11, 30).date())
     h._store_rest_quote(_row_at("SPY", 805.0, _utc(2026, 11, 27, 18, 20)), delayed=True, now=monday_pre)
     assert h._prev_close["SPY"] == (800.0, datetime(2026, 11, 30).date())
+    _end_of_seed(h)
     h._handle_tick("us", _us_frame("SPY", 808.0, _utc(2026, 11, 30, 15)))  # 10:00 ET
     assert h.quotes["SPY"]["dc"] == pytest.approx(1.0)
 
@@ -346,6 +365,7 @@ def test_r02_restart_mid_session_with_a_quiet_name():
     h._store_rest_quote(_row_at("MSFT", 500.0, _utc(2026, 9, 30, 21, 30), prev=498.0), delayed=True, now=restart)
     assert h._prev_close["AAPL"] == (255.10, datetime(2026, 10, 1).date())
     assert "MSFT" not in h._prev_close
+    _end_of_seed(h)
     h._handle_tick("us", _us_frame("AAPL", 257.65, _utc(2026, 10, 1, 15, 30)))
     assert h.quotes["AAPL"]["dc"] == pytest.approx(_pct(257.65, 255.10))
     h._handle_tick("us", _us_frame("MSFT", 505.0, _utc(2026, 10, 1, 15, 31)))
