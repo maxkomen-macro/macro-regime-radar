@@ -40,6 +40,7 @@ import { SIGNAL_INPUT_IDS, referenceLabel } from "../shared/fresh-state";
 import { Stamp } from "../shared/Stamp";
 import { CBOE_CREDIT, FRED_API_NOTICE, FRED_API_TERMS_STATEMENT, FRED_API_TERMS_URL, FRED_SOURCE_CREDITS, ICE_CREDIT } from "../shared/DataNotice";
 import { useFreshReport } from "../shared/useFreshReport";
+import { bandEdges, featureLagWords, servedFeatures } from "../recession/recession-copy";
 
 /** A1: the methodology's figures are fixed model rules and thresholds, not
  * data; their stamp says so ("Model rules · Reference"). */
@@ -159,9 +160,26 @@ export function trainingWords(m: RecessionMetrics | undefined): string {
  * the claim that needs none. */
 export function recessionSampleWords(m: RecessionMetrics | undefined): string {
   const eps = m?.training_recessions;
-  if (!eps || !m?.training_n) return "The recession model has no out-of-sample test.";
+  const heldout = m?.model?.heldout;
+  if (!eps || !m?.training_n) return heldout ? "The recession model's sample of recessions is small." : "The recession model has no out-of-sample test.";
   const count = eps.length < NUMBER_WORDS.length ? NUMBER_WORDS[eps.length] : String(eps.length);
+  // The revised model serves its held-out record (one recession hidden at a time): say so instead of "no test".
+  if (heldout) return `The recession model has ${count} recession${eps.length === 1 ? "" : "s"} in its sample; its out-of-sample test hides one at a time, so one unlike them can still be missed.`;
   return `The recession model has ${count} recession${eps.length === 1 ? "" : "s"} in its sample and no out-of-sample test.`;
+}
+
+/** The revised model's card text from the served description (inputs, lags, sources, weighting, sample), or null
+ * on an API that predates it. */
+export function revisedRecessionWords(m: RecessionMetrics | undefined): string | null {
+  const f = servedFeatures(m);
+  const info = m?.model;
+  if (!f || !info) return null;
+  const lags = featureLagWords(m as RecessionMetrics) ?? "";
+  const sources = [...new Set(f.map((x) => x.source))].join("; ");
+  const weighting = info.weighting === "none" ? "fitted unweighted, so its output is a probability" : "fitted on NBER recession months";
+  const edges = bandEdges(m);
+  const fallback = info.fallback ? ` ${info.fallback_reason ?? "The all-FRED version of the model is serving."}` : "";
+  return `A logistic regression on NBER recession months: the probability that the US is in recession in a month, from ${lags}, ${weighting} (sources: ${sources}). Bands: Low under ${edges[0]}%, Elevated ${edges[0]} to ${edges[1]}%, High ${edges[1]}% and above.${m?.benchmark ? ` The ${m.benchmark.name} is shown beside it for the same month.` : ""}${fallback}`;
 }
 
 function ModuleLink({ to, children }: { to: string; children: React.ReactNode }) {
@@ -424,6 +442,13 @@ export default function MethodologyScreen() {
           <div className="mrr-meth-cols">
             <Card>
               <div style={eyebrowStyle}>Recession model</div>
+              {revisedRecessionWords(recession.data) ? (
+                <p style={{ ...prose, fontSize: "var(--fs-body-s)", marginTop: 6 }}>
+                  {revisedRecessionWords(recession.data)} {trainingWords(recession.data)} It is fitted and scored on the same history
+                  (in-sample) and refit for every data generation; there is no saved artifact. Its probability is the model&apos;s own,
+                  distinct from the classifier&apos;s Recession Risk odds. <ModuleLink to="/app/recession">Recession →</ModuleLink>
+                </p>
+              ) : (
               <p style={{ ...prose, fontSize: "var(--fs-body-s)", marginTop: 6 }}>
                 A class-balanced logistic regression trained on NBER recession months: recession odds for this month,
                 scored from inputs three months old. Inputs: the 2s10s curve, unemployment, the high-yield spread,
@@ -434,6 +459,7 @@ export default function MethodologyScreen() {
                 artifact. Its score is the model&apos;s own, distinct from the classifier&apos;s Recession Risk odds.{" "}
                 <ModuleLink to="/app/recession">Recession →</ModuleLink>
               </p>
+              )}
             </Card>
             <Card>
               <div style={eyebrowStyle}>Credit states and transitions</div>
@@ -683,8 +709,8 @@ export default function MethodologyScreen() {
             <p style={prose}>
               <b style={{ color: "var(--text)" }}>It can claim</b> that, on the stored monthly data, the economy sits in
               one of four quadrants with stated odds; that five monitored series stand at a stated distance from fixed
-              thresholds; that a logistic model trained on NBER dates scores stated recession odds for this month from inputs
-              three months old;
+              thresholds; that a logistic model trained on NBER dates scores stated recession odds for a stated month from
+              stated inputs;
               that credit spreads sit at a stated percentile of their own history; and that, historically, SPY behaved
               in a stated way after similar readings, with sample sizes shown.
             </p>

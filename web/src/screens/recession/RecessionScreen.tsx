@@ -41,7 +41,7 @@ import { MISSING, MISSING_ROW, StateNote, missingNote, useHashScroll, useSnapsho
 import { DisclosureLine } from "../shared/Disclosure";
 import TabHero, { type TabHeroAction } from "../shared/TabHero";
 import SummaryCard, { kvLinkStyle, type StatusStripProps, type SummaryRow } from "../shared/SummaryCard";
-import { RECESSION_GLOW, deltaPoints, featureLabel, headlineIndex, heroCopy, inputsThrough, labelTone, stripSummary, toneColor } from "./recession-copy";
+import { RECESSION_GLOW, bandEdges, deltaPoints, featureLabel, headlineIndex, heroCopy, inputsThrough, labelTone, monthOf, servedFeatures, servedInputIds, stripSummary, toneColor } from "./recession-copy";
 import type { CurveWindow, RecessionPanelProps } from "./panel-props";
 import ProbabilityGauge, { GAUGE_ASPECT } from "./ProbabilityGauge";
 import ProbabilityHistory from "./ProbabilityHistory";
@@ -74,7 +74,10 @@ const HERO_ACTIONS: TabHeroAction[] = [
 const STRIP_TARGET = "/app/recession#model";
 const STRIP_SUFFIX = "Opens the model inputs";
 
-const PILL_TITLE = "The recession model's own band: Low Risk under 20%, Elevated 20 to 40%, High Risk 40% and above";
+/** The pill's hover on the served edges (20 / 40 on an older API). */
+export function pillTitle(edges: readonly [number, number]): string {
+  return `The recession model's own band: Low Risk under ${edges[0]}%, Elevated ${edges[0]} to ${edges[1]}%, High Risk ${edges[1]}% and above`;
+}
 const REGIME_ROW_TITLE = "The four-way classifier's leading regime and its odds; a separate classifier from the recession model above";
 const THRESHOLDS = "2s10s < 0 · HY > 400 bps · unemployment +0.3 pp in 3m";
 const THRESHOLDS_TITLE = "Reference levels used in the desk read. Not model thresholds and not alert rules; none are served by the API.";
@@ -152,8 +155,10 @@ export default function RecessionScreen() {
   // (Codex R-31).
   const block = m?.freshness;
   const report = useFreshReport();
-  const fresh = report.group(RECESSION_INPUT_IDS, block);
-  const through = inputsThrough((ids) => report.group(ids, block));
+  const revised = servedFeatures(m) != null;
+  const fresh = report.group(servedInputIds(m) ?? RECESSION_INPUT_IDS, block);
+  const through = inputsThrough((ids) => report.group(ids, block), m);
+  const edges = bandEdges(m);
   const copy = m ? heroCopy(m) : null;
   const prob = m?.recession_prob ?? 0;
 
@@ -168,7 +173,8 @@ export default function RecessionScreen() {
     // error) instead of printing "Unavailable" while the request is pending.
     // fix/freshness 3b: the score reads inputs three months old, so the chip names their month first and the
     // newest data date after it: "Inputs from Jun 2026 · latest data Sep 28" (fix/site-audit D6: was "Inputs through").
-    freshness: m || q.isError ? [{ noun: "Inputs from", label: inputsChip(m, fresh) }] : undefined,
+    // The revised model reads each input at its own lag, so its chip names the newest input month, "Inputs through".
+    freshness: m || q.isError ? [{ noun: revised ? "Inputs through" : "Inputs from", label: inputsChip(m, fresh) }] : undefined,
   };
   let hero: ReactNode;
   if (m && copy) {
@@ -180,7 +186,7 @@ export default function RecessionScreen() {
             {copy.headline}
           </Metric>
         }
-        pill={<span title={PILL_TITLE}>{copy.pill}</span>}
+        pill={<span title={pillTitle(edges)}>{copy.pill}</span>}
         pillTone={copy.pillTone}
         glow={copy.glow}
         subhead={copy.subhead}
@@ -200,6 +206,7 @@ export default function RecessionScreen() {
                   label={m.recession_label}
                   tone={labelTone(m.recession_label)}
                   scoredMonth={m.probability_month ?? m.recession_prob_series?.at(-1)?.date ?? null}
+                  edges={edges}
                   maxWidth={Math.min(gaugeWidth(box.w), Math.floor(box.h / GAUGE_ASPECT))}
                 />
               )}
@@ -242,7 +249,7 @@ export default function RecessionScreen() {
   const rows: SummaryRow[] = [
     {
       id: "probability",
-      label: "Recession odds",
+      label: revised ? "Recession probability" : "Recession odds",
       value: val(
         (x) => (
           <>
@@ -256,6 +263,21 @@ export default function RecessionScreen() {
       ),
       tone: toneColor(tone),
     },
+    ...(m?.benchmark && Number.isFinite(m.benchmark.probability)
+      ? [
+          {
+            id: "benchmark",
+            label: "NY Fed method",
+            value: (
+              <span title={m.benchmark.method}>
+                {fmtProb(m.benchmark.probability, "percent", 1)}
+                {monthOf(m.benchmark.target_month) ? ` · ${monthOf(m.benchmark.target_month)}` : ""}
+                <span style={{ color: "var(--text-3)" }}> · yield curve only</span>
+              </span>
+            ),
+          } satisfies SummaryRow,
+        ]
+      : []),
     {
       id: "prior",
       label: "3 months ago",
@@ -275,7 +297,7 @@ export default function RecessionScreen() {
     {
       id: "strongest",
       label: "Strongest input",
-      value: val(() => (strongest ? `${featureLabel(strongest[0])} · ${fmtSigned(strongest[1], 2)} log-odds per σ` : DASH)),
+      value: val(() => (strongest ? `${featureLabel(strongest[0], m)} · ${fmtSigned(strongest[1], 2)} log-odds per σ` : DASH)),
     },
     ...(!m || m.yield_curve_spread != null
       ? [
@@ -333,7 +355,11 @@ export default function RecessionScreen() {
     {
       id: "training",
       label: "Training sample",
-      value: val((x) => `${x.n_training_samples} months · NBER-dated`),
+      value: val((x) =>
+        x.model?.sample_start && monthOf(x.model.sample_start)
+          ? `${x.training_n ?? x.n_training_samples} months since ${monthOf(x.model.sample_start)} · NBER-dated`
+          : `${x.n_training_samples} months · NBER-dated`,
+      ),
     },
     {
       id: "inputs-through",
@@ -404,11 +430,20 @@ export default function RecessionScreen() {
       </div>
 
       {/* ── disclosure line ──────────────────────────────────────────── */}
+      {revised ? (
+        <DisclosureLine>
+          A statistical estimate, not a forecast of any specific date · model fitted in-process from stored series each data generation (no saved
+          artifact), unweighted on NBER-dated months · each input is read at its own lag and sensitivity rescoring uses the same fitted
+          coefficients · the probability is the recession model&apos;s own, a different number from the regime classifier&apos;s Recession Risk odds
+          in the header.
+        </DisclosureLine>
+      ) : (
       <DisclosureLine>
         A statistical estimate, not a forecast of any specific date · model trained in-process from stored FRED series each session (no saved
         artifact) · inputs are lagged three months before scoring and sensitivity rescoring uses the same fitted coefficients · the probability
         is the recession model&apos;s own, a different number from the regime classifier&apos;s Recession Risk odds in the header.
       </DisclosureLine>
+      )}
     </div>
   );
 }

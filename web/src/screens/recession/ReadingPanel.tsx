@@ -1,5 +1,6 @@
 /**
- * How to read this score, `<section id="reading">`: three columns in one tile under the hero
+ * How to read this score, `<section id="reading">`: three columns (four, two by two, when the revised model serves
+ * the NY Fed benchmark) in one tile under the hero
  * row that say what the headline number is (a class-balanced model score, not
  * a calibrated probability), which months the headline and the Sensitivity
  * sliders each read, and how small the training sample is. Copy only: the
@@ -15,6 +16,7 @@ import type { RecessionPanelProps } from "./panel-props";
 
 export default function ReadingPanel({ m, status }: RecessionPanelProps): JSX.Element {
   const ready = status === "ready" && m != null;
+  const tiles = ready && m ? readingTiles(m) : [];
   return (
     <Card as="section" variant="panel" id="reading" style={{ minWidth: 0 }}>
       <SectionHeader layout="panel" title="How to read this score" description="What the number is, which months it reads, and its limits" />
@@ -22,8 +24,8 @@ export default function ReadingPanel({ m, status }: RecessionPanelProps): JSX.El
         // One tile with three plain columns (not three tiles): the columns differ in length, and three
         // stretched tiles would leave blank tails (G2) while unstretched ones would break row symmetry (G3).
         <Card variant="tile" padding="12px 18px" style={{ minWidth: 0 }}>
-          <div className="mrr-rec-reading">
-            {readingTiles(m).map((t) => (
+          <div className="mrr-rec-reading" data-tiles={tiles.length}>
+            {tiles.map((t) => (
               <div key={t.id} style={{ minWidth: 0 }} data-reading={t.id}>
                 <h3 style={{ ...eyebrowStyle, margin: 0 }}>{t.title}</h3>
                 <Caption as="p" style={{ color: "var(--text-2)", maxWidth: "none" }}>

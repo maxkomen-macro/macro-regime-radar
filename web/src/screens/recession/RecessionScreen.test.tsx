@@ -20,7 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { QueryClient } from "@tanstack/react-query";
 import RecessionScreen from "./RecessionScreen";
-import type { DatedValue, Freshness, RecessionMetrics, RecessionScenarioRequest, RecessionScenarioResult, Regime, SeriesState } from "../../api/types";
+import type { DatedValue, Freshness, RecessionMetrics, RecessionScenarioLegacyRequest, RecessionScenarioResult, Regime, SeriesState } from "../../api/types";
 import { makeClient, renderWithProviders, stubFetch } from "../../test/utils";
 
 /* ── fixtures (Sep 2026) ─────────────────────────────────────────────────── */
@@ -118,7 +118,7 @@ const REGIME: Regime = { date: "2026-07-01", label: "Goldilocks", confidence: 0.
 const LOW: RecessionScenarioResult = { probability: 10.4, label: "Low Risk", color: "#2ecc71", baseline_prob: 11.6, delta_pp: -1.2 };
 const HIGH: RecessionScenarioResult = { probability: 49.0, label: "High Risk", color: "#e74c3c", baseline_prob: 11.6, delta_pp: 37.4 };
 /** The seeded request: liveDefaults rounded to each slider's step (33 → 35 bps; -0.03 → 0.0pp). */
-const SEEDED: RecessionScenarioRequest = { yield_curve_bps: 35, unemployment: 4.1, hy_oas_bps: 270, indpro_yoy: 1, lei: 0 };
+const SEEDED: RecessionScenarioLegacyRequest = { yield_curve_bps: 35, unemployment: 4.1, hy_oas_bps: 270, indpro_yoy: 1, lei: 0 };
 
 /* ── copy (C.2) ──────────────────────────────────────────────────────────── */
 
@@ -244,9 +244,9 @@ const INPUTS_WORDS = "Daily Sep 17 · monthly Aug 2026 print";
 
 type Routes = Record<string, (url: URL, init?: RequestInit) => unknown>;
 /** Every scenario body the screen posts, in order. */
-const posted: RecessionScenarioRequest[] = [];
+const posted: RecessionScenarioLegacyRequest[] = [];
 function scenario(_url: URL, init?: RequestInit): RecessionScenarioResult {
-  const body = JSON.parse(String(init?.body)) as RecessionScenarioRequest;
+  const body = JSON.parse(String(init?.body)) as RecessionScenarioLegacyRequest;
   posted.push(body);
   return body.unemployment <= 4.5 ? LOW : HIGH;
 }
@@ -825,7 +825,7 @@ describe("RecessionScreen (checklist 07 E.1)", () => {
     expect(within(sensitivity()).queryByText(SCENARIO_EYEBROW)).toBeNull();
     expect(resetButton()).toBeEnabled();
     await waitFor(() => expect(posted.some((b) => b.unemployment === 4.8)).toBe(true));
-    const changed = posted.find((b) => b.unemployment === 4.8) as RecessionScenarioRequest;
+    const changed = posted.find((b) => b.unemployment === 4.8) as RecessionScenarioLegacyRequest;
     expect(changed).toEqual({ ...SEEDED, unemployment: 4.8 });
     await waitFor(() => expect(text(displaySpan())).toBe("49.0%"));
     expect(text(scenarioBadge())).toBe("High Risk");

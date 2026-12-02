@@ -203,6 +203,72 @@ export interface RecessionMetrics {
   training_recessions?: { start: string; end: string }[] | null;
   /** B3: per-series state for the model's inputs (FRESHNESS_CONTRACT §6). */
   freshness?: Record<string, SeriesState> | null;
+  /** Recession model revision (plan v2, approved 2026-12-02): the served model's own description, its band edges
+   * and the NY Fed benchmark. Absent on an API that predates the revision; every screen then keeps its older
+   * wording, so the page follows whichever model the API serves. */
+  model?: RecessionModelInfo | null;
+  /** The Low / Elevated and Elevated / High edges the server classifies on, in percent ([10, 40]). Absent on an
+   * older API, which classifies on 20 / 40. */
+  band_edges?: [number, number] | null;
+  benchmark?: RecessionBenchmark | null;
+}
+
+/** One input of the served recession model: its scored value and month, its fit and its slider range. */
+export interface RecessionFeature {
+  /** The `model_features` / `feature_coefficients` key ("curve_3m", "ebp", "baa_10y"). */
+  key: string;
+  /** "10y−3m Treasury spread". */
+  label: string;
+  /** How many months before the target month the input is read (12 for the spread, 3 for credit). */
+  lag_months: number;
+  /** "pp" (percentage points) for every input today. */
+  unit: string;
+  /** The input the headline is scored from (the month `lag_months` before the target month); null when not stored. */
+  value: number | null;
+  /** That input's month ("YYYY-MM"). */
+  month: string | null;
+  /** The fitted coefficient per standard deviation (the same number as `feature_coefficients[key]`). */
+  coefficient: number;
+  /** Where the input comes from, as the page cites it ("FRED GS10 − TB3MS", "Federal Reserve Board"). */
+  source: string;
+  /** The stored series it reads, for the freshness words ("GS10", "TB3MS", "EBP", "BAA"). */
+  series_ids: string[];
+  /** The sensitivity slider's range and step, in `unit`. */
+  slider: { min: number; max: number; step: number };
+}
+
+export interface RecessionModelInfo {
+  /** "curve_ebp" (the approved model) or "curve_baa" (the all-FRED version it falls back to). */
+  id: string;
+  /** "10y−3m spread and excess bond premium". */
+  name: string;
+  /** True while the all-FRED version serves because the Board's EBP file is missing, invalid or stale. */
+  fallback: boolean;
+  /** Why the fallback serves, one sentence; null when it does not. */
+  fallback_reason?: string | null;
+  /** "none": fitted unweighted, so its output is a probability. */
+  weighting: string;
+  /** Share of training months in recession, percent. */
+  base_rate: number | null;
+  /** The first training month ("1973-04"). */
+  sample_start: string | null;
+  /** The held-out record of the served fit (one recession hidden at a time), recomputed each generation; null
+   * when it was not computed. */
+  heldout?: { auc: number; brier: number; method: string } | null;
+  features: RecessionFeature[];
+}
+
+/** The NY Fed yield-curve method for the same target month (Estrella–Mishkin probit, NY Fed coefficients). */
+export interface RecessionBenchmark {
+  /** "NY Fed yield-curve method". */
+  name: string;
+  /** Percent, for `target_month`. */
+  probability: number;
+  target_month: string;
+  /** One sentence on how it is computed. */
+  method: string;
+  /** Its monthly history on the model's own months, percent. */
+  series?: DatedValue[] | null;
 }
 
 export interface PricedMetric {
@@ -498,7 +564,8 @@ export interface CreditMetrics {
 
 /* ── Recession sensitivity ─────────────────────────────────────────────── */
 
-export interface RecessionScenarioRequest {
+/** The five-input body the older API scores. */
+export interface RecessionScenarioLegacyRequest {
   yield_curve_bps: number;
   unemployment: number;
   hy_oas_bps: number;
@@ -506,12 +573,21 @@ export interface RecessionScenarioRequest {
   lei: number;
 }
 
+/** The revised body: one value per served feature key, in the feature's own unit. */
+export interface RecessionScenarioInputsRequest {
+  inputs: Record<string, number>;
+}
+
+export type RecessionScenarioRequest = RecessionScenarioLegacyRequest | RecessionScenarioInputsRequest;
+
 export interface RecessionScenarioResult {
   probability: number;
   label: string;
   color: string;
   baseline_prob: number | null;
   delta_pp: number | null;
+  /** Fields of the body the served model does not read (the revised API names them). */
+  ignored_fields?: string[] | null;
 }
 
 /* ── LBO ───────────────────────────────────────────────────────────────── */

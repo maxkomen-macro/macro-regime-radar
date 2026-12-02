@@ -16,6 +16,8 @@ export interface ChartSeries {
   label: string;
   color: string;
   points: { x: string; y: number }[];
+  /** SVG stroke-dasharray for a reference series (e.g. a benchmark drawn beside the main line). */
+  dash?: string;
 }
 
 /** Shaded x-interval (e.g. NBER recession windows). Dates clamp to the
@@ -37,12 +39,15 @@ interface Props {
    * when a hero number 100px away already states "current" — two currents
    * on one screen is the app's documented failure mode. */
   showLast?: boolean;
+  /** A dashed vertical rule at the first plotted point dated on or after `x` (index-mapped on series[0], like the
+   * bands), e.g. where months still ahead begin. Skipped when no point qualifies or it is the first point. */
+  vmarker?: { x: string };
 }
 
 const PAD_X = 6;
 const PAD_Y = 8;
 
-export default function LineChart({ series, height = 170, yFmt = (v) => v.toFixed(2), caption, bands, hlines, showLast = true }: Props) {
+export default function LineChart({ series, height = 170, yFmt = (v) => v.toFixed(2), caption, bands, hlines, showLast = true, vmarker }: Props) {
   const uid = useId();
   // The svg is width:100%, so the viewBox width sets the scale factor for
   // everything authored in user units — in-svg text most of all. A 720-unit
@@ -208,6 +213,26 @@ export default function LineChart({ series, height = 170, yFmt = (v) => v.toFixe
             </g>
           );
         })}
+        {(() => {
+          if (!vmarker) return null;
+          const pts = series[0]?.points ?? [];
+          const i = pts.findIndex((p) => p.x >= vmarker.x);
+          if (pts.length < 2 || i <= 0) return null;
+          const x = PAD_X + (i / (pts.length - 1)) * innerW;
+          return (
+            <line
+              data-role="vmarker"
+              x1={x}
+              x2={x}
+              y1={PAD_Y}
+              y2={PAD_Y + innerH}
+              stroke="var(--line-strong)"
+              strokeWidth="1"
+              strokeDasharray="3 3"
+              vectorEffect="non-scaling-stroke"
+            />
+          );
+        })()}
         {series.map((s, si) => {
           const pts = toXY(s.points);
           if (pts.length < 2) return null;
@@ -221,6 +246,7 @@ export default function LineChart({ series, height = 170, yFmt = (v) => v.toFixe
                 fill="none"
                 stroke={s.color}
                 strokeWidth="1.5"
+                strokeDasharray={s.dash}
                 strokeLinejoin="round"
                 strokeLinecap="round"
                 vectorEffect="non-scaling-stroke"
