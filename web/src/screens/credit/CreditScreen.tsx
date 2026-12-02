@@ -36,7 +36,7 @@ import { Caption, StateNote, capStyle, monoNoteStyle, useHashScroll } from "../s
 import { DisclosureLine } from "../shared/Disclosure";
 import TabHero, { type TabHeroAction } from "../shared/TabHero";
 import SummaryCard, { type StatusStripProps, type SummaryRow } from "../shared/SummaryCard";
-import { CREDIT_GLOW, chartTercile, creditHero, ladderStrip, ratioNormWord, widening, type CreditStatus } from "./hero-copy";
+import { CREDIT_GLOW, chartTercile, creditHero, ladderStrip, ladderStress, ratioNormWord, type CreditStatus } from "./hero-copy";
 import { NBER_BANDS, bandList, bandsInWindow, intersectByDate, sliceWindow, windowExtremes } from "./oas-window";
 import SpreadLinesChart, { type SpreadRule, type SpreadSeries } from "./SpreadLinesChart";
 import SpreadMonitor from "./SpreadMonitor";
@@ -111,7 +111,7 @@ function HeroOasChart({ m, win, onWindow }: { m: CreditMetrics; win: OasWindow; 
   );
   const ext = useMemo(() => windowExtremes(plotted), [plotted]);
   const bands = useMemo(() => (ext ? bandsInWindow(NBER_BANDS, ext.first, ext.last) : []), [ext]);
-  const tercile = chartTercile(m.hy_pct_rank, widening(m));
+  const tercile = chartTercile(m.hy_pct_rank, ladderStress(m));
   const range = ext ? `${fmtMonYr(ext.first)} to ${fmtMonYr(ext.last)}` : "no stored months";
   const ariaLabel = `High-yield and investment-grade option-adjusted spreads, monthly, ${range}; dashed rules at HY 700, HY 400 and IG 150 bps; shaded NBER recessions`;
 

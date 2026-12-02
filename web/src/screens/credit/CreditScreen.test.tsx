@@ -142,10 +142,11 @@ const DEFAULTS: LboDefaults = { fedfunds: 4.33, hy_oas_pct: 2.65, lbo_all_in_rat
 const ERROR_HEADLINE = "Credit metrics unavailable: the data service did not answer. The read resumes when it is back.";
 const LOADING_HEADLINE = "Reading credit spreads…";
 const SUBHEAD = "High yield at 312 bps, the 12th percentile since 1996, with investment grade at 94 bps.";
-// The default fixture widens on the month (HY +6, CCC +29): the softened tight-tercile sentences (site audit #3).
-const TERCILE_TIGHT = "Spreads still sit in the tight third since 1996, but they widened on the month: lenders are pricing more default stress than they were, from a level that leaves little cushion.";
+// The default fixture widens on the month (HY +6, CCC +29) with CCC at 1,042 bps: the softened tight-tercile
+// sentences (site audit #3, Codex S-01).
+const TERCILE_TIGHT = "The index still sits in the tight third since 1996, but spreads widened on the month and CCC is past the 1,000 bps distress line: the stress is in the weakest credits, not the index.";
 const LADDER_SENTENCE = "CCC moved +29 bps in the month, BB -3 bps and B +2 bps.";
-const CHART_TERCILE_TIGHT = "Today's readings sit in the tight third since 1996, though spreads widened on the month.";
+const CHART_TERCILE_TIGHT = "The latest monthly readings sit in the tight third since 1996, though CCC is past its distress line.";
 // Iteration 1 step 5 (G4): two visible sentences; the IG sentence sits behind Details (CAPTION_C10_MORE).
 const CAPTION_C10 = "Option-adjusted spreads: the extra yield corporate bonds pay over Treasuries. High yield sits at 312 bps (3.12pp), the 12th percentile of history since 1996, tighter than 88% of it.";
 const CAPTION_C10_MORE = "Investment grade holds 94 bps, its 18th percentile.";

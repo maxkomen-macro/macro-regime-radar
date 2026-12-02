@@ -9,7 +9,7 @@
  * the mockup's or the baseline's figures.
  */
 import { describe, expect, it } from "vitest";
-import { chartTercile, creditHero, ladderFlags, ladderStrip, widening } from "./hero-copy";
+import { chartTercile, creditHero, ladderFlags, ladderStress, ladderStrip } from "./hero-copy";
 import { ladderFlags as rulesLadderFlags } from "./credit-rules";
 import type { CreditMetrics, DatedValue } from "../../api/types";
 import { fmtBps, ordinal } from "../../lib/format";
@@ -91,13 +91,16 @@ const STRESSED: Partial<CreditMetrics> = { credit_label: "Stressed", hy_oas: 486
 const CRISIS: Partial<CreditMetrics> = { ...STRESSED, credit_label: "Crisis", hy_oas: 812, hy_pct_rank: 96 };
 const TIGHT: Partial<CreditMetrics> = { credit_label: "Tight", hy_oas: 372, ig_oas: 160, tight_count: 3, hy_pct_rank: 41, ...IN_STEP };
 
-/** The default fixture widens on the month (HY +6, CCC +29), so its tight-tercile sentence is the softened one. */
+/** The default fixture widens on the month (HY +6, CCC +29) with CCC past the distress line (1,042 bps), so its
+ * tight-tercile sentence is the softened one that names both (site audit #3, Codex S-01). */
 const TERCILE = {
-  tight: "Spreads still sit in the tight third since 1996, but they widened on the month: lenders are pricing more default stress than they were, from a level that leaves little cushion.",
+  tight: "The index still sits in the tight third since 1996, but spreads widened on the month and CCC is past the 1,000 bps distress line: the stress is in the weakest credits, not the index.",
   mid: "Spreads sit mid-range since 1996: neither stress nor complacency, so credit is not the deciding input for the regime call right now.",
   wide: "Lenders are charging real default risk: spreads in the wide third since 1996 are the credit market's own recession vote and feed the recession model directly.",
 };
 const TERCILE_TIGHT_CALM = "Lenders are pricing little default stress: spreads in the tight third since 1996 leave little cushion, so the risk is asymmetric to widening, not to further tightening.";
+const TERCILE_TIGHT_WIDENED = "Spreads still sit in the tight third since 1996, but they widened on the month: lenders are pricing more default stress than they were, from a level that leaves little cushion.";
+const TERCILE_TIGHT_DISTRESSED = "The index sits in the tight third since 1996, but CCC is past the 1,000 bps distress line: the stress is in the weakest credits, not the index.";
 const LADDER_SENTENCE = "CCC moved +29 bps in the month, BB -3 bps and B +2 bps.";
 const TIGHT_SENTENCE = "Tight here means IG above 150 bps with high yield still at or under 400 bps.";
 const GLOW_AMBER = "rgba(245,181,46,.05)";
@@ -165,25 +168,39 @@ describe("creditHero (checklist 06 C.1)", () => {
     expect(c.ledeText).toBe(`${TERCILE[key]} ${LADDER_SENTENCE}`);
   });
 
-  it("site audit #3: the tight tercile names its since-1996 basis and softens when HY or CCC widened on the month (sign only)", () => {
-    const calm = creditHero(metrics({ hy_1w_change: -2, ccc_1w_change: -4, bb_1w_change: -1, b_1w_change: -2 }));
+  it("site audit #3 / Codex S-01: the tight tercile names its since-1996 basis and softens when HY or CCC widened on the month (sign only) or CCC is at or past the 1,000 bps line (the card's Distressed rule)", () => {
+    const flat = { hy_1w_change: -2, ccc_1w_change: -4, bb_1w_change: -1, b_1w_change: -2 };
+    const calm = creditHero(metrics({ ...flat, ccc_oas: 580 }));
     expect(calm.ledeText.startsWith(TERCILE_TIGHT_CALM)).toBe(true);
-    const hyOnly = creditHero(metrics({ hy_1w_change: 1, ccc_1w_change: -4 }));
-    expect(hyOnly.ledeText.startsWith(TERCILE.tight)).toBe(true);
-    const cccOnly = creditHero(metrics({ hy_1w_change: 0, ccc_1w_change: 3 }));
-    expect(cccOnly.ledeText.startsWith(TERCILE.tight)).toBe(true);
-    const unknown = creditHero(metrics({ hy_1w_change: null, ccc_1w_change: null }));
+    const hyOnly = creditHero(metrics({ hy_1w_change: 1, ccc_1w_change: -4, ccc_oas: 580 }));
+    expect(hyOnly.ledeText.startsWith(TERCILE_TIGHT_WIDENED)).toBe(true);
+    const cccOnly = creditHero(metrics({ hy_1w_change: 0, ccc_1w_change: 3, ccc_oas: 580 }));
+    expect(cccOnly.ledeText.startsWith(TERCILE_TIGHT_WIDENED)).toBe(true);
+    // Codex S-01's probe: rank 20, CCC 1,409 bps, nothing widening: the distress sentence, never "little default stress".
+    const distressed = creditHero(metrics({ ...flat, hy_pct_rank: 20, ccc_oas: 1409 }));
+    expect(distressed.ledeText.startsWith(TERCILE_TIGHT_DISTRESSED)).toBe(true);
+    const atLine = creditHero(metrics({ ...flat, ccc_oas: 1000 }));
+    expect(atLine.ledeText.startsWith(TERCILE_TIGHT_DISTRESSED)).toBe(true);
+    const unknown = creditHero(metrics({ hy_1w_change: null, ccc_1w_change: null, ccc_oas: null }));
     expect(unknown.ledeText.startsWith(TERCILE_TIGHT_CALM)).toBe(true);
-    for (const c of [calm, hyOnly, cccOnly, unknown]) {
+    for (const c of [calm, hyOnly, cccOnly, distressed, atLine, unknown]) {
       expect(c.ledeText).toContain("since 1996");
       expect(c.ledeText).not.toContain("almost no default stress");
     }
-    expect(widening(null)).toBe(false);
-    expect(chartTercile(20, true)).toBe("Today's readings sit in the tight third since 1996, though spreads widened on the month.");
-    expect(chartTercile(20, false)).toBe("Today's readings sit in the tight third since 1996: credit markets price little default stress.");
-    expect(chartTercile(50, true)).toBe("Today's readings sit mid-range since 1996: neither stress nor complacency.");
-    expect(chartTercile(90)).toBe("Today's readings sit in the wide third since 1996: lenders are charging real default risk.");
+    for (const c of [hyOnly, cccOnly, distressed, atLine]) expect(c.ledeText).not.toContain("little default stress");
+    expect(ladderStress(null)).toEqual({ widened: false, distressed: false });
+    expect(ladderStress({ hy_1w_change: 0, ccc_1w_change: 0, ccc_oas: 999.9 })).toEqual({ widened: false, distressed: false });
+    // Codex S-02: monthly observations are "the latest monthly readings", never "today's".
+    const W = { widened: true, distressed: false };
+    const D = { widened: false, distressed: true };
+    expect(chartTercile(20, W)).toBe("The latest monthly readings sit in the tight third since 1996, though spreads widened on the month.");
+    expect(chartTercile(20, D)).toBe("The latest monthly readings sit in the tight third since 1996, though CCC is past its distress line.");
+    expect(chartTercile(20, { widened: true, distressed: true })).toBe("The latest monthly readings sit in the tight third since 1996, though CCC is past its distress line.");
+    expect(chartTercile(20)).toBe("The latest monthly readings sit in the tight third since 1996: credit markets price little default stress.");
+    expect(chartTercile(50, W)).toBe("The latest monthly readings sit mid-range since 1996: neither stress nor complacency.");
+    expect(chartTercile(90)).toBe("The latest monthly readings sit in the wide third since 1996: lenders are charging real default risk.");
     expect(chartTercile(null)).toBeNull();
+    for (const r of [20, 50, 90]) expect(chartTercile(r)).not.toMatch(/today/i);
   });
 
   it("rule 3: no hy_pct_rank omits the tercile sentence, so the lede opens with the ladder sentence", () => {
@@ -214,11 +231,13 @@ describe("creditHero (checklist 06 C.1)", () => {
     expect(noB).toContain("BB -3 bps");
     expect(noB).not.toMatch(/\bB [+-]\d+ bps/);
     const noCcc = creditHero(metrics({ ccc_1w_change: null })).ledeText;
-    expect(noCcc).not.toContain("CCC");
+    // The null CCC rung drops out of the ladder sentence; the tercile sentence may still name CCC's distress line (site audit #3).
+    expect(noCcc).not.toMatch(/CCC moved|CCC [+-]\d+ bps/);
+    expect(noCcc.endsWith("BB -3 bps and B +2 bps in the month.")).toBe(true);
     expect(noCcc).toContain("BB -3 bps");
     expect(noCcc).toMatch(/\bB \+2 bps/);
     const none = creditHero(metrics({ ccc_1w_change: null, bb_1w_change: null, b_1w_change: null }));
-    expect(none.ledeText).toBe(TERCILE.tight); // HY still +6 on the month
+    expect(none.ledeText).toBe(TERCILE.tight); // HY still +6 on the month, CCC still 1,042 bps
     expect(none.ledeText).not.toContain("in the month");
     for (const text of [noBb, noB, noCcc, none.ledeText]) {
       expect(text).not.toContain("null");
