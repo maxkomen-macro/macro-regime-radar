@@ -957,7 +957,15 @@ class QuoteHub:
         if not (math.isfinite(prev) and prev > 0) or self._anchor_for(sym, session) is not None:
             return False
         target = target_session(now or datetime.now(timezone.utc))
-        if session == target:
+        slot = self._anchor_slot(sym, session)
+        if slot is not None:
+            # Codex S-05: a held-back (b) anchor for this session is replaced
+            # where it is kept (the target slot when nothing rotated it past
+            # midnight), so one session never has two anchors.
+            slot[sym] = (prev, session)
+            if slot is self._prev_close:
+                self._prev_close_how[sym] = ("e", 0.0)
+        elif session == target:
             kept = self._prev_close.get(sym)
             if kept is not None and kept[1] < target:
                 self._held_close[sym] = kept

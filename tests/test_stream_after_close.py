@@ -430,6 +430,30 @@ def test_s04_a_backfill_of_a_held_session_settles_its_split_check(monkeypatch):
     assert h._held_close["SYN"] == (102.5, WED) and h.quotes["SYN"]["dc"] == pytest.approx(2.5)
 
 
+def test_s05_a_backfill_replaces_the_sessions_anchor_where_it_is_kept_when_nothing_rotated_it(monkeypatch):
+    """Codex S-05: as S-04, but no row anchors Thursday overnight, so Wednesday's
+    unadjusted 205 is still the target slot's anchor after midnight. The daily-bar
+    close 102.5 must replace it there (not sit beside it in the held slot), so the
+    Wednesday close reads +2.5%, never −48.75%, and one session has one anchor."""
+    clock = {"t": 5_000.0}
+    monkeypatch.setattr(stream.time, "monotonic", lambda: clock["t"])
+    h, splits = _split_night(monkeypatch, ProviderUnavailable("eodhd", "down"))
+    monkeypatch.setattr(stream._market, "previous_close", lambda code, session: {TUE: 200.0, WED: 102.5}[session])
+    asyncio.run(h._backfill_anchors(now=AFTER_MIDNIGHT))
+    h._store_rest_quote(_row("SYN", 105.0625, 105.0, _utc(2026, 12, 2, 21)), delayed=True, now=_utc(2026, 12, 2, 22))
+    assert h.quotes["SYN"]["dc"] is None
+    thu_after_midnight = _utc(2026, 12, 3, 5, 30)
+    clock["t"] += stream.BACKFILL_RETRY_S + 1
+    asyncio.run(h._backfill_anchors(now=thu_after_midnight))
+    assert h._prev_close["SYN"] == (102.5, WED) and h._prev_close_how["SYN"] == ("e", 0.0)
+    assert h._held_close.get("SYN", (None, None))[1] != WED
+    assert ("SYN", WED) not in h._b_unchecked
+    assert h.quotes["SYN"]["dc"] == pytest.approx(2.5)
+    # Thursday's first anchor row moves it to the held slot unchanged.
+    h._store_rest_quote(_row("SYN", 105.0625, 105.0, _utc(2026, 12, 2, 21)), delayed=True, now=thu_after_midnight)
+    assert h._held_close["SYN"] == (102.5, WED) and h.quotes["SYN"]["dc"] == pytest.approx(2.5)
+
+
 def test_review_p2a_an_a_row_confirming_an_unchecked_anchor_prices_the_tick_already_on_the_board(monkeypatch):
     """Independent review P2-a: Tuesday's close 100 anchors Wednesday (rule b), its
     split read fails, a 09:40 tick at 102 waits with no number; then a delayed
