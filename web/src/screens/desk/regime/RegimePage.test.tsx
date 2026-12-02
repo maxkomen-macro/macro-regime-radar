@@ -190,6 +190,20 @@ describe("Regime tab", () => {
     expect(card).toHaveTextContent("What it is: a fitted model — five monthly indicators against NBER recession dates, trained Apr 2003 to Sep 2026; historical scores are in-sample.");
     expect(card.textContent).not.toMatch(/one-in-|over the next year|since 1970|Peak last cycle|Watch/);
   });
+  it("the revised model (plan v2): two inputs each at its own lag, read from the served months, on the 10 / 40 bands", async () => {
+    const revised = { ...regime.recession, score: 0.042, band: "low", band_edges: [0.1, 0.4], probability_month: "2027-01", inputs_through: "2026-10", feature_months: { curve_3m: "2026-01", ebp: "2026-10" }, training: { start: "1973-04", end: "2026-09" } };
+    stubDesk({ "/api/desk/regime": () => served({ recession: revised }) });
+    renderTab();
+    const card = await screen.findByRole("region", { name: /Recession score/ });
+    await waitFor(() => expect(card.querySelector(".rg-rec-line")?.textContent).toBe("4.2%Low."));
+    expect(card).toHaveTextContent("logistic model, two monthly inputs, each at its own lag");
+    expect(card.querySelector(".rg-rec-for")?.textContent).toBe("Scored for Jan\u00a02027 · inputs through Oct\u00a02026");
+    expect(card).toHaveTextContent(/Inputs through\s*Oct\s*read three and twelve months back/);
+    expect(card).toHaveTextContent("What it is: a fitted model — two monthly indicators against NBER recession dates, trained Apr 1973 to Sep 2026; historical scores are in-sample.");
+    const gauge = within(card).getByRole("img", { name: "Recession score 4.2%, low" });
+    expect([...gauge.querySelectorAll(".dk-gauge-track > span[data-tone]")].map((x) => Number(parseFloat((x as HTMLElement).style.width).toFixed(6)))).toEqual([10, 30, 60]);
+    expect(card.textContent).not.toMatch(/five|lagged three months|three-month lag/);
+  });
   it("Elevated is §5's word; without a served training span the box says nothing about one; without a served month, no line", async () => {
     stubDesk({ "/api/desk/regime": () => served({ current: { ...regime.current, print: undefined }, recession: { ...regime.recession, band: "elevated", score: 0.27, training: null } }) });
     renderTab();

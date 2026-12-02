@@ -506,10 +506,10 @@ clause and the sentence that this probability is the recession model's own; the
 "Stress the inputs" and "Read the model card" hash links; the footnote "Logistic model
 on {n} FRED inputs, lagged 3 months • Scored for {Mon YYYY}"; the `Model inputs`
 freshness chip; the note naming the band and its range; the signature visual is the
-semicircle gauge, `ProbabilityGauge`, band arcs on the server's 20 / 40 edges with the
+semicircle gauge, `ProbabilityGauge`, band arcs on the served edges (10 / 40 for the revised model, 20 / 40 on an older API) with the
 words LOW / ELEVATED / HIGH RISK, over the monthly probability line on `LineChart`,
 `ProbabilityHistory`, behind the mono `History window` 24M / Full history Segmented,
-NBER bands shaded and the 20% / 40% rules dashed) beside `SummaryCard
+NBER bands shaded and the served band edges' rules dashed) beside `SummaryCard
 id="recession-summary"` ("Model summary": 12-month probability · 3 months ago ·
 Strongest input · Curve 2s10s · Model vs market · Regime context · Reference
 thresholds, and the strip worded from `stripSummary`, amber at three consecutive

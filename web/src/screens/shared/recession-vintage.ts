@@ -48,3 +48,22 @@ export function vintageOf(m: Pick<RecessionMetrics, "probability_month" | "input
   if (m.model?.features?.length) v.inputs_word = "through";
   return v;
 }
+
+/** The lags, in months before `probability_month`, at which the served inputs are read, distinct and ascending
+ * (`feature_months` on the Desk's recession blocks): [3] for the older model, whose five inputs all come from
+ * one month; [3, 12] for the revised model, which reads each input at its own lag. Null unless the months are
+ * served and none comes after the scored month. */
+export function inputLags(probabilityMonth: string | null | undefined, featureMonths: Record<string, string> | null | undefined): number[] | null {
+  const p = typeof probabilityMonth === "string" ? /^(\d{4})-(\d{2})/.exec(probabilityMonth) : null;
+  const months = featureMonths ? Object.values(featureMonths) : [];
+  if (!p || !months.length) return null;
+  const lags = new Set<number>();
+  for (const m of months) {
+    const f = typeof m === "string" ? /^(\d{4})-(\d{2})/.exec(m) : null;
+    if (!f) return null;
+    const lag = (Number(p[1]) - Number(f[1])) * 12 + (Number(p[2]) - Number(f[2]));
+    if (lag < 0) return null;
+    lags.add(lag);
+  }
+  return [...lags].sort((a, b) => a - b);
+}

@@ -469,7 +469,7 @@ export const SCHEMAS: Readonly<Record<string, Obj>> = {
     }),
     tiles: o({
       regime: regimeTrend,
-      recession: o({ ...recessionScore }),
+      recession: o({ ...recessionScore, feature_months: m("s!") }),
       // §12.1: the served state names the trend; without it the tile says nothing (Codex G1-9).
       trend: o({ state: e(TREND_STATES, { req: true }), above_50: "b?", above_200: "b?", state_since: "s?", cross: o({ kind: e(["golden", "death"], { req: true }), date: "s!" }, { nul: true }), date: "s", freq: "s", source: "s" }),
       vol: o({

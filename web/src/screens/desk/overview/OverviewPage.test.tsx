@@ -80,6 +80,12 @@ describe("Overview words", () => {
     // Across a year, and with a month not served: no sentence is typed.
     expect(recessionLag({ ...rec, probability_month: "2027-01", inputs_through: "2026-10" })).toBe("The recession model reads data from three months earlier, so January's score uses October's readings.");
     expect(recessionLag({ ...rec, inputs_through: undefined })).toBeNull();
+    // Plan v2: the revised model reads each input at its own lag, so the hover names both and the vintage says "through".
+    const revised = { ...rec, probability_month: "2027-01", inputs_through: "2026-10", feature_months: { curve_3m: "2026-01", ebp: "2026-10" } };
+    expect(recessionLag(revised)).toBe("The recession model reads each input at its own lag, three and twelve months earlier, so January's score uses readings up to October.");
+    expect(recessionWords(revised)).toBe("Low · scored for Jan\u00a02027 · inputs through Oct\u00a02026");
+    // The older model's five months are one month: its sentence is unchanged.
+    expect(recessionLag({ ...rec, feature_months: { yield_curve: "2026-05", hy_spread: "2026-05" } })).toBe("The recession model reads data from three months earlier, so August's score uses May's readings.");
     // D6: the served half of the vintage; the band alone with neither month.
     expect(recessionWords({ ...rec, inputs_through: undefined })).toBe("Low · scored for Aug\u00a02026");
     expect(recessionWords({ ...rec, inputs_through: undefined, probability_month: undefined })).toBe("Low");
