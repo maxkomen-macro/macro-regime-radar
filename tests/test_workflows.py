@@ -793,7 +793,7 @@ def test_an_empty_download_also_stops_the_run(tmp_path, name):
 # Without --clobber an upload fails whenever an asset of that name exists, as gh's does.
 # `api repos/.../releases/tags/...` answers "<state> <digest>" for the asset, nothing when it
 # is absent, and fails while api-down exists (once, when the file is not empty). nodigest
-# makes it answer a null digest; appear.bin is copied in as the asset right after a read
+# makes it answer a null digest, starter a partial upload's state; appear.bin is copied in as the asset right after a read
 # that found none (another copy arriving between the read and the retry).
 FAKE_GH = r"""#!/usr/bin/env bash
 T="$FAKE_ROOT"; mkdir -p "$T/remote"
@@ -817,7 +817,8 @@ if [ "$1" = "api" ]; then
   if [ -e "$T/api-down" ]; then [ -s "$T/api-down" ] && rm "$T/api-down"; echo "HTTP 503" >&2; exit 1; fi
   name=$(printf '%s' "$4" | sed -n 's/.*\.name == "\([^"]*\)".*/\1/p')
   if [ -f "$T/remote/$name" ]; then
-    if [ -e "$T/nodigest" ]; then echo "uploaded null"; else echo "uploaded sha256:$(sum "$T/remote/$name" | cut -d' ' -f1)"; fi
+    state=uploaded; [ -e "$T/starter" ] && state=starter
+    if [ -e "$T/nodigest" ]; then echo "$state null"; else echo "$state sha256:$(sum "$T/remote/$name" | cut -d' ' -f1)"; fi
   elif [ -f "$T/appear.bin" ]; then
     mv "$T/appear.bin" "$T/remote/$name"
   fi
@@ -917,6 +918,22 @@ def test_a_copy_that_appears_before_the_retry_is_not_deleted(tmp_path, name, tit
     args = (tmp_path / "fake" / "upload-args").read_text().splitlines()
     assert len(args) == 2 and "--clobber" in args[0].split() and "--clobber" not in args[1].split()
     assert fetched.returncode == 0 and (nxt / "data" / "previous.db").read_bytes() == b"another copy"
+
+
+@pytest.mark.parametrize("name, title", WRITERS)
+def test_a_partial_upload_of_this_file_is_not_taken_for_success(tmp_path, name, title):
+    # Codex round 6: an asset whose upload did not finish (state "starter") carries this file's
+    # name and may carry its digest, but is not a published database. The helper does not call
+    # it success and does not upload over it: the step fails and the asset is left to GitHub.
+    env = _fake_release(tmp_path, ["accept-fail", "ok"], remote={"macro_radar.db": b"old db"})
+    (tmp_path / "fake" / "starter").write_text("")
+    pub = tmp_path / "publish"
+    (pub / "data").mkdir(parents=True)
+    (pub / "data" / "macro_radar.db").write_bytes(b"new validated db")
+    done = _run_in(pub, _step(name, title), env)
+    assert done.returncode != 0
+    assert "leaving it in place" in done.stderr and "starter sha256:" in done.stderr
+    assert _read(tmp_path / "fake" / "uploads") == ["1"]
 
 
 def test_a_blind_retry_would_have_deleted_the_accepted_upload(tmp_path):
