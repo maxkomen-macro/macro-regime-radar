@@ -1085,14 +1085,18 @@ def plan_auto(ctx: Ctx, ledger: dict, registry: dict, now: datetime) -> tuple[Pl
     kind, p, changed = ctx.kind, Plan(), False
     keys = set(expected_keys(kind, now)) | set(ledger["keys"]) | set(registry[kind])
     work = sorted((k for k in keys if key_order(kind, k) >= QUEUE_START), key=lambda k: key_order(kind, k))
+    # Every key, before the walk can stop at a claim or a hold: a recoverable legacy hold skip after
+    # the claimed key would otherwise go unseen, with no chained run to see it (review 3, P3).
+    for k in work:
+        e = ledger["keys"].get(k)
+        if legacy_hold_skip(kind, k, e, registry) and not source_expired(ctx, registry[kind][k], now):
+            p.alarm = True
+            p.log.append(f"{k}: skipped at its hold deadline before skip_reason existed, or by hand; not "
+                         "reopened automatically (owner: resend it, or record its skip_reason)")
     for i, k in enumerate(work):
         e = ledger["keys"].get(k)
         reopened = reopenable(kind, k, e, registry)
         if e is not None and e["state"] in TERMINAL and not reopened:
-            if legacy_hold_skip(kind, k, e, registry) and not source_expired(ctx, registry[kind][k], now):
-                p.alarm = True
-                p.log.append(f"{k}: skipped at its hold deadline before skip_reason existed, or by hand; not "
-                             "reopened automatically (owner: resend it, or record its skip_reason)")
             continue
         if reopened:
             p.log.append(f"{k}: reopened (skipped at its hold deadline; a usable source has arrived since)")

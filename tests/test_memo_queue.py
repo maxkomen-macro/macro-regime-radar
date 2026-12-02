@@ -1605,3 +1605,18 @@ def test_a_pre_fence_run_paused_after_publish_cannot_finalize_once_the_fence_is_
     else:
         old_mq.run_finalize(ctx, "2026-W49")
         assert (old_mq.FINAL / "email.html").exists() and (old_mq.FINAL / "subject.txt").exists()
+
+
+@pytestmark_git
+def test_a_recoverable_legacy_hold_skip_after_the_claimed_week_still_raises_the_alarm(tmp_path, abandoned):
+    # review 3, P3: the walk returned at W50's claim with alarm and more both False, so a later
+    # note-only W51 skip with a usable source scheduled no follow-up and could expire unseen
+    legacy = {**mq.new_entry(), "state": "skipped", "note": mq.HOLD_SKIP_NOTE}
+    repo, api = _weekly_repo(tmp_path, {"2026-W47": SENT, "2026-W48": OWNER_SKIP, "2026-W49": OWNER_SKIP,
+                                        "2026-W51": legacy},
+                             {"2026-W50": _src_at(43, utc(2026, 12, 21, 1, 0), "2026-12-11"),
+                              "2026-W51": _src_at(44, utc(2026, 12, 21, 2, 0), "2026-12-18")})
+    p = mq.run_plan(_ctx(repo, api, utc(2026, 12, 21, 3, 0), kind="weekly"), "w", "")
+    assert p.go and p.key == "2026-W50"
+    assert p.alarm and any(x.startswith("2026-W51:") and "not reopened automatically" in x for x in p.log)
+    assert repo.ledger()["keys"]["2026-W51"] == legacy                # still never reopened
