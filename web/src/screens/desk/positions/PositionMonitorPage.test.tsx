@@ -42,6 +42,21 @@ function renderTab(route = "/desk/position-monitor?new=1") {
 const stored = (): unknown[] => JSON.parse(localStorage.getItem(POSITIONS_KEY) ?? "[]") as unknown[];
 const seed = (list: unknown[]) => localStorage.setItem(POSITIONS_KEY, JSON.stringify(list));
 
+/**
+ * The fixture's closes (Aug 27, Sep 10, Sep 14) are dated, and the strip counts
+ * the last 90 days from the clock: a test that counts them runs on the
+ * fixture's own session (Sep 22, 2026), not on today's date.
+ */
+const FIXTURE_NOW = new Date("2026-09-22T21:00:00Z");
+async function onFixtureSession(body: () => Promise<void>) {
+  vi.useFakeTimers({ toFake: ["Date"], now: FIXTURE_NOW });
+  try {
+    await body();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 /** The three gate answers, typed. */
 function answer(variant = "The market thinks a, I think b, because c.", preMortem = "It lost money because d.") {
   fireEvent.change(screen.getByLabelText(/Variant view/), { target: { value: variant } });
@@ -357,44 +372,48 @@ describe("Position Monitor tab", () => {
   });
 
   it("the monitor: sorted by room, manual rows last by id, a row opens to its gate text, and ?open= opens one", async () => {
-    seed(RECORDS);
-    renderTab("/desk/position-monitor?open=2s10s-steepener");
-    const mon = await screen.findByRole("region", { name: /Monitored/ });
-    await waitFor(() => expect(mon).toHaveTextContent("40% room · 10 bp to level"));
-    expect(within(mon).getAllByTestId("dk-mon-row").map((r) => r.getAttribute("data-id"))).toEqual(["2s10s-steepener", "ai-infra-hedged", "ndx-vs-spx"]);
-    expect(mon).toHaveTextContent("2s10s below +15 bp · now +25 bp");
-    // DV01 (DV01_SPEC.md §7): the placeholder is replaced by the proxy, from the served 2y and 10y (Sep 22).
-    expect(mon).toHaveTextContent(/2% NAV ref\. leg · DV01 \+0\.0016% NAV\/bp of spread \(proxy\) · \d+ of 20 trading days · opened Sep 2/);
-    expect(mon).toHaveTextContent("TODO(Max): the variant view for 2s10s steepener");
-    expect(within(mon).getByRole("link", { name: "Open the study behind it →" })).toHaveAttribute("href", "/desk/event-study?shock=curve_2s10s&window=20&move=up2s&while=none&target=spx&horizon=20");
-    expect(within(mon).queryByRole("link", { name: /Price a hedge/ })).toBeNull();
-    // DV01_SPEC.md §7: a spread (the 2s10s) is held, so the sum of saved sizes is not called an allocation.
-    expect(mon).toHaveTextContent("12% NAV in saved sizes (a spread counts its reference leg), 3 positions");
-    fireEvent.click(within(within(mon).getAllByTestId("dk-mon-row")[2]).getAllByRole("button")[0]);
-    await waitFor(() => expect(mon).toHaveTextContent("TODO(Max): the variant view for Long NDX vs SPX"));
-    expect(mon).toHaveTextContent("NDX gives back 3.4% against SPX from entry");
-    expect(mon).toHaveTextContent("Monitored by hand: close it when the level is reached.");
-    expect(screen.getByRole("region", { name: "Closed in the last 90 days" })).toHaveTextContent(/Falsified on level\s*2\s*Expired at horizon\s*1\s*Pre-mortem was right\s*1 of 2/);
+    await onFixtureSession(async () => {
+      seed(RECORDS);
+      renderTab("/desk/position-monitor?open=2s10s-steepener");
+      const mon = await screen.findByRole("region", { name: /Monitored/ });
+      await waitFor(() => expect(mon).toHaveTextContent("40% room · 10 bp to level"));
+      expect(within(mon).getAllByTestId("dk-mon-row").map((r) => r.getAttribute("data-id"))).toEqual(["2s10s-steepener", "ai-infra-hedged", "ndx-vs-spx"]);
+      expect(mon).toHaveTextContent("2s10s below +15 bp · now +25 bp");
+      // DV01 (DV01_SPEC.md §7): the placeholder is replaced by the proxy, from the served 2y and 10y (Sep 22).
+      expect(mon).toHaveTextContent(/2% NAV ref\. leg · DV01 \+0\.0016% NAV\/bp of spread \(proxy\) · \d+ of 20 trading days · opened Sep 2/);
+      expect(mon).toHaveTextContent("TODO(Max): the variant view for 2s10s steepener");
+      expect(within(mon).getByRole("link", { name: "Open the study behind it →" })).toHaveAttribute("href", "/desk/event-study?shock=curve_2s10s&window=20&move=up2s&while=none&target=spx&horizon=20");
+      expect(within(mon).queryByRole("link", { name: /Price a hedge/ })).toBeNull();
+      // DV01_SPEC.md §7: a spread (the 2s10s) is held, so the sum of saved sizes is not called an allocation.
+      expect(mon).toHaveTextContent("12% NAV in saved sizes (a spread counts its reference leg), 3 positions");
+      fireEvent.click(within(within(mon).getAllByTestId("dk-mon-row")[2]).getAllByRole("button")[0]);
+      await waitFor(() => expect(mon).toHaveTextContent("TODO(Max): the variant view for Long NDX vs SPX"));
+      expect(mon).toHaveTextContent("NDX gives back 3.4% against SPX from entry");
+      expect(mon).toHaveTextContent("Monitored by hand: close it when the level is reached.");
+      expect(screen.getByRole("region", { name: "Closed in the last 90 days" })).toHaveTextContent(/Falsified on level\s*2\s*Expired at horizon\s*1\s*Pre-mortem was right\s*1 of 2/);
+    });
   });
 
   it("Close… stores an explicit close and the pre-mortem judged; the row leaves the monitor for the strip", async () => {
-    seed(RECORDS);
-    renderTab("/desk/position-monitor?open=ndx-vs-spx");
-    const mon = await screen.findByRole("region", { name: /Monitored/ });
-    fireEvent.click(await within(mon).findByRole("button", { name: "Close…" }));
-    const close = within(mon).getByRole("group", { name: "Close as" });
-    // §14.13 (the merge review): no disabled Close position; it shows once a close type is picked.
-    expect(within(close).queryByRole("button", { name: "Close position" })).toBeNull();
-    expect(close).toHaveTextContent("Pick how it closed to close it.");
-    expect(close.querySelectorAll("button:disabled")).toHaveLength(0);
-    fireEvent.click(within(close).getByRole("button", { name: "Expired at horizon" }));
-    expect(close).not.toHaveTextContent("Pick how it closed to close it.");
-    fireEvent.click(within(close).getByRole("button", { name: "Yes" }));
-    fireEvent.click(within(close).getByRole("button", { name: "Close position" }));
-    await waitFor(() => expect(within(mon).getAllByTestId("dk-mon-row").map((r) => r.getAttribute("data-id"))).toEqual(["2s10s-steepener", "ai-infra-hedged"]));
-    expect(screen.getByRole("region", { name: "Closed in the last 90 days" })).toHaveTextContent(/Expired at horizon\s*2\s*Pre-mortem was right\s*2 of 3/);
-    const ndx = (stored() as PositionRecord[]).find((p) => p.id === "ndx-vs-spx")!;
-    expect(ndx.closes).toEqual([{ type: "expired", ts: expect.any(String), premortem_right: true }]);
+    await onFixtureSession(async () => {
+      seed(RECORDS);
+      renderTab("/desk/position-monitor?open=ndx-vs-spx");
+      const mon = await screen.findByRole("region", { name: /Monitored/ });
+      fireEvent.click(await within(mon).findByRole("button", { name: "Close…" }));
+      const close = within(mon).getByRole("group", { name: "Close as" });
+      // §14.13 (the merge review): no disabled Close position; it shows once a close type is picked.
+      expect(within(close).queryByRole("button", { name: "Close position" })).toBeNull();
+      expect(close).toHaveTextContent("Pick how it closed to close it.");
+      expect(close.querySelectorAll("button:disabled")).toHaveLength(0);
+      fireEvent.click(within(close).getByRole("button", { name: "Expired at horizon" }));
+      expect(close).not.toHaveTextContent("Pick how it closed to close it.");
+      fireEvent.click(within(close).getByRole("button", { name: "Yes" }));
+      fireEvent.click(within(close).getByRole("button", { name: "Close position" }));
+      await waitFor(() => expect(within(mon).getAllByTestId("dk-mon-row").map((r) => r.getAttribute("data-id"))).toEqual(["2s10s-steepener", "ai-infra-hedged"]));
+      expect(screen.getByRole("region", { name: "Closed in the last 90 days" })).toHaveTextContent(/Expired at horizon\s*2\s*Pre-mortem was right\s*2 of 3/);
+      const ndx = (stored() as PositionRecord[]).find((p) => p.id === "ndx-vs-spx")!;
+      expect(ndx.closes).toEqual([{ type: "expired", ts: expect.any(String), premortem_right: true }]);
+    });
   });
 
   it("a close the browser does not keep says so on the Monitored card, with the form closed (Codex merge review)", async () => {

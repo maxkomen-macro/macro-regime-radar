@@ -194,7 +194,7 @@ const MODEL_CARD_VALUES = [
 ];
 const DISCLOSURE_LINE =
   "A statistical estimate, not a forecast of any specific date · model trained in-process from stored FRED series each session (no saved artifact) · inputs are lagged three months before scoring and sensitivity rescoring uses the same fitted coefficients · the probability is the recession model's own, a different number from the regime classifier's Recession Risk odds in the header.";
-const IDS_IN_ORDER = ["recession-hero", "recession-summary", "model", "curve", "sensitivity", "transparency"];
+const IDS_IN_ORDER = ["recession-hero", "recession-summary", "reading", "model", "curve", "sensitivity", "transparency"];
 const BANNED_CARD_WORDS = ["Push on odds", "Threshold proximity", "Last alert", "Trips"];
 
 /* ── routes ──────────────────────────────────────────────────────────────── */
@@ -923,9 +923,10 @@ describe("RecessionScreen (checklist 07 E.1)", () => {
     expect(text(tile)).toContain("A one-σ rise in HY credit spread adds 2.58 to the");
     expect(text(tile)).toContain(COEF_CAPTION_TAIL);
     // G4: the third sentence sits behind Details on the same tile.
-    expect(text(tile)).not.toContain("Unemployment enters negative");
+    expect(text(tile)).not.toContain("Unemployment's negative sign");
     fireEvent.click(within(tile).getByRole("button", { name: /Details/ }));
-    expect(text(tile)).toContain("Unemployment enters negative because it co-moves with the credit and curve terms");
+    expect(text(tile)).toContain("Unemployment's negative sign is a feature of this fit, not an economic finding");
+    expect(text(tile)).toContain("accounts for much of its size");
     expect(text(tile)).not.toContain("Orange bars");
     expect(within(tile).getByRole("button", { name: "log-odds" })).toHaveClass("jargon");
   });
@@ -985,6 +986,40 @@ describe("RecessionScreen (checklist 07 E.1)", () => {
     expect(text(tile)).not.toContain("null");
   });
 
+  it("#reading: three tiles say the number is a class-balanced score, which months the headline and the sliders read, and the two-recession sample, from served fields only", async () => {
+    stubFetch(
+      routes({}, () =>
+        recessionFixture({
+          probability_month: "2026-09",
+          inputs_through: "2026-06",
+          current_input_months: { yield_curve: "2026-09", hy_spread: "2026-09", lei_proxy: "2026-09", unemployment: "2026-08", indpro_yoy: "2026-08" },
+        }),
+      ),
+    );
+    renderRecession();
+    await awaitHero();
+    const section = await awaitSection("reading");
+    expect(section.tagName).toBe("SECTION");
+    expect(within(section).getByRole("heading", { level: 2 })).toHaveTextContent("How to read this score");
+    const tiles = [...section.querySelectorAll<HTMLElement>("[data-reading]")];
+    expect(tiles.map((t) => t.getAttribute("data-reading"))).toEqual(["score", "months", "sample"]);
+    expect(tiles.map((t) => text(t.querySelector("h3")))).toEqual(["A model score, not a calibrated probability", "Which months it reads", "A small sample"]);
+    expect(text(tiles[0])).toContain("across its training months the score averages far above the 7% of months that were recessions.");
+    expect(text(tiles[0])).toContain("Read it as relative risk against the model's own history, not as the chance of a recession.");
+    expect(text(tiles[1])).toContain("The headline is the score for Sep 2026, built from Jun 2026 inputs: every input is lagged three months.");
+    expect(text(tiles[1])).toContain(
+      "The Sensitivity sliders start from the newest readings (market data from Sep 2026 and economic data from Aug 2026), so the two figures can differ, mostly because the inputs have moved since Jun 2026.",
+    );
+    expect(text(tiles[2])).toContain("Trained on Apr 2003 to Sep 2026: 281 months, 20 of them in recession, from two recessions (2008–09, 2020).");
+    // G4: two sentences visible; the sign sentences sit behind Details.
+    expect(text(tiles[2])).not.toContain("feature of this fit");
+    fireEvent.click(within(tiles[2]).getByRole("button", { name: /Details/ }));
+    expect(text(tiles[2])).toContain("Unemployment's negative sign is a feature of this fit, not an economic finding");
+    expect(text(tiles[2])).toContain("The yield curve's positive sign (a steeper curve raising the score) runs against the usual inverted-curve signal and is not robust");
+    // Copy only: the section prints no percentage of its own besides the served share and the band edges.
+    expect(text(section)).not.toMatch(/\d+\.\d%/);
+  });
+
   it("#transparency: the model card dl carries the six rows in order with the served values and no Last refit", async () => {
     renderRecession();
     await awaitHero();
@@ -1013,7 +1048,7 @@ describe("RecessionScreen (checklist 07 E.1)", () => {
     for (let i = 1; i < els.length; i++) {
       expect((els[i - 1] as HTMLElement).compareDocumentPosition(els[i] as HTMLElement) & Node.DOCUMENT_POSITION_FOLLOWING, `${IDS_IN_ORDER[i - 1]} before ${IDS_IN_ORDER[i]}`).toBeTruthy();
     }
-    for (const id of ["model", "curve", "transparency"]) expect((byId(id) as HTMLElement).tagName, id).toBe("SECTION");
+    for (const id of ["reading", "model", "curve", "transparency"]) expect((byId(id) as HTMLElement).tagName, id).toBe("SECTION");
     expect(document.querySelectorAll("h1")).toHaveLength(1);
     const line = main().querySelector("p.mrr-disclosure-line") as HTMLElement;
     expect(line).not.toBeNull();
@@ -1041,7 +1076,7 @@ describe("RecessionScreen (checklist 07 E.1)", () => {
     expect(stripTitle(link)).toBe("Reading the recession model…");
     expect(stripDetail(link)).toBe("Opens the model inputs");
     expect(text(summary())).toContain(LOADING_ROW);
-    for (const id of ["model", "curve", "transparency"]) {
+    for (const id of ["reading", "model", "curve", "transparency"]) {
       const section = await awaitSection(id);
       expect(within(section).getByRole("heading", { level: 2 }), id).toBeInTheDocument();
       expect(text(section), id).toContain(STATE_LOADING);
@@ -1068,7 +1103,7 @@ describe("RecessionScreen (checklist 07 E.1)", () => {
     expect(stripTitle(link)).toBe("Recession model unavailable");
     expect(stripDetail(link)).toBe("The data service did not answer");
     expect(text(summary())).toContain(STATE_ERROR);
-    for (const id of ["model", "curve", "transparency"]) {
+    for (const id of ["reading", "model", "curve", "transparency"]) {
       const section = await awaitSection(id);
       expect(text(section), id).toContain(ERROR_HEADLINE);
     }

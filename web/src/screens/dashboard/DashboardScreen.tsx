@@ -333,13 +333,32 @@ export default function DashboardScreen() {
           ? `Switched from ${streak.prev} in ${fmtMonYr(streak.since)} · ${streak.n} month${streak.n === 1 ? "" : "s"} in`
           : `${streak.n} month${streak.n === 1 ? "" : "s"} unchanged`;
 
-    const watchText = watching.length
-      ? watching
-          .map((s) => `${SIGNALS_META[s.signal_name]?.display ?? s.signal_name} (${Math.round(s.distance_pct ?? 0)}% of trigger)`)
-          .join(" · ")
+    // Site audit 2026-12-01 #2: the row once read "Triggered: VIX spike (73%
+    // of trigger)" while VIX sat in Watch and Inflation pressure, the signal
+    // actually over its threshold, went unnamed. A triggered row names every
+    // triggered signal with its stored print and threshold, then any Watch
+    // signals under their own "Watch:" tag; with no signals on hand it says
+    // so instead of reporting them clear.
+    const watchItems = watching
+      .map((s) => `${SIGNALS_META[s.signal_name]?.display ?? s.signal_name} (${Math.round(s.distance_pct ?? 0)}% of trigger)`)
+      .join(" · ");
+    const triggeredItems = triggered.map((s) => {
+      const meta = SIGNALS_META[s.signal_name];
+      if (!meta) return s.signal_name;
+      const versus = s.threshold != null && s.direction ? `, ${s.direction} ${meta.format(s.threshold)}` : "";
+      return `${meta.display} (${meta.format(s.value)}${versus})`;
+    });
+    const watchText: ReactNode = !signals.data
+      ? signals.isError
+        ? <StateNote error missing={MISSING_ROW} />
+        : <StateNote loading />
       : triggered.length
-        ? `${triggered.length} triggered`
-        : "All five signals clear";
+        ? `${triggeredItems.join(" · ")}${watching.length ? ` · Watch: ${watchItems}` : ""}`
+        : watching.length
+          ? watchItems
+          : reporting.length
+            ? `All ${reporting.length} signals clear`
+            : "No signal prints on file";
 
     const invalidates = `CPI > ${thr("cpi_hot")}% YoY · 2s10s < ${thr("yield_curve_inversion")}% · VIX > ${thr("vix_spike", 0)}`;
 
@@ -383,7 +402,7 @@ export default function DashboardScreen() {
         label: triggered.length ? "Triggered" : "Watch",
         value: watchText,
         prose: true,
-        tone: triggered.length ? "var(--neg-text)" : watching.length ? "var(--amber)" : "var(--pos)",
+        tone: !signals.data || !reporting.length ? undefined : triggered.length ? "var(--neg-text)" : watching.length ? "var(--amber)" : "var(--pos)",
       },
       { id: "invalidates", label: "Invalidates", value: invalidates },
       ...(recession.data?.recession_prob != null

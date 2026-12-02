@@ -910,12 +910,12 @@ MEMO_HANDOFF_CS2 = {
     },
     "Upload this attempt's memo metadata": {
         "name": "Upload this attempt's memo metadata", "id": "meta_upload", "if": "steps.memo_meta.outcome == 'success'",
-        "continue-on-error": True, "uses": "actions/upload-artifact@v4",
+        "continue-on-error": True, "uses": "actions/upload-artifact@v6",
         "with": {"name": "validated-meta-${{ github.run_attempt }}", "path": "validated-meta/", "retention-days": 45},
     },
     "Upload the validated snapshot as a run artifact": {
         "name": "Upload the validated snapshot as a run artifact", "id": "db_upload", "if": "steps.memo_meta.outcome == 'success'",
-        "uses": "actions/upload-artifact@v4",
+        "uses": "actions/upload-artifact@v6",
         "with": {"name": "validated-db", "path": "validated/", "retention-days": 3},
     },
     "Record memo sources": {
