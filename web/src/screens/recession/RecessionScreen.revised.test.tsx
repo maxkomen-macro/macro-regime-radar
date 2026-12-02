@@ -15,7 +15,7 @@ import { renderWithProviders, stubFetch } from "../../test/utils";
 import { bandEdges, bandRange, featureLabel, fmtFeatureValue, heroCopy, inputMonthWords } from "./recession-copy";
 import { readingTiles } from "./reading-copy";
 import { benchmarkOn, firstAhead } from "./ProbabilityHistory";
-import { trainingWords } from "../methodology/MethodologyScreen";
+import { RecessionBandLegend, revisedRecessionWords, trainingWords } from "../methodology/MethodologyScreen";
 
 const NOW = new Date("2026-12-02T15:00:00Z");
 const ROUTE = "/app/recession";
@@ -254,6 +254,17 @@ describe("Recession page against the revised API", () => {
     await awaitHero();
     expect(text(byId("transparency"))).not.toMatch(/Unemployment and industrial production were tested/);
     expect(trainingWords({ ...revised(), training_window: null, training_n: 0 })).toBe("");
+  });
+
+  it("Methodology: the band legend reads the served edges, and the benchmark's month is claimed only when it matches (Codex S-07, S-08)", async () => {
+    expect(revisedRecessionWords(revised())).toContain("is shown beside it for the same month.");
+    const other = revisedRecessionWords(revised({ benchmark: { ...revised().benchmark!, target_month: "2026-12" } }));
+    expect(other).toContain("is shown beside it for Dec 2026.");
+    expect(other).not.toContain("same month");
+    renderWithProviders(<RecessionBandLegend edges={bandEdges(revised())} />);
+    expect(document.body.textContent).toContain("< 10%");
+    expect(document.body.textContent).toContain("10–40%");
+    expect(document.body.textContent).toContain("≥ 40%");
   });
 
   it("says unweighted in the disclosure only when the served model is (verifier F2)", async () => {

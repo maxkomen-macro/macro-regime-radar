@@ -180,7 +180,23 @@ export function revisedRecessionWords(m: RecessionMetrics | undefined): string |
   const weighting = info.weighting === "none" ? "fitted unweighted, so its output is a probability" : "fitted on NBER recession months";
   const edges = bandEdges(m);
   const fallback = info.fallback ? ` ${info.fallback_reason ?? "The all-FRED version of the model is serving."}` : "";
-  return `A logistic regression on NBER recession months: the probability that the US is in recession in a month, from ${lags}, ${weighting} (sources: ${sources}). Bands: Low under ${edges[0]}%, Elevated ${edges[0]} to ${edges[1]}%, High ${edges[1]}% and above.${m?.benchmark ? ` The ${m.benchmark.name} is shown beside it for the same month.` : ""}${fallback}`;
+  // Codex S-08: "for the same month" only when the served months agree.
+  const b = m?.benchmark;
+  const sameMonth = b?.target_month != null && m?.probability_month != null && b.target_month.slice(0, 7) === m.probability_month.slice(0, 7);
+  const bench = b ? ` The ${b.name} is shown beside it${sameMonth ? " for the same month" : b.target_month ? ` for ${fmtMonYr(b.target_month.slice(0, 7))}` : ""}.` : "";
+  return `A logistic regression on NBER recession months: the probability that the US is in recession in a month, from ${lags}, ${weighting} (sources: ${sources}). Bands: Low under ${edges[0]}%, Elevated ${edges[0]} to ${edges[1]}%, High ${edges[1]}% and above.${bench}${fallback}`;
+}
+
+/** Codex S-07: the recession-odds legend on the served band edges (10 / 40 for the revised model, 20 / 40 on an
+ * older API, `bandEdges`). */
+export function RecessionBandLegend({ edges }: { edges: readonly [number, number] }) {
+  return (
+    <>
+      <LegendRow swatch="var(--pos)" label={`< ${edges[0]}%`} detail="Low Risk" />
+      <LegendRow swatch="var(--warn-hot)" label={`${edges[0]}–${edges[1]}%`} detail="Elevated" />
+      <LegendRow swatch="var(--neg)" label={`≥ ${edges[1]}%`} detail="High Risk: gauge arc, badge, and this legend share one palette" />
+    </>
+  );
 }
 
 function ModuleLink({ to, children }: { to: string; children: React.ReactNode }) {
@@ -194,6 +210,7 @@ function ModuleLink({ to, children }: { to: string; children: React.ReactNode })
 export default function MethodologyScreen() {
   const signals = useSignalsLatest();
   const recession = useRecessionProbability();
+  const recEdges = bandEdges(recession.data);
   const report = useFreshReport();
   const { isNarrow, bp, shellCompact } = useBreakpoint();
   const twoUp = isNarrow ? "minmax(0,1fr)" : "repeat(2,minmax(0,1fr))";
@@ -554,9 +571,7 @@ export default function MethodologyScreen() {
             <Card>
               <div style={eyebrowStyle}>Recession-odds bands</div>
               <div style={{ display: "grid", gap: 6, marginTop: 8 }}>
-                <LegendRow swatch="var(--pos)" label="< 20%" detail="Low Risk" />
-                <LegendRow swatch="var(--warn-hot)" label="20–40%" detail="Elevated" />
-                <LegendRow swatch="var(--neg)" label="≥ 40%" detail="High Risk: gauge arc, badge, and this legend share one palette" />
+                <RecessionBandLegend edges={recEdges} />
               </div>
             </Card>
             <Card>

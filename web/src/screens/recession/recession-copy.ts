@@ -62,7 +62,7 @@ export const LEGACY_BAND_EDGES: readonly [number, number] = [20, 40];
  * that are not two increasing percents inside 0 to 100). Never derived from the number. */
 export function bandEdges(m: Pick<RecessionMetrics, "band_edges"> | null | undefined): readonly [number, number] {
   const e = m?.band_edges;
-  if (Array.isArray(e) && e.length === 2 && e.every((v) => typeof v === "number" && Number.isFinite(v)) && e[0] > 0 && e[0] < e[1] && e[1] < 100) {
+  if (Array.isArray(e) && e.length === 2 && e.every((v) => typeof v === "number" && Number.isFinite(v)) && e[0] >= 1 && e[0] < e[1] && e[1] < 100) {
     return [e[0], e[1]];
   }
   return LEGACY_BAND_EDGES;
