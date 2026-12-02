@@ -312,6 +312,27 @@
       "state": "sent",
       "tries": 1,
       "updated_at": "2026-12-01T00:15:22Z"
+    },
+    "2026-12-01": {
+      "memo_run_id": 46847900582,
+      "note": "",
+      "output_artifact": "memo-outcome-daily-2026-12-01-46847900582-1",
+      "overrides": [],
+      "paid_generation": null,
+      "run_attempt": 1,
+      "source": {
+        "db_sha256": "7cb9aa7adc6c4436a6ccfad552dccfa1006d64c2953ca0e54cbe10aab6870a83",
+        "origin_attempt": 1,
+        "origin_run_id": 46847219072,
+        "pin_session": "2026-12-01",
+        "reason": null,
+        "state": "source",
+        "validated_at": "2026-12-02T09:06:33Z",
+        "validation_sha256": "363c1cc8936eb057ece6543ebcf9960732e5281e9d8279a29d805db782763008"
+      },
+      "state": "attempt",
+      "tries": 1,
+      "updated_at": "2026-12-02T09:09:48Z"
     }
   },
   "kind": "daily",
