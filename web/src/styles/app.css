@@ -2229,6 +2229,11 @@ button.mrr-mover:hover {
   grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
   gap: var(--gap-col);
 }
+.mrr-rec-reading {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--gap-tile);
+}
 .mrr-rec-sens {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -2634,7 +2639,8 @@ button.mrr-mover:hover {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .mrr-rec-curve,
-  .mrr-rec-bottom {
+  .mrr-rec-bottom,
+  .mrr-rec-reading {
     grid-template-columns: minmax(0, 1fr);
   }
   .mrr-news-body {
