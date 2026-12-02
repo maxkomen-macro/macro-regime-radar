@@ -334,12 +334,12 @@
         "validated_at": "2026-12-02T09:06:33Z",
         "validation_sha256": "363c1cc8936eb057ece6543ebcf9960732e5281e9d8279a29d805db782763008"
       },
-      "state": "attempt",
+      "state": "sending",
       "tries": 1,
-      "updated_at": "2026-12-02T09:09:48Z"
+      "updated_at": "2026-12-02T09:10:09Z"
     }
   },
   "kind": "daily",
-  "published": "2026-11-30",
+  "published": "2026-12-01",
   "version": 1
 }
