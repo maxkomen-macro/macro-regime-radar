@@ -104,6 +104,18 @@ def _bump_hy_oas(path: Path, delta_pct: float) -> float:
     return v + delta_pct
 
 
+def _bump_recession_credit(path: Path, delta_pct: float) -> None:
+    """Move the newest stored month of both credit inputs the recession model can read (the Board's premium and
+    BAA, plan v2): whichever version serves, its credit input is that newest month."""
+    c = sqlite3.connect(path)
+    for sid in ("EBP", "BAA"):
+        row = c.execute("SELECT date, value FROM raw_series WHERE series_id=? ORDER BY date DESC LIMIT 1", (sid,)).fetchone()
+        if row:
+            c.execute("UPDATE raw_series SET value = ? WHERE series_id=? AND date = ?", (row[1] + delta_pct, sid, row[0]))
+    c.commit()
+    c.close()
+
+
 @pytest.fixture()
 def scratch(tmp_path, monkeypatch):
     """The API pointed at a scratch copy (A); B is a changed copy ready to swap in."""
@@ -111,6 +123,7 @@ def scratch(tmp_path, monkeypatch):
     _seed_asset_prices(a)
     b = _copy(a, tmp_path / "incoming.db")
     _bump_hy_oas(b, 0.5)
+    _bump_recession_credit(b, 0.25)
     monkeypatch.setattr(db, "DB_PATH", a)
     db.reset_connections_for_tests()
     yield a, b
@@ -255,7 +268,9 @@ def test_every_derived_result_is_rebuilt_after_a_swap(serving_worker, scratch, m
     hy_b = _hy_oas_latest(a)
     assert abs(hy_b - hy_a - 0.5) < 1e-9
     assert w.result("credit") != credit_a
-    assert w.result("recession")["current_inputs"]["hy_oas"] != rec_a["current_inputs"]["hy_oas"]
+    # plan v2: the recession model reads a credit input (the premium, or Baa−10y in its fallback), moved in B
+    credit = next(k for k in rec_a["current_inputs"] if k != "curve_3m")
+    assert w.result("recession")["current_inputs"][credit] != rec_a["current_inputs"][credit]
     assert abs(w.result("lbo_defaults")["hy_oas_pct"] - lbo_a["hy_oas_pct"] - 0.5) < 1e-6
     # the assistant's view moved with the new generation, still without a request computing it
     view_b = chat_mod._recession_model_view()
@@ -378,7 +393,8 @@ def test_handlers_never_compute_on_the_request_path(serving_worker, scratch, mon
     client = TestClient(app, raise_server_exceptions=False)
     for path in WORKER_SERVED:
         assert client.get(path).status_code == 200, path
-    assert client.post("/api/recession/scenario", json={"yield_curve_bps": 50, "unemployment": 4.3, "hy_oas_bps": 300, "indpro_yoy": 1.0, "lei": 0.2}).status_code == 200
+    feats = client.get("/api/recession/probability").json()["model"]["features"]
+    assert client.post("/api/recession/scenario", json={"inputs": {f["key"]: f["value"] for f in feats}}).status_code == 200
     assert len(calls) == during_build, f"a handler computed on the request path: {calls[during_build:]}"
     assert w.compute_threads == {w.thread_name}
 

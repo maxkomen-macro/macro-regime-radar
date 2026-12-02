@@ -2,11 +2,44 @@
 src/analytics/recession.py
 Standalone recession risk analytics module.
 NO imports from src.config — defines own DB_PATH to avoid FRED_API_KEY requirement.
+
+The model (recession model revision, plan v2, approved by the owner 2026-12-02)
+------------------------------------------------------------------------------
+A logistic regression (StandardScaler, C=1, unweighted, so its output is a
+probability) of the NBER recession indicator (FRED USREC) in target month T on
+two inputs, each read at its own lag:
+
+* the 10y−3m Treasury spread at T−12: FRED GS10 minus TB3MS converted from the
+  discount basis to a bond-equivalent yield, both monthly averages (the NY Fed's
+  definition of the spread);
+* the excess bond premium at T−3 (Gilchrist–Zakrajšek, the Federal Reserve
+  Board's CSV, stored by src/fetch_ebp.py as raw_series "EBP").
+
+Training months are target months from 1973-04 (the premium starts 1973-01)
+through the newest stored USREC month. Every month is scored from 1973-04 to
+the newest month whose inputs are stored (T = newest premium month + 3), so the
+headline is the probability for a month ahead of today, and the served series
+runs to it.
+
+When the Board's file is not stored, fails a check, starts after 1973-01 or is
+more than EBP_MAX_LAG_MONTHS behind the current month, the all-FRED version
+serves in its place: the same spread at T−12 and Moody's Baa minus GS10
+(Baa−10y) at T−3, and the served `model` block says so and why. Without the
+spread's or the target's history no model is fitted (the API answers 404 and
+the page says the model has no data); no other source is substituted.
+
+Beside the model it serves the NY Fed's yield-curve probit for the same months
+(published coefficients, the same spread at T−12) as a benchmark, and a
+held-out record of the served fit (each recession hidden in turn with 24
+months either side, the remaining months in five-year blocks), recomputed
+every generation.
 """
 from __future__ import annotations
 
+import math
 import sqlite3
-from datetime import datetime, date
+from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -20,16 +53,49 @@ from src.analytics import dbpath
 ROOT    = Path(__file__).resolve().parent.parent.parent
 DB_PATH = ROOT / "data" / "macro_radar.db"
 
-# ── NBER recession periods (fallback if USREC not in DB) ─────────────────────
-NBER_RECESSIONS = [
-    ("1990-07-01", "1991-03-01"),
-    ("2001-03-01", "2001-11-01"),
-    ("2007-12-01", "2009-06-01"),
-    ("2020-02-01", "2020-04-01"),
-]
+# ── The model's constants (plan v2, approved 2026-12-02) ─────────────────────
+SAMPLE_START = pd.Timestamp("1973-04-01")      # first training and scored target month
+BAND_EDGES = (10.0, 40.0)                      # percent: Low < 10 ≤ Elevated < 40 ≤ High Risk
+EBP_MAX_LAG_MONTHS = 3                         # premium newer than this many months before now
+NYFED_INTERCEPT, NYFED_SLOPE = -0.5333, -0.6330  # the NY Fed's published probit coefficients
+EXTEND_MONTHS = 18                             # target months scored past the newest stored input
+HELDOUT_PAD_MONTHS = 24
+HELDOUT_BLOCK_YEARS = 5
+HELDOUT_METHOD = ("Each recession hidden in turn with 24 months either side and the model refitted without them; "
+                  "the remaining months scored in five-year blocks, each refitted without its block.")
 
-# ── Feature names (must match column order throughout) ───────────────────────
-FEATURE_NAMES = ["yield_curve", "unemployment", "hy_spread", "indpro_yoy", "lei_proxy"]
+# Every input the served models read: its label, lag, unit, source, the stored
+# series it is built from, the first month the training sample needs from it,
+# and the sensitivity slider's range.
+FEATURES: dict[str, dict] = {
+    "curve_3m": {
+        "label": "10y−3m Treasury spread", "lag": 12, "unit": "pp",
+        "source": "FRED GS10 − TB3MS (bond-equivalent)", "series_ids": ["GS10", "TB3MS"],
+        "slider": {"min": -3.0, "max": 4.0, "step": 0.05},
+    },
+    "ebp": {
+        "label": "Excess bond premium", "lag": 3, "unit": "pp",
+        "source": "Federal Reserve Board (Gilchrist–Zakrajšek)", "series_ids": ["EBP"],
+        "slider": {"min": -1.5, "max": 3.0, "step": 0.05},
+    },
+    "baa_10y": {
+        "label": "Baa corporate − 10-year Treasury spread", "lag": 3, "unit": "pp",
+        "source": "FRED BAA − GS10", "series_ids": ["BAA", "GS10"],
+        "slider": {"min": 0.0, "max": 6.0, "step": 0.05},
+    },
+}
+MODELS: dict[str, dict] = {
+    "curve_ebp": {"name": "10y−3m spread and excess bond premium", "features": ["curve_3m", "ebp"]},
+    "curve_baa": {"name": "10y−3m spread and Baa−10y spread", "features": ["curve_3m", "baa_10y"]},
+}
+PRIMARY, FALLBACK = "curve_ebp", "curve_baa"
+# The stored series the model can read (the freshness block names the ones the served model reads).
+MODEL_SERIES = ("GS10", "TB3MS", "EBP", "BAA", "USREC")
+
+
+def _today() -> date:
+    """The current date (a function so tests can freeze it)."""
+    return date.today()
 
 
 def _get_conn() -> sqlite3.Connection:
@@ -62,6 +128,17 @@ def _to_monthly(s: pd.Series) -> pd.Series:
     return s.resample("ME").last().dropna()
 
 
+def _month_start(s: pd.Series) -> pd.Series:
+    """One value per month on the month's first day (the stored monthly rows
+    already are; this only normalizes the index and drops blanks)."""
+    s = s.dropna()
+    if s.empty:
+        return pd.Series(dtype=float)
+    out = s.groupby(s.index.to_period("M")).last()
+    out.index = out.index.to_timestamp()
+    return out.astype(float)
+
+
 def _pct_rank(series: pd.Series, current_val: float) -> int:
     """Return 0–100 percentile rank of current_val within series."""
     if series.empty or current_val is None:
@@ -73,128 +150,226 @@ def _pct_rank(series: pd.Series, current_val: float) -> int:
     return max(0, min(100, rank))
 
 
-def _build_usrec_from_nber(index: pd.DatetimeIndex) -> pd.Series:
-    """Build a monthly 0/1 series from hardcoded NBER recession date ranges."""
-    s = pd.Series(0, index=index, dtype=float)
-    for start_str, end_str in NBER_RECESSIONS:
-        start = pd.Timestamp(start_str)
-        end   = pd.Timestamp(end_str)
-        s.loc[(s.index >= start) & (s.index <= end)] = 1.0
-    return s
+def _month(ts: pd.Timestamp) -> str:
+    return ts.strftime("%Y-%m")
 
 
-def _build_feature_frame(conn: sqlite3.Connection) -> tuple[pd.DataFrame, pd.Series, pd.Series]:
-    """
-    Build the aligned feature DataFrame and USREC target series.
-    Returns (features_df, usrec_series, yield_curve_daily).
-    features_df columns: yield_curve, unemployment, hy_spread, indpro_yoy, lei_proxy
-    """
-    # Load raw series
-    dgs10  = _to_monthly(_load_raw("DGS10",         conn))
-    dgs2   = _to_monthly(_load_raw("DGS2",          conn))
-    unrate = _load_raw("UNRATE",                    conn)  # already monthly
-    hy_oas = _to_monthly(_load_raw("BAMLH0A0HYM2",  conn, scale=100.0))
-    indpro = _load_raw("INDPRO",                    conn)  # already monthly
-    usslind= _load_raw("USSLIND",                   conn)  # LEI, monthly
+def _month_words(ts: pd.Timestamp) -> str:
+    return ts.strftime("%b %Y")
 
-    # Daily yield curve for chart
-    dgs10_d = _load_raw("DGS10", conn)
-    dgs2_d  = _load_raw("DGS2",  conn)
-    yield_curve_daily = (dgs10_d - dgs2_d).dropna()
 
-    # LEI proxy fallback — also fall back when USSLIND is stale (discontinued Feb 2020)
-    _usslind_fresh = usslind.dropna()
-    _usslind_stale = (
-        usslind.empty
-        or len(_usslind_fresh) < 12
-        or _usslind_fresh.index[-1] < pd.Timestamp.today() - pd.DateOffset(years=2)
-    )
-    if _usslind_stale:
-        t10y  = _to_monthly(_load_raw("T10YIE", conn))
-        t5y   = _to_monthly(_load_raw("T5YIE",  conn))
-        lei_proxy = (t10y - t5y).dropna()
+def _months_between(a: pd.Timestamp, b: pd.Timestamp) -> int:
+    return (b.year - a.year) * 12 + (b.month - a.month)
+
+
+def bond_equivalent(tb_discount: pd.Series) -> pd.Series:
+    """A 3-month bill's discount-basis rate (percent) as a bond-equivalent
+    yield, rounded to two places as the NY Fed does: 100·365·d / (360 − 91·d)
+    with d = rate / 100."""
+    d = tb_discount / 100.0
+    return (100.0 * 365.0 * d / (360.0 - 91.0 * d)).round(2)
+
+
+def _series_problem(s: pd.Series, need_from: pd.Timestamp, name: str) -> str | None:
+    """Why a monthly series cannot feed the fit, or None: it must be stored,
+    start by `need_from`, have every month from its first to its newest, and
+    hold finite values."""
+    if s.empty:
+        return f"{name} is not stored"
+    if s.index[0] > need_from:
+        return f"{name} starts {_month_words(s.index[0])}, after {_month_words(need_from)}"
+    if not np.isfinite(s.to_numpy()).all():
+        return f"{name} holds a value that is not a number"
+    expected = _months_between(s.index[0], s.index[-1]) + 1
+    if len(s) != expected:
+        return f"{name} is missing {expected - len(s)} month(s) between {_month_words(s.index[0])} and {_month_words(s.index[-1])}"
+    return None
+
+
+# ── Inputs and model selection ───────────────────────────────────────────────
+
+@dataclass
+class Selection:
+    """The model the stored data supports and the frames it is fitted and
+    scored on (no fit yet). `model_id` None when no model can be fitted."""
+    model_id: str | None
+    reason: str | None                 # why no model, or why the fallback serves
+    base: pd.DataFrame = field(default_factory=pd.DataFrame)   # month-start inputs (curve_3m, ebp, baa_10y)
+    usrec: pd.Series = field(default_factory=lambda: pd.Series(dtype=float))
+    X: pd.DataFrame = field(default_factory=pd.DataFrame)      # target-month frame of the model's features
+    scoring: pd.DataFrame = field(default_factory=pd.DataFrame)  # rows with every feature, SAMPLE_START → T_max
+    training: pd.DataFrame = field(default_factory=pd.DataFrame)  # scoring rows with the target (column "y")
+    series_newest: dict = field(default_factory=dict)          # stored series id → newest month-start
+
+
+def _select(conn: sqlite3.Connection) -> Selection:
+    raw = {sid: _month_start(_load_raw(sid, conn)) for sid in MODEL_SERIES}
+    newest = {sid: s.index[-1] for sid, s in raw.items() if not s.empty}
+    curve_from = SAMPLE_START - pd.DateOffset(months=FEATURES["curve_3m"]["lag"])
+    credit_from = SAMPLE_START - pd.DateOffset(months=FEATURES["ebp"]["lag"])
+    for sid, need, label in (("GS10", curve_from, "FRED GS10"), ("TB3MS", curve_from, "FRED TB3MS"),
+                             ("USREC", SAMPLE_START, "FRED USREC")):
+        problem = _series_problem(raw[sid], need, label)
+        if problem:
+            return Selection(None, f"The recession model needs {label} from {_month_words(need)}: {problem}.",
+                             series_newest=newest)
+
+    base = pd.DataFrame({
+        "curve_3m": raw["GS10"] - bond_equivalent(raw["TB3MS"]),
+        "ebp": raw["EBP"],
+        "baa_10y": raw["BAA"] - raw["GS10"],
+    })
+    now = pd.Timestamp(_today()).to_period("M").to_timestamp()
+    ebp_problem = _series_problem(raw["EBP"], credit_from, "The Board's excess bond premium file")
+    if ebp_problem is None and _months_between(raw["EBP"].index[-1], now) > EBP_MAX_LAG_MONTHS:
+        ebp_problem = (f"The Board's excess bond premium file last covered {_month_words(raw['EBP'].index[-1])}, "
+                       f"more than {EBP_MAX_LAG_MONTHS} months before {_month_words(now)}")
+    if ebp_problem is None:
+        model_id, reason = PRIMARY, None
     else:
-        lei_proxy = usslind
+        baa_problem = _series_problem(raw["BAA"], credit_from, "FRED BAA")
+        if baa_problem:
+            return Selection(None, f"{ebp_problem}, and the all-FRED version cannot serve either: {baa_problem}.",
+                             series_newest=newest)
+        model_id = FALLBACK
+        reason = f"{ebp_problem}, so the all-FRED version (the Baa−10y spread in its place) is serving."
 
-    # Monthly USSLIND resample (already monthly but ensure ME freq)
-    if not usslind.empty:
-        usslind = usslind.resample("ME").last()
-
-    # Monthly resample for LEI proxy if needed
-    lei_proxy = lei_proxy.resample("ME").last().dropna()
-
-    # Compute derived features (monthly)
-    yield_curve  = (dgs10 - dgs2).dropna()
-    indpro_m     = indpro.resample("ME").last()
-    indpro_yoy   = indpro_m.pct_change(12) * 100
-    unrate_m     = unrate.resample("ME").last()
-
-    # USREC
-    usrec_raw = _load_raw("USREC", conn)
-    if not usrec_raw.empty:
-        usrec = usrec_raw.resample("ME").last().dropna()
-    else:
-        usrec = None  # trigger fallback later
-
-    # Align all monthly series
-    df = pd.DataFrame({
-        "yield_curve":  yield_curve,
-        "unemployment": unrate_m,
-        "hy_spread":    hy_oas,
-        "indpro_yoy":   indpro_yoy,
-        "lei_proxy":    lei_proxy,
-    }).dropna(how="all")
-
-    # Build USREC on same index
-    if usrec is not None and not usrec.empty:
-        usrec_aligned = usrec.reindex(df.index, method="ffill")
-    else:
-        usrec_aligned = _build_usrec_from_nber(df.index)
-
-    return df, usrec_aligned, yield_curve_daily
+    feats = MODELS[model_id]["features"]
+    idx = pd.date_range(base.index.min(), base.index.max() + pd.DateOffset(months=EXTEND_MONTHS), freq="MS")
+    grid = base.reindex(idx)
+    X = pd.DataFrame({f: grid[f].shift(FEATURES[f]["lag"]) for f in feats})
+    scoring = X[X.index >= SAMPLE_START].dropna()
+    y = raw["USREC"].reindex(scoring.index)
+    training = scoring.assign(y=y).dropna()
+    if training.empty or training.index[0] != SAMPLE_START or training["y"].sum() == 0:
+        return Selection(None, "The recession model's training sample does not start in "
+                         f"{_month_words(SAMPLE_START)} or holds no recession month.", series_newest=newest)
+    return Selection(model_id, reason, base, raw["USREC"], X, scoring, training, newest)
 
 
-# ── Public: train model (for cache_resource) ─────────────────────────────────
+# ── Fitting ──────────────────────────────────────────────────────────────────
 
-def train_recession_model() -> tuple:
-    """
-    Train logistic regression on all available history.
-    Returns (model, scaler, feature_names) — sklearn objects only.
-    Called once via @st.cache_resource.
-    """
+@dataclass
+class FittedModel:
+    """A served fit: the selection, the scaler and the classifier, and the
+    feature order they were fitted on."""
+    sel: Selection
+    scaler: StandardScaler
+    clf: LogisticRegression
+
+    @property
+    def model_id(self) -> str:
+        return self.sel.model_id  # type: ignore[return-value]
+
+    @property
+    def features(self) -> list[str]:
+        return list(MODELS[self.model_id]["features"])
+
+    def predict(self, X: pd.DataFrame) -> np.ndarray:
+        """Recession probability, 0–1, for rows of the model's features (by name)."""
+        p = self.clf.predict_proba(self.scaler.transform(X[self.features].to_numpy(dtype=float)))
+        return p[:, list(self.clf.classes_).index(1)]
+
+
+def _fit(rows: pd.DataFrame, feats: list[str]) -> tuple[StandardScaler, LogisticRegression]:
+    scaler = StandardScaler().fit(rows[feats].to_numpy(dtype=float))
+    clf = LogisticRegression(C=1.0, max_iter=5000).fit(scaler.transform(rows[feats].to_numpy(dtype=float)),
+                                                       rows["y"].to_numpy(dtype=float))
+    return scaler, clf
+
+
+def _recession_runs(y: pd.Series) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
+    """(first, last) month of each run of recession months in a monthly 0/1
+    series; a run still open at the end is left out (its end is unknown)."""
+    s = y.diff().fillna(0)
+    starts = list(y.index[s == 1])
+    ends = list(y.index[s == -1] - pd.DateOffset(months=1))
+    if len(y) and y.iloc[0] == 1:
+        starts = [y.index[0]] + starts
+    return list(zip(starts, ends[: len(starts)]))
+
+
+def heldout_scores(training: pd.DataFrame, feats: list[str]) -> pd.Series:
+    """Each training month scored by a fit that did not see it: every recession
+    with HELDOUT_PAD_MONTHS either side is hidden in turn and scored by a fit on
+    the rest; the months still unscored are scored in HELDOUT_BLOCK_YEARS-year
+    blocks (calendar years 1955, 1960, …), each by a fit without its block."""
+    oos = pd.Series(np.nan, index=training.index)
+    pad = pd.DateOffset(months=HELDOUT_PAD_MONTHS)
+    for a, b in _recession_runs(training["y"]):
+        test = (training.index >= a - pad) & (training.index <= b + pad)
+        rest = training[~test]
+        if rest["y"].sum() == 0:
+            continue
+        sc, clf = _fit(rest, feats)
+        oos[test] = clf.predict_proba(sc.transform(training.loc[test, feats].to_numpy(dtype=float)))[:, 1]
+    last_year = int(training.index[-1].year)
+    for yr in range(1955, max(2030, last_year + HELDOUT_BLOCK_YEARS), HELDOUT_BLOCK_YEARS):
+        block = (training.index.year >= yr) & (training.index.year < yr + HELDOUT_BLOCK_YEARS)
+        test = block & oos.isna().to_numpy()
+        if not test.any():
+            continue
+        rest = training[~block]
+        if rest["y"].sum() == 0:
+            continue
+        sc, clf = _fit(rest, feats)
+        oos[test] = clf.predict_proba(sc.transform(training.loc[test, feats].to_numpy(dtype=float)))[:, 1]
+    return oos
+
+
+def _heldout_record(training: pd.DataFrame, feats: list[str]) -> dict | None:
+    from sklearn.metrics import brier_score_loss, roc_auc_score
+
+    oos = heldout_scores(training, feats)
+    ok = oos.notna()
+    y = training["y"][ok]
+    if ok.sum() == 0 or y.nunique() < 2:
+        return None
+    return {
+        "auc": round(float(roc_auc_score(y, oos[ok])), 3),
+        "brier": round(float(brier_score_loss(y, oos[ok])), 4),
+        "method": HELDOUT_METHOD,
+    }
+
+
+def fit_model(conn: sqlite3.Connection) -> tuple[FittedModel | None, Selection]:
+    sel = _select(conn)
+    if sel.model_id is None:
+        return None, sel
+    scaler, clf = _fit(sel.training, MODELS[sel.model_id]["features"])
+    return FittedModel(sel, scaler, clf), sel
+
+
+def nyfed_probability(curve_3m_lagged: pd.Series | float) -> pd.Series | float:
+    """The NY Fed's yield-curve probit, percent: Φ(−0.5333 − 0.6330 · spread),
+    the spread read 12 months before the target month."""
+    def phi(x: float) -> float:
+        return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+    if isinstance(curve_3m_lagged, pd.Series):
+        return curve_3m_lagged.apply(lambda v: 100.0 * phi(NYFED_INTERCEPT + NYFED_SLOPE * float(v)))
+    return 100.0 * phi(NYFED_INTERCEPT + NYFED_SLOPE * float(curve_3m_lagged))
+
+
+# ── Public: train model (the worker's "recession_model" item) ────────────────
+
+def train_recession_model() -> FittedModel | None:
+    """The served fit, for the sensitivity POST: the same selection, data and
+    fit as get_recession_metrics on the same database. None without a model."""
     try:
         conn = _get_conn()
         try:
-            features_df, usrec, _ = _build_feature_frame(conn)
+            fitted, _ = fit_model(conn)
         finally:
-            conn.close()  # on every path (verifier V-54): never left for the garbage collector
+            conn.close()  # on every path (verifier V-54)
     except Exception:
-        return None, None, FEATURE_NAMES
+        return None
+    return fitted
 
-    # Lag features 3 months to prevent look-ahead bias
-    X = features_df[FEATURE_NAMES].shift(3)
-    y = usrec
 
-    # Align and drop NaN rows
-    combined = pd.concat([X, y.rename("usrec")], axis=1).dropna()
-    if len(combined) < 30:
-        return None, None, FEATURE_NAMES
-
-    X_train = combined[FEATURE_NAMES].values
-    y_train = combined["usrec"].values
-
-    scaler = StandardScaler()
-    X_scaled = scaler.fit_transform(X_train)
-
-    model = LogisticRegression(
-        C=1.0,
-        class_weight="balanced",
-        max_iter=1000,
-        random_state=42,
-    )
-    model.fit(X_scaled, y_train)
-
-    return model, scaler, FEATURE_NAMES
+def score_inputs(fitted: FittedModel, inputs: dict[str, float]) -> float:
+    """Probability (0–100) for one value per feature key, in the feature's unit."""
+    row = pd.DataFrame([{f: float(inputs[f]) for f in fitted.features}])
+    return float(fitted.predict(row)[0]) * 100.0
 
 
 def _load_curve_shape() -> dict:
@@ -221,7 +396,53 @@ def _load_curve_shape() -> dict:
     return result
 
 
-# ── Public: get metrics (for cache_data — serializable only) ─────────────────
+def _month_end(idx: pd.DatetimeIndex) -> pd.DatetimeIndex:
+    """Month-start target months dated on their last day, as the served series
+    always were."""
+    return idx + pd.offsets.MonthEnd(0)
+
+
+def _episodes(y: pd.Series) -> list[dict]:
+    out: list[dict] = []
+    prev: pd.Timestamp | None = None
+    for ts, flag in y.items():
+        if flag >= 0.5:
+            if out and prev is not None and ts == prev + pd.DateOffset(months=1):
+                out[-1]["end"] = _month(ts)
+            else:
+                out.append({"start": _month(ts), "end": _month(ts)})
+            prev = ts
+    return out
+
+
+def _model_block(fitted: FittedModel, target: pd.Timestamp, heldout: dict | None) -> dict:
+    sel = fitted.sel
+    coefs = dict(zip(fitted.features, (float(c) for c in fitted.clf.coef_[0])))
+    feats = []
+    for f in fitted.features:
+        meta = FEATURES[f]
+        month = target - pd.DateOffset(months=meta["lag"])
+        value = sel.base[f].get(month)
+        feats.append({
+            "key": f, "label": meta["label"], "lag_months": meta["lag"], "unit": meta["unit"],
+            "value": float(value) if value is not None and pd.notna(value) else None,
+            "month": _month(month), "coefficient": coefs[f], "source": meta["source"],
+            "series_ids": list(meta["series_ids"]), "slider": dict(meta["slider"]),
+        })
+    return {
+        "id": fitted.model_id,
+        "name": MODELS[fitted.model_id]["name"],
+        "fallback": fitted.model_id != PRIMARY,
+        "fallback_reason": sel.reason if fitted.model_id != PRIMARY else None,
+        "weighting": "none",
+        "base_rate": float(sel.training["y"].mean() * 100.0),
+        "sample_start": _month(sel.training.index[0]),
+        "heldout": heldout,
+        "features": feats,
+    }
+
+
+# ── Public: get metrics (the worker's "recession" item) ──────────────────────
 
 def get_recession_metrics() -> dict:
     """
@@ -234,12 +455,11 @@ def get_recession_metrics() -> dict:
     try:
         conn = _get_conn()
         try:
-            features_df, usrec, yield_curve_daily = _build_feature_frame(conn)
-
-            # Load HY OAS for divergence score
+            fitted, sel = fit_model(conn)
+            dgs10 = _to_monthly(_load_raw("DGS10", conn))
+            dgs2 = _to_monthly(_load_raw("DGS2", conn))
+            yield_curve_daily = (_load_raw("DGS10", conn) - _load_raw("DGS2", conn)).dropna()
             hy_oas_full = _to_monthly(_load_raw("BAMLH0A0HYM2", conn, scale=100.0))
-
-            # Load prob_recession from regimes table
             reg_rows = conn.execute(
                 "SELECT prob_recession FROM regimes ORDER BY date DESC LIMIT 1"
             ).fetchone()
@@ -249,139 +469,67 @@ def get_recession_metrics() -> dict:
     except Exception:
         return empty
 
-    if features_df.empty:
-        return empty
+    if fitted is None:
+        return {**empty, "model_unavailable_reason": sel.reason}
 
-    # ── Train model inline for probability series ─────────────────────────────
-    model, scaler, feat_names = train_recession_model()
-    if model is None:
-        return empty
-
-    # Historical probability series
-    X = features_df[FEATURE_NAMES].shift(3)
-    combined = pd.concat([X], axis=1).dropna()
-    if combined.empty:
-        return empty
-
-    X_scaled = scaler.transform(combined.values)
-    proba    = model.predict_proba(X_scaled)
-    # Class order: [0=expansion, 1=recession]
-    rec_class_idx = list(model.classes_).index(1) if 1 in model.classes_ else -1
-    if rec_class_idx == -1:
-        return empty
-
-    prob_series = pd.Series(
-        proba[:, rec_class_idx] * 100.0,
-        index=combined.index,
-    )
-
-    # Current recession probability
-    today = pd.Timestamp(date.today())
-    valid_prob = prob_series[prob_series.index <= today]
-    if valid_prob.empty:
-        return empty
-    recession_prob = float(valid_prob.iloc[-1])
+    scoring = sel.scoring
+    probs = pd.Series(fitted.predict(scoring) * 100.0, index=scoring.index)
+    target = probs.index[-1]
+    recession_prob = float(probs.iloc[-1])
     recession_label, recession_color = _classify_prob(recession_prob)
+    heldout = _heldout_record(sel.training, fitted.features)
+    model = _model_block(fitted, target, heldout)
+    bench = nyfed_probability(scoring["curve_3m"])
 
-    # ── Yield curve metrics ───────────────────────────────────────────────────
-    yc_monthly = (features_df["yield_curve"]).dropna()
+    # ── 2s10s yield curve (the curve panel's own reading, not a model input) ──
+    yc_monthly = (dgs10 - dgs2).dropna()
+    today = pd.Timestamp(_today())
     if yc_monthly.empty:
-        return empty
+        current_spread_bps = yc_pct_rank = None
+        is_inverted = None
+        inversion_duration = None
+    else:
+        current_spread_pct = float(yc_monthly.iloc[-1])
+        current_spread_bps = current_spread_pct * 100.0
+        is_inverted = current_spread_bps < 0.0
+        inversion_duration = 0
+        if is_inverted:
+            for i in range(len(yc_monthly) - 1, -1, -1):
+                if yc_monthly.iloc[i] * 100.0 < 0:
+                    inversion_duration += 1
+                else:
+                    break
+        yc_30yr = yc_monthly[yc_monthly.index >= today - pd.DateOffset(years=30)]
+        yc_pct_rank = _pct_rank(yc_30yr, current_spread_pct)
 
-    current_spread_pct = float(yc_monthly.iloc[-1])          # in % (e.g. 0.49)
-    current_spread_bps = current_spread_pct * 100.0           # in bps (e.g. 49)
-    is_inverted        = current_spread_bps < 0.0
-
-    # Inversion duration
-    inversion_duration = 0
-    if is_inverted:
-        for i in range(len(yc_monthly) - 1, -1, -1):
-            if yc_monthly.iloc[i] * 100.0 < 0:
-                inversion_duration += 1
-            else:
-                break
-
-    # Percentile rank vs 30yr history
-    cutoff_30yr = today - pd.DateOffset(years=30)
-    yc_30yr     = yc_monthly[yc_monthly.index >= cutoff_30yr]
-    yc_pct_rank = _pct_rank(yc_30yr, current_spread_pct)
-
-    # ── Divergence score ──────────────────────────────────────────────────────
+    # ── Divergence score (HY percentile vs the regime classifier's odds) ──────
     hy_pct_rank = _pct_rank(hy_oas_full, float(hy_oas_full.iloc[-1])) if not hy_oas_full.empty else None
-
     if macro_recession_signal is not None and hy_pct_rank is not None:
         divergence_score = float(hy_pct_rank) - macro_recession_signal
         if divergence_score > 20:
-            divergence_label = "Markets ahead of macro"
-            divergence_color = "#e67e22"
+            divergence_label, divergence_color = "Markets ahead of macro", "#e67e22"
         elif divergence_score < -20:
-            divergence_label = "Macro ahead of markets"
-            divergence_color = "#e67e22"
+            divergence_label, divergence_color = "Macro ahead of markets", "#e67e22"
         else:
-            divergence_label = "Aligned"
-            divergence_color = "#2ecc71"
+            divergence_label, divergence_color = "Aligned", "#2ecc71"
     else:
-        divergence_score = 0.0
-        divergence_label = "Aligned"
-        divergence_color = "#2ecc71"
+        divergence_score, divergence_label, divergence_color = 0.0, "Aligned", "#2ecc71"
 
-    # ── Feature coefficients ──────────────────────────────────────────────────
-    coef_dict = {
-        feat: float(c)
-        for feat, c in zip(feat_names, model.coef_[0])
-    }
-
-    # ── USREC series ──────────────────────────────────────────────────────────
-    usrec_series = usrec.reindex(prob_series.index, method="ffill").fillna(0)
-
-    # ── data_as_of ────────────────────────────────────────────────────────────
-    # Use freshest date across actual macro/market series (not USREC which ends 2020)
-    _fresh_dates = [
-        features_df[col].dropna().index[-1]
-        for col in ["yield_curve", "hy_spread", "unemployment", "indpro_yoy"]
-        if len(features_df[col].dropna()) > 0
-    ]
-    data_as_of = max(_fresh_dates).strftime("%Y-%m-%d") if _fresh_dates else valid_prob.index[-1].strftime("%Y-%m-%d")
-
-    curve_shape = _load_curve_shape()
-
-    # fix/freshness 3b, 4: which months the headline and the current readings
-    # are from, served beside them (metadata only; nothing here changes a fit).
-    # The headline scores the row three before its own month (the shift above),
-    # recession_provenance's rule; each current reading is its feature's newest
-    # stored month, the values the sensitivity panel starts from.
-    last_scored = valid_prob.index[-1]
-    inputs_row = features_df.index[features_df.index.get_loc(last_scored) - 3]
-    current_input_months = {
-        col: features_df[col].dropna().index[-1].strftime("%Y-%m")
-        for col in FEATURE_NAMES if len(features_df[col].dropna()) > 0
-    }
-    # The training sample as recession_provenance reads it (the shifted rows
-    # with every feature and a target): its months, size, recession months
-    # and the recessions those months form (runs of consecutive months).
-    training = pd.concat([X, usrec.rename("usrec")], axis=1).dropna()
-    episodes: list[dict] = []
-    for ts, flag in training["usrec"].items():
-        month = ts.strftime("%Y-%m")
-        if flag >= 0.5:
-            if episodes and episodes[-1]["_next"] == ts:
-                episodes[-1]["end"] = month
-            else:
-                episodes.append({"start": month, "end": month})
-            episodes[-1]["_next"] = ts + pd.offsets.MonthEnd(1) if ts.is_month_end else ts + pd.DateOffset(months=1)
-    for e in episodes:
-        e.pop("_next", None)
+    training = sel.training
+    feature_months = {f["key"]: f["month"] for f in model["features"]}
+    read_series = sorted({sid for f in fitted.features for sid in FEATURES[f]["series_ids"]})
+    newest_input = max(sel.series_newest[sid] for sid in read_series)
+    usrec_served = sel.usrec.reindex(scoring.index).dropna()
 
     return {
         "recession_prob":           recession_prob,
-        "probability_month":        last_scored.strftime("%Y-%m"),
-        "inputs_through":           inputs_row.strftime("%Y-%m"),
-        "current_input_months":     current_input_months,
-        "training_window":          ({"start": training.index[0].strftime("%Y-%m"), "end": training.index[-1].strftime("%Y-%m")}
-                                     if not training.empty else None),
+        "probability_month":        _month(target),
+        "inputs_through":           max(feature_months.values()),
+        "current_input_months":     feature_months,
+        "training_window":          {"start": _month(training.index[0]), "end": _month(training.index[-1])},
         "training_n":               int(len(training)),
-        "training_recession_months": int((training["usrec"] >= 0.5).sum()),
-        "training_recessions":      episodes,
+        "training_recession_months": int((training["y"] >= 0.5).sum()),
+        "training_recessions":      _episodes(training["y"]),
         "recession_label":          recession_label,
         "recession_color":          recession_color,
         "yield_curve_spread":       current_spread_bps,
@@ -391,65 +539,63 @@ def get_recession_metrics() -> dict:
         "divergence_score":         divergence_score,
         "divergence_label":         divergence_label,
         "divergence_color":         divergence_color,
-        # B7 (2026-09-18): same rule as the headline (points dated on or before
-        # today). The month-end index put a future-dated point (e.g. 2026-09-30
-        # on 2026-09-18) at the end of the chart, so the chart and the headline
-        # disagreed on the same screen.
-        "recession_prob_series":    valid_prob,
+        # Every scored target month from SAMPLE_START to the newest the stored
+        # inputs reach (ahead of today by design), dated on the month's last day.
+        "recession_prob_series":    pd.Series(probs.to_numpy(), index=_month_end(probs.index)),
         "yield_curve_series":       yield_curve_daily,
-        "usrec_series":             usrec_series,
-        "n_training_samples":       len(combined),
-        "model_features":           feat_names,
-        "feature_coefficients":     coef_dict,
-        "data_as_of":               data_as_of,
-        "curve_shape":              curve_shape,
-        # Current input values for sensitivity panel defaults
-        "_current_unrate":          float(features_df["unemployment"].dropna().iloc[-1]) if not features_df["unemployment"].dropna().empty else 4.0,
-        "_current_hy_oas":          float(features_df["hy_spread"].dropna().iloc[-1]) if not features_df["hy_spread"].dropna().empty else 350.0,
-        "_current_indpro_yoy":      float(features_df["indpro_yoy"].dropna().iloc[-1]) if not features_df["indpro_yoy"].dropna().empty else 0.0,
-        "_current_lei":             float(features_df["lei_proxy"].dropna().iloc[-1]) if not features_df["lei_proxy"].dropna().empty else 0.0,
+        "usrec_series":             pd.Series(usrec_served.to_numpy(), index=_month_end(usrec_served.index)),
+        "n_training_samples":       int(len(training)),
+        "model_features":           fitted.features,
+        "feature_coefficients":     {f["key"]: f["coefficient"] for f in model["features"]},
+        "data_as_of":               newest_input.strftime("%Y-%m-%d"),
+        "curve_shape":              _load_curve_shape(),
+        "model":                    model,
+        "band_edges":               list(BAND_EDGES),
+        "benchmark": {
+            "name": "NY Fed yield-curve method",
+            "probability": float(bench.iloc[-1]),
+            "target_month": _month(target),
+            "method": ("A probit on the same 10y−3m spread 12 months earlier, with the NY Fed's published "
+                       f"coefficients ({NYFED_INTERCEPT}, {NYFED_SLOPE})."),
+            "series": pd.Series(bench.to_numpy(), index=_month_end(bench.index)),
+        },
+        "_current_inputs":          {f["key"]: f["value"] for f in model["features"]},
     }
 
 
 def recession_provenance() -> dict | None:
     """Which months the model's latest score is for and was built from
-    (desk/frame-3-api, plan N5), by the model's own steps: the feature frame,
-    the three-month shift, the scoring rows (the shifted rows with every
-    feature, dated on or before today), and the training rows (those with the
-    target too). `probability_month` is the last scoring row's month;
-    `inputs_through` the feature frame's row three before it (the row-wise
-    shift the model applies), the month of every feature, since the shifted row
-    is complete by construction. None when there is no scoring row.
-    `scoring_index` is the scoring rows' dates, which equal the served
-    `recession_prob_series` (a test pins it)."""
+    (desk/frame-3-api, plan N5), by the model's own selection: the scoring rows
+    (every target month from SAMPLE_START whose inputs are stored) and the
+    training rows (those with the target too). `probability_month` is the last
+    scoring row's month; `feature_months` each input's month for it (its own
+    lag before); `inputs_through` the newest of those. None when no model can
+    be fitted. `scoring_index` is the scoring rows' dates, which equal the
+    served `recession_prob_series` (a test pins it)."""
     conn = _get_conn()
     try:
-        features_df, usrec, _ = _build_feature_frame(conn)
+        sel = _select(conn)
     finally:
         conn.close()  # on every path (verifier V-54)
-    X = features_df[FEATURE_NAMES].shift(3)
-    scoring = X.dropna()
-    scoring = scoring[scoring.index <= pd.Timestamp(date.today())]
-    if scoring.empty:
+    if sel.model_id is None or sel.scoring.empty:
         return None
-    last = scoring.index[-1]
-    inputs = features_df.index[features_df.index.get_loc(last) - 3]
-    training = pd.concat([X, usrec.rename("usrec")], axis=1).dropna()
-    month = inputs.strftime("%Y-%m")
+    last = sel.scoring.index[-1]
+    months = {f: _month(last - pd.DateOffset(months=FEATURES[f]["lag"])) for f in MODELS[sel.model_id]["features"]}
     return {
-        "probability_month": last.strftime("%Y-%m"),
-        "inputs_through": month,
-        "feature_months": {f: month for f in FEATURE_NAMES},
-        "training": ({"start": training.index[0].strftime("%Y-%m"), "end": training.index[-1].strftime("%Y-%m")}
-                     if not training.empty else None),
-        "scoring_index": [d.strftime("%Y-%m-%d") for d in scoring.index],
+        "probability_month": _month(last),
+        "inputs_through": max(months.values()),
+        "feature_months": months,
+        "model_id": sel.model_id,
+        "training": {"start": _month(sel.training.index[0]), "end": _month(sel.training.index[-1])},
+        "scoring_index": [d.strftime("%Y-%m-%d") for d in _month_end(sel.scoring.index)],
     }
 
 
 def _classify_prob(p: float) -> tuple[str, str]:
-    if p < 20:
+    lo, hi = BAND_EDGES
+    if p < lo:
         return "Low Risk", "#2ecc71"
-    elif p < 40:
+    elif p < hi:
         return "Elevated", "#e67e22"
     else:
         return "High Risk", "#e74c3c"
@@ -478,14 +624,14 @@ def _empty_metrics() -> dict:
         "yield_curve_series":        pd.Series(dtype=float),
         "usrec_series":              pd.Series(dtype=float),
         "n_training_samples":        0,
-        "model_features":            FEATURE_NAMES,
+        "model_features":            [],
         "feature_coefficients":      {},
         "data_as_of":                "N/A",
         "curve_shape":               {},
-        "_current_unrate":           4.0,
-        "_current_hy_oas":           350.0,
-        "_current_indpro_yoy":       0.0,
-        "_current_lei":              0.0,
+        "model":                     None,
+        "band_edges":                list(BAND_EDGES),
+        "benchmark":                 None,
+        "_current_inputs":           {},
     }
 
 

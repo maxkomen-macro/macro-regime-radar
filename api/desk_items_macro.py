@@ -54,7 +54,7 @@ NEXT_PRINTS: tuple[tuple[str, str, str, str | None], ...] = (
 
 # §12.6 recession.data and plan R4: `_classify_prob`'s own edges
 # (src/analytics/recession.py), as fractions; a parity test pins the two.
-RECESSION_BAND_EDGES = (0.20, 0.40)
+RECESSION_BAND_EDGES = (0.10, 0.40)
 RECESSION_PEAK_FROM = "2015-01-01"
 
 
@@ -363,7 +363,7 @@ def release_times(conn: sqlite3.Connection) -> dict[str, list[str]]:
 
 
 def recession_band(score: float) -> str:
-    """Plan R4: low < 0.20 ≤ elevated < 0.40 ≤ high_risk (v3 §11)."""
+    """Plan R4, with the revised model's edges (plan v2, 2026-12-02): low < 0.10 ≤ elevated < 0.40 ≤ high_risk."""
     lo, hi = RECESSION_BAND_EDGES
     return "low" if score < lo else ("elevated" if score < hi else "high_risk")
 

@@ -224,26 +224,31 @@ def test_series_registry_matches_the_fetched_fred_series():
 
 
 def test_recession_block_names_the_series_the_model_reads():
-    """BH1: the block listed USSLIND, which the model only probes for staleness,
-    and omitted UNRATE and INDPRO, which are features. Read the loads straight
-    out of src/analytics/recession.py so the list cannot drift again."""
-    import ast
-    from pathlib import Path
-
+    """BH1: the block listed USSLIND, which the model never read as a feature,
+    and omitted series that were. Record the loads the model's own selection
+    makes so the list cannot drift again (recession model revision, plan v2:
+    GS10 and TB3MS for the 10y-3m spread, EBP, BAA for the all-FRED fallback,
+    USREC the training target)."""
     from api.main import RECESSION_INPUTS
+    from src.analytics import recession
 
-    tree = ast.parse((Path(__file__).resolve().parent.parent / "src" / "analytics" / "recession.py").read_text())
-    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_build_feature_frame")
-    loaded = {
-        n.args[0].value for n in ast.walk(fn)
-        if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "_load_raw"
-        and n.args and isinstance(n.args[0], ast.Constant)
-    }
-    assert loaded == {"DGS10", "DGS2", "UNRATE", "BAMLH0A0HYM2", "INDPRO", "USSLIND", "T10YIE", "T5YIE", "USREC"}
-    # USREC is the NBER training target, USSLIND only the staleness probe; the
-    # rest are the inputs whose dates the screen has to be able to state.
-    assert set(RECESSION_INPUTS) == loaded - {"USSLIND", "USREC"}
-    assert RECESSION_INPUTS == ["DGS10", "DGS2", "BAMLH0A0HYM2", "T10YIE", "T5YIE", "UNRATE", "INDPRO"]
+    read: list[str] = []
+
+    class Recording:
+        def execute(self, sql, params=()):
+            read.append(params[0])
+            return self
+
+        def fetchall(self):
+            return []
+
+    recession._select(Recording())
+    loaded = set(read)
+    assert loaded == {"GS10", "TB3MS", "EBP", "BAA", "USREC"}
+    # USREC is the NBER training target; the rest are the inputs whose dates the screen has to be able to state.
+    assert set(RECESSION_INPUTS) == loaded - {"USREC"}
+    assert RECESSION_INPUTS == ["GS10", "TB3MS", "EBP", "BAA"]
+    assert "USSLIND" not in loaded
 
 
 def test_recession_payload_block_carries_those_series_and_not_usslind():

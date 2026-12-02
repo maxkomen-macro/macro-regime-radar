@@ -143,7 +143,8 @@ export interface PipelineProvider {
 
 /** §12.9 (D2): the providers of the stored rows. More than one entry is mixed-source coverage. */
 export interface PipelineStored {
-  /** row_provider: each row's own provider column; table_writer: raw_series, whose one writer is FRED. */
+  /** row_provider: each row's own provider column; table_writer: a raw_series row, named by the series' one writer
+   * (FRED, or the Federal Reserve Board for the excess bond premium). */
   basis: "row_provider" | "table_writer";
   rows: number;
   /** The provider of the newest stored row, in words. */

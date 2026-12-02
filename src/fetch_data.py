@@ -1,7 +1,7 @@
 import collections
 import pandas as pd
 from datetime import datetime, timezone
-from src.config import SERIES, LOOKBACK_YEARS
+from src.config import SERIES, LOOKBACK_YEARS, HISTORY_START
 from src.utils.fred_client import fetch_series_observed
 from src import watermarks
 from src.utils.db import get_connection
@@ -18,7 +18,7 @@ def fetch_all_series() -> dict:
     try:
         for name, series_id in SERIES.items():
             print(f"[fetch_data] Fetching {series_id} ({name})...")
-            s, last_obs, last_value = fetch_series_observed(series_id, LOOKBACK_YEARS)
+            s, last_obs, last_value = fetch_series_observed(series_id, LOOKBACK_YEARS, start=HISTORY_START.get(series_id))
 
             fetched_at = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
             rows = [

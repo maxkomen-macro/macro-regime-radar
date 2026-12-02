@@ -32,17 +32,17 @@ def _series_to_points(s: pd.Series) -> list[dict]:
 def _to_jsonable(metrics: dict) -> dict:
     out = {
         "probability_source": "recession_model",  # not regimes.prob_recession
-        "current_inputs": {
-            "unrate": metrics.get("_current_unrate"),
-            "hy_oas": metrics.get("_current_hy_oas"),
-            "indpro_yoy": metrics.get("_current_indpro_yoy"),
-            "lei": metrics.get("_current_lei"),
-        },
+        # The served model's own inputs, by feature key, at the months the
+        # headline reads them (recession model revision, plan v2).
+        "current_inputs": dict(metrics.get("_current_inputs") or {}),
     }
     for key, value in metrics.items():
         if key.startswith("_"):
             continue
         out[key] = _series_to_points(value) if key in _SERIES_KEYS else value
+    bench = out.get("benchmark")
+    if isinstance(bench, dict) and isinstance(bench.get("series"), pd.Series):
+        out["benchmark"] = {**bench, "series": _series_to_points(bench["series"])}
     return out
 
 
@@ -65,10 +65,8 @@ def peek_baseline_prob() -> float | None:
 
 
 # ── Sensitivity scoring (against the generation's fitted model) ──────────────
-# The Streamlit sensitivity panel recomputes probability from user-set inputs
-# against the fitted LogisticRegression + StandardScaler
-# (dashboard/components/recession_tab.py:590-601). The worker fits it once per
-# generation; the POST only scores.
+# The worker fits the served model once per generation
+# (src.analytics.recession.FittedModel); the POST only scores against it.
 
 
 def _get_cached_model():
@@ -77,37 +75,22 @@ def _get_cached_model():
     return get_worker().result("recession_model")
 
 
-def score_recession_scenario(
-    yield_curve_bps: float,
-    unemployment: float,
-    hy_oas_bps: float,
-    indpro_yoy: float,
-    lei: float,
-) -> float | None:
-    """Probability (0–100) for user-set inputs — the exact recession_tab math:
-    yield curve arrives in bps and is divided by 100 to match the training
-    units; everything else passes through the fitted scaler as-is. The feature
-    vector is assembled BY NAME from the trained feature order, so a reorder
-    in train_recession_model can never silently swap inputs."""
-    import numpy as np
+def score_recession_scenario(inputs: dict[str, float]) -> float | None:
+    """Probability (0–100) for one value per feature key of the generation's
+    fitted model (`model.features[].key`), each in the feature's own unit.
+    The row is assembled BY NAME from the fitted feature order, so no reorder
+    can swap inputs. None before the first generation or without a model;
+    a KeyError names a key the model reads that `inputs` lacks."""
+    from src.analytics.recession import score_inputs
 
-    model, scaler, features = _get_cached_model()
-    if model is None or scaler is None:
+    fitted = _get_cached_model()
+    if fitted is None:
         return None
-    by_name = {
-        "yield_curve": yield_curve_bps / 100.0,  # bps → % to match training units
-        "unemployment": unemployment,
-        "hy_spread": hy_oas_bps,
-        "indpro_yoy": indpro_yoy,
-        "lei_proxy": lei,
-    }
-    try:
-        x = np.array([[by_name[f] for f in features]])
-    except KeyError:
-        return None  # feature set drifted — refuse to guess an ordering
-    x_scaled = scaler.transform(x)
-    classes = list(model.classes_)
-    if 1 not in classes:
-        return None  # no positive class trained — a probability would be fiction
-    rec_idx = classes.index(1)
-    return float(model.predict_proba(x_scaled)[0, rec_idx]) * 100.0
+    return score_inputs(fitted, inputs)
+
+
+def served_feature_keys() -> list[str] | None:
+    """The keys the generation's fitted model reads, in its order; None
+    without a model."""
+    fitted = _get_cached_model()
+    return None if fitted is None else list(fitted.features)

@@ -49,15 +49,11 @@ from src import signals
 from src.config import DB_PATH
 
 
-def _migrate_gs_series() -> None:
-    """One-time rename of monthly GS10/GS2 rows to daily DGS10/DGS2 series IDs.
-
-    Idempotent: if no GS10/GS2 rows exist the UPDATEs are no-ops.
-    """
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute("UPDATE raw_series SET series_id = 'DGS10' WHERE series_id = 'GS10'")
-        conn.execute("UPDATE raw_series SET series_id = 'DGS2'  WHERE series_id = 'GS2'")
-        conn.commit()
+# The one-time rename of monthly GS10/GS2 rows to DGS10/DGS2 (`_migrate_gs_series`) ran
+# on every refresh until the recession model revision (plan v2, 2026-12-02): the model now
+# stores FRED's monthly GS10 under its own id, which that rename would have folded into the
+# daily DGS10 history (or failed on the primary key). The store has held no GS10/GS2 rows
+# since the rename first ran, so removing it changes no stored row.
 
 
 def main():
@@ -69,10 +65,23 @@ def main():
     init_db()
     ensure_news_table()
     run_migration()
-    _migrate_gs_series()
 
     print("\n[2/5] Fetching data from FRED...")
     series_dict = fetch_all_series()
+
+    # The recession model's excess bond premium (Federal Reserve Board, not FRED). A failure
+    # keeps the stored history and is recorded in source_watermarks; the refresh goes on.
+    from src.fetch_ebp import refresh as refresh_ebp
+    from src.utils.db import get_connection
+    conn = get_connection()
+    try:
+        ebp = refresh_ebp(conn)
+    finally:
+        conn.close()
+    if ebp["ok"]:
+        print(f"[ebp] Stored {ebp['rows']} months of the excess bond premium, {ebp['first'][:7]} to {ebp['last'][:7]}.")
+    else:
+        print(f"[ebp] WARNING: excess bond premium not updated ({ebp['reason']}); the stored history is kept.", file=sys.stderr)
 
     print("\n[3/5] Computing regime classifications...")
     regime_df = regime.run(series_dict)

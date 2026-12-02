@@ -18,6 +18,7 @@ Run with:
 from __future__ import annotations
 
 import asyncio
+import math
 import contextlib
 import logging
 import os
@@ -31,7 +32,7 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from api import assistant_budget, bootstrap, db, security, stream
 from api import earnings_ledger_reader
@@ -719,6 +720,13 @@ class RecessionMetrics(BaseModel):
     training_n: int | None = None
     training_recession_months: int | None = None
     training_recessions: list[dict[str, str]] | None = None
+    # Recession model revision (plan v2, approved 2026-12-02): the served model's own description (its
+    # inputs with their lags, values, months, coefficients, sources and slider ranges; whether the
+    # all-FRED fallback serves and why; the held-out record), the band edges it classifies on, percent,
+    # and the NY Fed yield-curve probit for the same months. Web types: web/src/api/types.ts.
+    model: dict[str, Any] | None = None
+    band_edges: list[float] | None = None
+    benchmark: dict[str, Any] | None = None
     # B3: per-series state, docs/redesign-v2/FRESHNESS_CONTRACT.md; or, when the Desk store's schema
     # check failed, {"status": "awaiting", "reason": ...} in its place (verifier V-53)
     freshness: dict[str, Any] | None = None
@@ -988,22 +996,48 @@ class CreditMetrics(BaseModel):
 
 # ── Response models: Recession sensitivity ───────────────────────────────────
 
-class RecessionScenarioRequest(BaseModel):
-    """Bounds mirror the Streamlit sensitivity sliders exactly."""
+# The five fields the recession model scored before its revision (plan v2, 2026-12-02); a body
+# that still sends them is answered with the baseline and told they were ignored.
+LEGACY_SCENARIO_FIELDS = ("yield_curve_bps", "unemployment", "hy_oas_bps", "indpro_yoy", "lei")
+SCENARIO_INPUT_BOUND = 50.0  # |value| in the feature's own unit (percentage points): a typo guard, not a range
 
-    yield_curve_bps: float = Field(..., ge=-200, le=300)
-    unemployment: float = Field(..., ge=2.0, le=15.0)
-    hy_oas_bps: float = Field(..., ge=100, le=2000)
-    indpro_yoy: float = Field(..., ge=-20.0, le=10.0)
-    lei: float = Field(..., ge=-5.0, le=5.0)
+
+class RecessionScenarioRequest(BaseModel):
+    """`inputs`: one value per feature key of the served model
+    (`model.features[].key` on /api/recession/probability), in the feature's
+    unit. The older five-field body (bounds as before) is still accepted from
+    a client that predates the revision; it is scored as the baseline and the
+    answer lists the fields as ignored."""
+
+    inputs: dict[str, float] | None = None
+    yield_curve_bps: float | None = Field(None, ge=-200, le=300)
+    unemployment: float | None = Field(None, ge=2.0, le=15.0)
+    hy_oas_bps: float | None = Field(None, ge=100, le=2000)
+    indpro_yoy: float | None = Field(None, ge=-20.0, le=10.0)
+    lei: float | None = Field(None, ge=-5.0, le=5.0)
+
+    @model_validator(mode="after")
+    def _one_body(self) -> "RecessionScenarioRequest":
+        legacy = [f for f in LEGACY_SCENARIO_FIELDS if getattr(self, f) is not None]
+        if self.inputs is not None:
+            if legacy:
+                raise ValueError("send `inputs` or the older five fields, not both")
+            for k, v in self.inputs.items():
+                if not math.isfinite(v) or abs(v) > SCENARIO_INPUT_BOUND:
+                    raise ValueError(f"input {k!r} must be a finite number within ±{SCENARIO_INPUT_BOUND:g}")
+        elif len(legacy) != len(LEGACY_SCENARIO_FIELDS):
+            raise ValueError("send `inputs` (one value per served feature key)")
+        return self
 
 
 class RecessionScenarioResult(BaseModel):
     probability: float  # 0–100 from the fitted model
-    label: str  # Low Risk | Elevated | High Risk (20/40 bands)
+    label: str  # Low Risk | Elevated | High Risk (the served band_edges: 10 / 40)
     color: str
     baseline_prob: float | None
     delta_pp: float | None  # probability − baseline, percentage points
+    # Fields of the body the served model does not read (the older five-field body); None otherwise.
+    ignored_fields: list[str] | None = None
 
 
 # ── Response models: LBO ─────────────────────────────────────────────────────
@@ -1414,7 +1448,8 @@ def api_recession_probability() -> RecessionMetrics:
 
     metrics = _guarded(get_cached_recession_metrics)
     if metrics.get("recession_prob") is None:
-        raise HTTPException(status_code=404, detail="Recession model has no data.")
+        why = metrics.get("model_unavailable_reason")
+        raise HTTPException(status_code=404, detail=f"Recession model has no data. {why}" if why else "Recession model has no data.")
     return RecessionMetrics(**metrics, freshness=_freshness_block(RECESSION_INPUTS))
 
 
@@ -1529,30 +1564,43 @@ def api_credit_metrics() -> CreditMetrics:
 
 @api.post("/recession/scenario", response_model=RecessionScenarioResult)
 def api_recession_scenario(req: RecessionScenarioRequest) -> RecessionScenarioResult:
-    """Score user-set inputs against the fitted logistic model — the exact
-    Streamlit sensitivity-panel computation. Read-only; the model is the one
-    this request's generation fitted, the same one behind
-    /api/recession/probability."""
-    from api.recession_cache import peek_baseline_prob, score_recession_scenario
+    """Score user-set inputs against the fitted model. Read-only; the model is
+    the one this request's generation fitted, the same one behind
+    /api/recession/probability. `inputs` must name exactly the served model's
+    feature keys (422 otherwise); the older five-field body scores the
+    baseline and lists its fields as ignored."""
+    from api.recession_cache import peek_baseline_prob, score_recession_scenario, served_feature_keys
 
-    prob = _guarded(
-        lambda: score_recession_scenario(
-            req.yield_curve_bps, req.unemployment, req.hy_oas_bps, req.indpro_yoy, req.lei
-        )
-    )
-    if prob is None:
+    keys = _guarded(served_feature_keys)
+    if keys is None:
         raise HTTPException(status_code=404, detail="Recession model has no data.")
-    from src.analytics.recession import _classify_prob  # loaded by the worker's preload
-    label, color = _classify_prob(prob)
     # Peek, never retrain: the baseline comes from the same generation as the
     # model (the request is pinned to one), so the delta never straddles two.
     baseline = peek_baseline_prob()
+    ignored: list[str] | None = None
+    if req.inputs is None:
+        if baseline is None:
+            raise HTTPException(status_code=404, detail="Recession model has no data.")
+        prob, ignored = float(baseline), list(LEGACY_SCENARIO_FIELDS)
+    else:
+        missing = [k for k in keys if k not in req.inputs]
+        unknown = sorted(set(req.inputs) - set(keys))
+        if missing or unknown:
+            raise HTTPException(status_code=422, detail=(
+                f"inputs must name the served model's features {keys}"
+                + (f"; missing {missing}" if missing else "") + (f"; not read by this model {unknown}" if unknown else "")))
+        prob = _guarded(lambda: score_recession_scenario(req.inputs))
+        if prob is None:
+            raise HTTPException(status_code=404, detail="Recession model has no data.")
+    from src.analytics.recession import _classify_prob  # loaded by the worker's preload
+    label, color = _classify_prob(prob)
     return RecessionScenarioResult(
         probability=round(prob, 1),
         label=label,
         color=color,
         baseline_prob=baseline,
         delta_pp=round(prob - baseline, 1) if baseline is not None else None,
+        ignored_fields=ignored,
     )
 
 
@@ -1577,9 +1625,11 @@ def api_lbo_defaults() -> LboDefaults:
 # values keep their own dates; the state is judged against now).
 SIGNAL_INPUTS = ["DGS10", "DGS2", "VIXCLS", "BAMLH0A0HYM2", "CPIAUCSL", "UNRATE", "INDPRO"]
 CREDIT_INPUTS = ["BAMLH0A0HYM2", "BAMLC0A0CM", "BAMLH0A1HYBB", "BAMLH0A2HYB", "BAMLH0A3HYC"]
-# BH1: the model reads UNRATE and INDPRO; USSLIND is only probed for staleness
-# (discontinued Feb 2020), so the fifth feature is the T10YIE-T5YIE breakeven.
-RECESSION_INPUTS = ["DGS10", "DGS2", "BAMLH0A0HYM2", "T10YIE", "T5YIE", "UNRATE", "INDPRO"]
+# Recession model revision (plan v2): the stored series the model's inputs are built from
+# (src/analytics/recession.MODEL_SERIES less USREC, the training target): GS10 and TB3MS for the
+# 10y-3m spread, EBP (Federal Reserve Board) for the premium, BAA for the all-FRED fallback.
+# The block carries all four; the page names the ones the served model reads.
+RECESSION_INPUTS = ["GS10", "TB3MS", "EBP", "BAA"]
 
 
 def _series_states() -> dict[str, dict]:

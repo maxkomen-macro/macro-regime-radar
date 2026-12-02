@@ -125,7 +125,7 @@ TREND_STATE = E("above_both", "below_both", "mixed", "unavailable")
 RETURN_STATUS = E("complete", "pending", "missing")
 CROSS = obj(kind=E("golden", "death"), date=DATE)
 UNAVAILABLE = obj(reason=STR, until=null(STR))
-BAND_EDGES_RECESSION = Const([0.20, 0.40])
+BAND_EDGES_RECESSION = Const([0.10, 0.40])  # the revised model's edges (plan v2, 2026-12-02)
 REGIMES_SOURCE = Const("regimes table (src/regime.py)")
 RECESSION_SOURCE = Const("recession model (src/analytics/recession.py)")
 
@@ -173,7 +173,8 @@ OVERVIEW = obj(
     )),
     tiles=obj(
         regime=Block(Obj(dict(REGIME_TILE_FIELDS))),
-        recession=Block(Obj(dict(RECESSION_TILE_FIELDS))),
+        # feature_months since plan v2 (2026-12-02): the revised model reads each input at its own lag
+        recession=Block(Obj(dict(RECESSION_TILE_FIELDS, feature_months=MapOf(MONTH)))),
         trend=Block(obj(
             state=TREND_STATE, above_50=null(BOOL), above_200=null(BOOL), state_since=null(DATE),
             cross=null(CROSS), date=DATE, freq=Const("daily"), source=Const("asset_prices ^GSPC"),

@@ -79,7 +79,8 @@ def test_point_in_time_label_is_unlabeled_before_the_row_exists():
     assert list(f(pd.DatetimeIndex(["2024-04-01"]), months)) == ["Unlabeled"]
 
 
-def test_band_edges_match_the_served_bands():
+def test_band_edges_are_the_retired_models_bands():
+    """The study measured the five-input model the revision retired (plan v2), whose bands were 20 / 40."""
     assert band(19.99) == "low" and band(20.0) == "elevated"
     assert band(39.99) == "elevated" and band(40.0) == "high"
 
@@ -374,32 +375,20 @@ def test_the_regime_run_validates_and_compares_one_snapshot(tmp_path, monkeypatc
     assert not p1.exists()  # the snapshot is removed when the run ends
 
 
-def test_the_recession_run_checks_and_fits_on_one_snapshot(tmp_path, monkeypatch):
-    from scripts.research import alfred as al, vintage_recession as vrec
+def test_the_retired_recession_run_refuses_before_any_fit(tmp_path, monkeypatch):
+    """Plan v2 (2026-12-02): vintage_recession measured the retired five-input
+    model, whose feature builder no longer exists, so a run refuses with the
+    reason after its output guard and never fits or writes anything. (It
+    replaces the snapshot test of that model's run; the snapshot rule itself
+    stays pinned by the regime run's test above.)"""
+    from scripts.research import vintage_recession as vrec
     from src.analytics import recession as rec
 
     src = _db(tmp_path / "store.db")
-    seen = {}
-    monkeypatch.setattr(al, "load", lambda cache, sid: pd.DataFrame())
-    monkeypatch.setattr(rec, "_load_raw", lambda sid, conn, scale=1.0: pd.Series(dtype=float))
-    monkeypatch.setattr(al, "store_gap", lambda stored, table: {})
-
-    def store_ok(gaps):
-        _refresh(src)  # a refresh lands after the store check
-
-    def fit():
-        seen["fit"] = (Path(rec.DB_PATH), _labels(rec.DB_PATH))
-        raise _Stop
-
-    original = rec.DB_PATH
-    monkeypatch.setattr(al, "enforce_store_match", store_ok)
-    monkeypatch.setattr(rec, "train_recession_model", fit)
-    with pytest.raises(_Stop):
+    monkeypatch.setattr(rec, "train_recession_model", lambda: pytest.fail("the retired run fitted a model"))
+    with pytest.raises(RuntimeError, match="retired by the revision"):
         vrec.run(tmp_path / "cache", src, tmp_path / "out")
-    path, labels = seen["fit"]
-    assert path.resolve() != src.resolve() and labels == [("2024-01-01", "Overheating")]
-    assert _labels(src) == [("2024-01-01", "Stagflation")]
-    assert rec.DB_PATH == original  # the module's path is restored
+    assert not (tmp_path / "out").exists() or not any((tmp_path / "out").iterdir())
 
 
 # Codex S-9, S-10: the studies run refuses replay artifacts made from another

@@ -489,7 +489,7 @@ def regime_since(item: dict, prev_session: str) -> tuple[str | None, str | None,
 
 
 def recession_tile(regime_item: dict) -> dict:
-    """tiles.recession: the seven tile fields of the one recession block the
+    """tiles.recession: the eight tile fields of the one recession block the
     desk_regime item holds, which /regime serves whole (the score, its N5
     provenance, R4's band); awaiting with its reason when the block could not
     be built (the model has no data)."""
@@ -497,7 +497,9 @@ def recession_tile(regime_item: dict) -> dict:
     if not part.get("ok"):
         raise env.Awaiting(part["reason"])
     data = part["data"]
-    return {k: data[k] for k in ("score", "probability_month", "inputs_through", "band", "band_edges", "freq", "source")}
+    # feature_months (plan v2): each input's month, so the tile can say the revised model reads each at its own lag
+    return {k: data[k] for k in ("score", "probability_month", "inputs_through", "feature_months", "band", "band_edges",
+                                 "freq", "source")}
 
 
 def trend_tile() -> dict:

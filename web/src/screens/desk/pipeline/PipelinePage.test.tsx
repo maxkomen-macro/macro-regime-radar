@@ -58,11 +58,11 @@ describe("Stored provider (D2)", () => {
     const s = { freq: "daily" as const, stored: { basis: "row_provider" as const, rows: 42, latest: "EODHD", providers: [yahoo, eod] } };
     expect(storedWords(s)).toEqual({ main: "Mixed: Yahoo 40 rows, Jun 1, 2026 – Jul 27, 2026; EODHD 2 rows, Jul 28, 2026 – Jul 29, 2026", detail: "newest row: EODHD" });
   });
-  it("nothing stored prints nothing, and a raw_series row names its table's one writer", () => {
+  it("nothing stored prints nothing, and a raw_series row names its one writer", () => {
     expect(storedWords({ freq: "daily", stored: null })).toBeNull();
     expect(storedWords({ freq: "daily" } as never)).toBeNull();
     const fred = { code: "fred", name: "FRED", rows: 1, first: "2026-08-01", last: "2026-08-01" };
-    expect(storedWords({ freq: "monthly", stored: { basis: "table_writer", rows: 1, latest: "FRED", providers: [fred] } })).toEqual({ main: "FRED · all 1 row", detail: "the table's one writer" });
+    expect(storedWords({ freq: "monthly", stored: { basis: "table_writer", rows: 1, latest: "FRED", providers: [fred] } })).toEqual({ main: "FRED · all 1 row", detail: "its one writer" });
   });
   it("every price row of the fixture shows Yahoo as stored and the policy apart; gold's policy is Yahoo alone", async () => {
     renderTab("/desk/data-pipeline?group=fx-commodities");
@@ -164,8 +164,8 @@ describe("Data Pipeline tab", () => {
       "US HY OAS · dailystored by FRED · all 787 rowsBAMLH0A0HYM2Sep 25, 2023Sep 23, 2026Overview, Event Study, Regime, Macro, Ledgercurrent · ICE BofA index OAS, published the next morning. FRED serves a rolling three years only (since April 2026); the store keeps every observation it has been served, from 2023-09-25.",
     );
     // IG is daily at FRED, stored one row a month: first its first month stamp, last its watermark (S-03);
-    // raw_series has no provider column, so the row names its table's one writer (D2).
-    expect(within(rows).getAllByRole("row")[2].textContent).toContain("stored by FRED · all 358 rows · the table's one writerBAMLC0A0CMDec 1, 1996Sep 23, 2026");
+    // raw_series has no provider column, so the row names its one writer (D2).
+    expect(within(rows).getAllByRole("row")[2].textContent).toContain("stored by FRED · all 358 rows · its one writerBAMLC0A0CMDec 1, 1996Sep 23, 2026");
     expect(screen.getByText("showing 2 of 2 · the list scrolls inside the group; the page does not grow")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /^Rates/ }));
     await waitFor(() => expect(screen.getByTestId("loc").textContent).toContain("group=rates"));

@@ -27,6 +27,7 @@ from api.main import app
 from src.analytics import dbpath
 from src.desk import event_study as es
 from tests import desk_contract as dc
+from tests import desk_macro_store
 from tests.test_desk_v2_study import _serve
 from tests.test_event_study import _synthetic_db
 
@@ -43,8 +44,9 @@ date TEXT NOT NULL, value REAL NOT NULL, fetched_at TEXT NOT NULL, UNIQUE(series
 
 
 def _overview_db(path: Path) -> Path:
-    """The synthetic store, plus monthly recession inputs (the NBER dates stand
-    in for USREC) and the Desk store's summary watermark."""
+    """The synthetic store, plus monthly series (the recession model's inputs and
+    target since plan v2, invented: tests/desk_macro_store.recession_model_series)
+    and the Desk store's summary watermark."""
     _synthetic_db(path)
     rng = np.random.default_rng(11)
     months = pd.date_range("1990-01-01", "2026-08-01", freq="MS")
@@ -65,6 +67,9 @@ def _overview_db(path: Path) -> Path:
     for sid, vals in series.items():
         conn.executemany("INSERT INTO raw_series (series_id, date, value, fetched_at) VALUES (?,?,?,?)",
                          [(sid, m.strftime("%Y-%m-%d"), float(v), "t") for m, v in zip(months, vals)])
+    for sid, s in desk_macro_store.recession_model_series(rng, "2026-08").items():
+        conn.executemany("INSERT INTO raw_series (series_id, date, value, fetched_at) VALUES (?,?,?,?)",
+                         [(sid, m.strftime("%Y-%m-%d"), float(v), "t") for m, v in s.items()])
     conn.execute("INSERT OR REPLACE INTO source_watermarks VALUES ('desk_series', '2026-09-18', NULL, "
                  "'2026-09-19T05:07:11Z', '2026-09-19T05:07:11Z', 'ok', NULL)")
     # the classifier's own column, which get_recession_metrics reads (a NULL there empties its answer)
@@ -353,9 +358,15 @@ def test_the_recession_provenance_dates_the_served_score(served, monkeypatch):
     assert prov["scoring_index"] == served_dates, "the extraction's scoring rows are the served score's"
     assert tile["probability_month"] == served_dates[-1][:7] == prov["probability_month"]
     last = pd.Timestamp(served_dates[-1])
-    assert tile["inputs_through"] == (last - pd.DateOffset(months=3)).strftime("%Y-%m")  # no gap in these months
+    # Plan v2: each input at its own lag (the spread twelve months back, the credit input three); the newest is
+    # inputs_through. Which credit input serves (the premium, or Baa−10y once the premium is over three months
+    # old) follows the day the suite runs, so the expectation is read from the served model's own features.
+    from src.analytics.recession import FEATURES, MODELS
+
+    want = {f: (last - pd.DateOffset(months=FEATURES[f]["lag"])).strftime("%Y-%m") for f in MODELS[prov["model_id"]]["features"]}
+    assert tile["feature_months"] == prov["feature_months"] == want and set(want) >= {"curve_3m"}
+    assert tile["inputs_through"] == max(want.values()) == (last - pd.DateOffset(months=3)).strftime("%Y-%m")
     assert tile["score"] == metrics["recession_prob"] / 100 and tile["band"] == desk_v2.recession_band(tile["score"])
-    assert set(prov["feature_months"]) == set(["yield_curve", "unemployment", "hy_spread", "indpro_yoy", "lei_proxy"])
 
 
 def test_without_the_models_inputs_the_recession_tile_awaits(install_worker, monkeypatch, tmp_path):
