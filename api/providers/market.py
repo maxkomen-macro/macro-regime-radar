@@ -637,13 +637,19 @@ _ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 def _split_day(value: object) -> date | None:
-    """A split entry's date as a real calendar date: YYYY-MM-DD, optionally
-    followed by a time ("T…" or " …"). None for anything else, an impossible
-    date included (review 2: "2026-11-31" compared as text read as in window)."""
-    if not isinstance(value, str) or not _ISO_DAY.fullmatch(value[:10]) or value[10:11] not in ("", "T", " "):
+    """A split entry's date as a real calendar date: a plain YYYY-MM-DD, or a
+    whole, valid ISO timestamp on that date ("T" or a space before the time).
+    None for anything else: an impossible date (review 2: "2026-11-31"
+    compared as text read as in window) or anything after the date that is not
+    a valid time (review 3: "2026-12-01Tjunk" applied a bogus split)."""
+    if not isinstance(value, str) or not _ISO_DAY.fullmatch(value[:10]):
         return None
     try:
-        return date.fromisoformat(value[:10])
+        if len(value) == 10:
+            return date.fromisoformat(value)
+        if value[10] not in ("T", " "):
+            return None
+        return datetime.fromisoformat(value).date()  # the whole string must parse
     except ValueError:
         return None
 

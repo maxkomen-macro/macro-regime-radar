@@ -1018,7 +1018,8 @@ class QuoteHub:
         mono = time.monotonic()
         for key in [k for k, at in self._backfill_tried.items() if mono - at > 86400.0]:
             self._backfill_tried.pop(key, None)
-        await self._check_b_splits(mono)
+        if not await self._check_b_splits(mono):
+            return  # review 3: a read refused for budget ends the whole pass
         for sym, q in list(self.quotes.items()):
             if self._feed_of(sym) != "us" or q.get("src") not in ("ws", "rest") or q.get("dc") is not None or q.get("t") is None:
                 continue
@@ -1073,7 +1074,7 @@ class QuoteHub:
                 return slot
         return None
 
-    async def _check_b_splits(self, mono: float) -> None:
+    async def _check_b_splits(self, mono: float) -> bool:
         """Codex S-02: a (b) anchor is the prior session's close, on that
         session's share basis. Read EODHD's split list for the session it is
         FOR; across a split, divide the anchor by the split factor and
@@ -1081,7 +1082,8 @@ class QuoteHub:
         (Codex S-03, `_anchor_for`). An unreadable split drops the anchor (no
         basis, no number); a failed read keeps it held back and asks again
         after BACKFILL_RETRY_S. Runs right after the REST rows that set it are
-        stored, before the backfill reads any daily bar."""
+        stored, before the backfill reads any daily bar. False when a read could not
+        get budget (review 3): the caller's pass ends there."""
         for cutoff_key in [k for k in self._b_factor if k[1] < date.today() - timedelta(days=10)]:
             self._b_factor.pop(cutoff_key, None)
         for sym, session in sorted(self._b_unchecked):
@@ -1096,7 +1098,7 @@ class QuoteHub:
             if not codes:
                 continue
             if not await self._await_budget(1):
-                return
+                return False
             tried = self._backfill_tried.get((sym, session, "split"))
             if (tried is not None and mono - tried < BACKFILL_RETRY_S) or (sym, session) not in self._b_unchecked:
                 continue  # review 2: started by another pass while we waited, or settled
@@ -1106,7 +1108,7 @@ class QuoteHub:
             except _eod.RateLimited:
                 self._backfill_tried.pop((sym, session, "split"), None)
                 self.stats["us_anchor_budget_waits"] += 1
-                return
+                return False
             except Exception as exc:  # noqa: BLE001
                 log.warning("split list for %s (%s) unavailable: %s", sym, session, self._redact(str(exc)))
                 continue
@@ -1135,6 +1137,7 @@ class QuoteHub:
                 slot[sym] = (prev / factor, session)
                 self.stats["us_anchor_split_adjusted"] += 1
             self._reprice(sym)  # Codex S-03: the anchor prices from here on
+        return True
 
     async def _seed_loop(self) -> None:
         """Populate every symbol from the delayed REST endpoint at startup,

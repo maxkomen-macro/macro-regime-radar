@@ -861,3 +861,69 @@ def test_review2_a_throttled_background_read_is_asked_again_on_the_next_pass(mon
     assert h.quotes["SPY"]["dc"] is None and ("SPY", TUE) not in h._backfill_tried
     asyncio.run(h._backfill_anchors(now=EVENING))
     assert calls == ["SPY.US", "SPY.US"] and h.quotes["SPY"]["dc"] == pytest.approx(2.5)
+
+
+# ── independent review, round 3 (on 20d5ca5c) ───────────────────────────────
+
+
+@pytest.mark.parametrize("bad_day", ["2026-12-01Tjunk", "2026-12-01 junk", "2026-12-01T25:00:00", "2026-12-01T"])
+def test_review3_a_split_timestamp_must_be_whole_and_valid(upstream, bad_day):
+    """Review 3, P2: the date part was parsed and anything after "T" or a space
+    let through, so "2026-12-01Tjunk" applied a bogus 2-for-1 (+2.50% read +105%)."""
+    script, _calls = upstream
+    script["/api/real-time/SYN.US"] = (200, _row("SYN", TUE_CLOSE, BAD_PREV, CLOSE))
+    script["/api/eod/SYN.US"] = (200, _bars(("2026-11-30", 200.0)))
+    script["/api/splits/SYN.US"] = (200, [{"date": bad_day, "split": "2.000000/1.000000"}])
+    p = market.profile("SYN")
+    assert p["prev_close"] is None and p["day_change_pct"] is None
+    with pytest.raises(market.ProviderError):
+        market.split_factor("SYN.US", TUE)
+    assert len(market._split_factor_cache._data) == 0 and len(market._prev_close_cache._data) == 0
+
+
+@pytest.mark.parametrize("good_day", ["2026-12-01", "2026-12-01T00:00:00", "2026-12-01 00:00:00.000", "2026-12-01T00:00:00+00:00", "2026-12-01T00:00:00Z"])
+def test_review3_a_whole_valid_split_timestamp_still_counts(upstream, good_day):
+    script, _calls = upstream
+    script["/api/real-time/SYN.US"] = (200, _row("SYN", TUE_CLOSE, BAD_PREV, CLOSE))
+    script["/api/eod/SYN.US"] = (200, _bars(("2026-11-30", 200.0)))
+    script["/api/splits/SYN.US"] = (200, [{"date": good_day, "split": "2.000000/1.000000"}])
+    assert market.split_factor("SYN.US", TUE) == pytest.approx(2.0)
+    p = market.profile("SYN")
+    assert p["prev_close"] == pytest.approx(MON_CLOSE) and p["day_change_pct"] == pytest.approx(2.5)
+
+
+def test_review3_a_split_read_refused_for_budget_stops_the_whole_pass(monkeypatch):
+    """Review 3, P3: a split read refused for budget stopped only the split
+    loop; the same pass then went on to daily-bar reads. Any refusal ends it."""
+    split_calls: list[str] = []
+    bar_calls: list[str] = []
+
+    def splits(code, session):
+        split_calls.append(code)
+        raise eod.RateLimited(eod.PROVIDER, "throttled")
+
+    def bars(code, session):
+        bar_calls.append(code)
+        return MON_CLOSE
+
+    monkeypatch.setattr(stream._market, "split_factor", splits)
+    monkeypatch.setattr(stream._market, "previous_close", bars)
+    h = _hub()
+    h._store_rest_quote(_row("SYN", TUE_CLOSE, BAD_PREV, CLOSE), delayed=True, now=WED_PRE)
+    assert ("SYN", WED) in h._b_unchecked and h.quotes["SYN"]["dc"] is None  # also needs Tuesday's close
+    asyncio.run(h._backfill_anchors(now=WED_PRE))
+    assert split_calls == ["SYN.US"] and bar_calls == []
+    assert ("SYN", WED, "split") not in h._backfill_tried and h.stats["us_anchor_budget_waits"] == 1
+
+
+def test_review3_a_split_check_that_cannot_get_budget_stops_the_whole_pass(monkeypatch):
+    """The same for a split check whose wait for budget runs out."""
+    monkeypatch.setattr(eod, "_bucket", cache_mod.TokenBucket(rate=0.0, burst=stream.BACKFILL_VISITOR_RESERVE))
+    monkeypatch.setattr(stream, "BUDGET_WAIT_S", 0.3)
+    bar_calls: list[str] = []
+    monkeypatch.setattr(stream._market, "split_factor", lambda code, session: pytest.fail("read without budget"))
+    monkeypatch.setattr(stream._market, "previous_close", lambda code, session: bar_calls.append(code) or MON_CLOSE)
+    h = _hub()
+    h._store_rest_quote(_row("SYN", TUE_CLOSE, BAD_PREV, CLOSE), delayed=True, now=WED_PRE)
+    asyncio.run(h._backfill_anchors(now=WED_PRE))
+    assert bar_calls == [] and h.stats["us_anchor_budget_waits"] == 1
