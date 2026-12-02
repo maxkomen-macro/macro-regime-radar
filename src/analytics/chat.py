@@ -479,6 +479,15 @@ def _month_after_today(month: Any) -> bool | None:
     return month[:7] > _today().strftime("%Y-%m")
 
 
+def _dated_recession_view(view: Any) -> Any:
+    """The view plus target_month_after_today, computed on every call: it reads
+    the clock, so it is never stored with the view, which the worker and the
+    module cache keep for a whole generation or database key (Codex A-06)."""
+    if not isinstance(view, dict):
+        return view
+    return {**view, "target_month_after_today": _month_after_today(view.get("target_month"))}
+
+
 def recession_view_from_metrics(m: dict) -> dict[str, Any]:
     """The assistant's view of one get_recession_metrics() result."""
     series = m.get("recession_prob_series")
@@ -492,7 +501,6 @@ def recession_view_from_metrics(m: dict) -> dict[str, Any]:
                    f"months since {model.get('sample_start') or 'its sample start'}; the app's recession probability"),
         "probability_pct": prob, "label": m.get("recession_label"),
         "target_month": target,
-        "target_month_after_today": _month_after_today(target),
         "inputs": [{"name": f.get("label"), "value": f.get("value"), "unit": f.get("unit"), "month": f.get("month"),
                     "lag_months": f.get("lag_months")} for f in model.get("features") or []],
         "fallback_reason": model.get("fallback_reason"),
@@ -519,7 +527,7 @@ def _tool_get_recession_probability() -> dict[str, Any]:
                 "regime classifier's separate Recession Risk odds (0-1). Never present one as the other.",
     }
     try:
-        out["recession_model"] = _recession_model_view()
+        out["recession_model"] = _dated_recession_view(_recession_model_view())
     except Exception as exc:  # the model needs pandas/scikit-learn and enough history
         out["recession_model"] = {"error": f"recession model unavailable ({type(exc).__name__})"}
     with _ro_conn() as conn:
