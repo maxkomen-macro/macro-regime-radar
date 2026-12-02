@@ -251,8 +251,15 @@ class QuoteHub:
         # quote, which is priced against it until the next open
         # (fix/after-close-day-change). Same shape as _prev_close.
         self._held_close: dict[str, tuple[float, date]] = {}
-        # (symbol, session) → monotonic time of the last daily-bar read.
-        self._backfill_tried: dict[tuple[str, date], float] = {}
+        # (symbol, session[, "split"]) → monotonic time of the last daily-bar
+        # or split-list read.
+        self._backfill_tried: dict[tuple, float] = {}
+        # Codex S-02: a (b) anchor is the prior session's close on that
+        # session's share basis. Until EODHD's split list is read for the
+        # target session it is (symbol, session) in _b_unchecked; once read,
+        # the factor is kept so a re-polled (b) row lands on the same basis.
+        self._b_unchecked: set[tuple[str, date]] = set()
+        self._b_factor: dict[tuple[str, date], float] = {}
         # Ops counters for /api/stream/debug — how many raw frames each feed
         # delivered, how often it (re)connected, and what got stored/flushed.
         self.stats: dict[str, Any] = {
@@ -271,6 +278,8 @@ class QuoteHub:
             "us_rest_held": 0,
             # Previous closes read from EODHD's daily bars after a restart (fix/after-close-day-change).
             "us_anchor_backfills": 0,
+            # (b) anchors put on the next session's share basis across a split (Codex S-02).
+            "us_anchor_split_adjusted": 0,
             "flushes_sent": 0,
             "dynamic_subscribes": 0,
             "dynamic_unsubscribes": 0,
@@ -779,6 +788,8 @@ class QuoteHub:
             return  # an older session, or a clock fault
         if prev is None or prev <= 0:
             return  # Codex R-03: finite (via _f) and positive only
+        if how == "b" and (sym, target) in self._b_factor:
+            prev = prev / self._b_factor[(sym, target)]  # Codex S-02: the split basis already read
         kept = self._prev_close.get(sym)
         kept_how = self._prev_close_how.get(sym)
         if kept is not None and kept[1] == target and kept_how is not None:
@@ -787,6 +798,10 @@ class QuoteHub:
             if kept_how[0] == how and ts < kept_how[1]:
                 return  # an older row of the same kind never replaces a newer one
         self._prev_close_how[sym] = (how, ts)
+        if how == "b" and (sym, target) not in self._b_factor:
+            self._b_unchecked.add((sym, target))
+        else:
+            self._b_unchecked.discard((sym, target))
         if kept == (prev, target):
             return
         if kept is not None and kept[1] < target:
@@ -933,6 +948,7 @@ class QuoteHub:
                 self._held_close[sym] = kept
             self._prev_close[sym] = (prev, session)
             self._prev_close_how[sym] = ("e", 0.0)
+            self._b_unchecked.discard((sym, session))
         elif session < target:
             self._held_close[sym] = (prev, session)
         else:
@@ -952,6 +968,7 @@ class QuoteHub:
         mono = time.monotonic()
         for key in [k for k, at in self._backfill_tried.items() if mono - at > 86400.0]:
             self._backfill_tried.pop(key, None)
+        await self._check_b_splits(mono)
         for sym, q in list(self.quotes.items()):
             if self._feed_of(sym) != "us" or q.get("src") not in ("ws", "rest") or q.get("dc") is not None or q.get("t") is None:
                 continue
@@ -972,6 +989,57 @@ class QuoteHub:
                 continue
             if prev is not None and self._set_backfilled_anchor(sym, session, prev, now):
                 self.stats["us_anchor_backfills"] += 1
+
+    def _anchor_slot(self, sym: str, session: date) -> dict[str, tuple[float, date]] | None:
+        for slot in (self._prev_close, self._held_close):
+            kept = slot.get(sym)
+            if kept is not None and kept[1] == session:
+                return slot
+        return None
+
+    async def _check_b_splits(self, mono: float) -> None:
+        """Codex S-02: a (b) anchor is the prior session's close, on that
+        session's share basis. Read EODHD's split list for the session it is
+        FOR; across a split, divide the anchor by the split factor and
+        re-price the quote. An unreadable split drops the anchor (no basis,
+        no number); a failed read keeps it and asks again after
+        BACKFILL_RETRY_S. Runs right after the REST rows that set it are
+        stored, before the backfill reads any daily bar."""
+        for cutoff_key in [k for k in self._b_factor if k[1] < date.today() - timedelta(days=10)]:
+            self._b_factor.pop(cutoff_key, None)
+        for sym, session in sorted(self._b_unchecked):
+            slot = self._anchor_slot(sym, session)
+            if slot is None:
+                self._b_unchecked.discard((sym, session))
+                continue
+            tried = self._backfill_tried.get((sym, session, "split"))
+            if tried is not None and mono - tried < BACKFILL_RETRY_S:
+                continue
+            self._backfill_tried[(sym, session, "split")] = mono
+            codes = self._rest_tickers([sym])
+            if not codes:
+                continue
+            try:
+                factor = await asyncio.to_thread(_market.split_factor, codes[0], session)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("split list for %s (%s) unavailable: %s", sym, session, self._redact(str(exc)))
+                continue
+            if (sym, session) not in self._b_unchecked or self._anchor_slot(sym, session) is not slot:
+                continue  # replaced meanwhile by an (a) row or the target moved on
+            self._b_unchecked.discard((sym, session))
+            if factor is None:
+                slot.pop(sym, None)
+                q = self.quotes.get(sym)
+                if q and q.get("t") is not None and _ny_day(q["t"] / 1000.0) == session and q.get("dc") is not None:
+                    self.quotes[sym] = {**q, "dc": None, "dd": None}
+                    self._dirty.add(sym)
+                continue
+            self._b_factor[(sym, session)] = factor
+            if factor != 1.0:
+                prev, _ = slot[sym]
+                slot[sym] = (prev / factor, session)
+                self.stats["us_anchor_split_adjusted"] += 1
+                self._reprice(sym)
 
     async def _seed_loop(self) -> None:
         """Populate every symbol from the delayed REST endpoint at startup,

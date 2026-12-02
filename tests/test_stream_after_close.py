@@ -172,6 +172,7 @@ class _Bars:
 def test_a_restart_in_the_evening_reads_the_missing_close_from_the_daily_bars(monkeypatch):
     bars = _Bars({("SPY.US", TUE): MON_CLOSE})
     monkeypatch.setattr(stream._market, "previous_close", bars)
+    monkeypatch.setattr(stream._market, "split_factor", lambda code, session: 1.0)
     h = _hub()
     h._store_rest_quote(_row("SPY", TUE_CLOSE, BAD_PREV, CLOSE), delayed=True, now=EVENING)
     assert h.quotes["SPY"]["p"] == TUE_CLOSE
@@ -194,6 +195,7 @@ def test_a_restart_in_the_evening_reads_the_missing_close_from_the_daily_bars(mo
 def test_a_restart_before_the_open_prices_yesterdays_close_and_keeps_todays_anchor(monkeypatch):
     bars = _Bars({("SPY.US", TUE): MON_CLOSE})
     monkeypatch.setattr(stream._market, "previous_close", bars)
+    monkeypatch.setattr(stream._market, "split_factor", lambda code, session: 1.0)
     h = _hub()
     h._store_rest_quote(_row("SPY", TUE_CLOSE, BAD_PREV, CLOSE), delayed=True, now=WED_PRE)
     assert h._prev_close["SPY"] == (TUE_CLOSE, WED)  # rule (b): Tuesday's close for Wednesday
@@ -208,6 +210,7 @@ def test_a_restart_before_the_open_prices_yesterdays_close_and_keeps_todays_anch
 def test_a_failed_or_empty_daily_bar_read_leaves_the_dash_and_waits_before_asking_again(monkeypatch):
     bars = _Bars({("SPY.US", TUE): ProviderUnavailable("eodhd", "down"), ("QQQ.US", TUE): None})
     monkeypatch.setattr(stream._market, "previous_close", bars)
+    monkeypatch.setattr(stream._market, "split_factor", lambda code, session: 1.0)
     clock = {"t": 1_000.0}
     monkeypatch.setattr(stream.time, "monotonic", lambda: clock["t"])
     h = _hub()
@@ -228,6 +231,7 @@ def test_a_failed_or_empty_daily_bar_read_leaves_the_dash_and_waits_before_askin
 def test_the_backfill_never_overrides_an_anchor_from_the_feed(monkeypatch):
     bars = _Bars({("SPY.US", TUE): 50.0})
     monkeypatch.setattr(stream._market, "previous_close", bars)
+    monkeypatch.setattr(stream._market, "split_factor", lambda code, session: 1.0)
     h = _hub()
     _through_the_session(h)
     h._store_rest_quote(_row("SPY", TUE_CLOSE, BAD_PREV, CLOSE), delayed=True, now=EVENING)
@@ -240,6 +244,7 @@ def test_the_backfill_never_overrides_an_anchor_from_the_feed(monkeypatch):
 def test_the_seed_cycle_runs_the_backfill(monkeypatch):
     bars = _Bars({("SPY.US", TUE): MON_CLOSE})
     monkeypatch.setattr(stream._market, "previous_close", bars)
+    monkeypatch.setattr(stream._market, "split_factor", lambda code, session: 1.0)
     h = _hub()
 
     async def fake_fetch(_client, tickers):
@@ -249,6 +254,87 @@ def test_the_seed_cycle_runs_the_backfill(monkeypatch):
     monkeypatch.setattr(stream, "target_session", lambda now: TUE)
     asyncio.run(h._seed_symbols(["SPY"]))
     assert bars.calls == [("SPY.US", TUE)] and h.quotes["SPY"]["dc"] == pytest.approx(2.5)
+
+
+# ── Codex S-02: a (b) anchor across a split ─────────────────────────────────
+
+
+class _Splits:
+    def __init__(self, answers: dict) -> None:
+        self.answers = answers
+        self.calls: list[tuple[str, date]] = []
+
+    def __call__(self, code: str, session: date):
+        self.calls.append((code, session))
+        a = self.answers.get((code, session), 1.0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+
+def _split_night(monkeypatch, factor) -> tuple[stream.QuoteHub, _Splits]:
+    """Codex's repro: Tuesday's close 205 stamped 16:00 is seeded after midnight (rule b
+    for Wednesday); Wednesday opens after a 2-for-1 split."""
+    splits = _Splits({("SYN.US", WED): factor})
+    monkeypatch.setattr(stream._market, "split_factor", splits)
+    monkeypatch.setattr(stream._market, "previous_close", lambda code, session: 200.0)
+    h = _hub()
+    h._dynamic["SYN"] = {"feed": "us", "watchers": set(), "last_seen": 0.0}
+    h._store_rest_quote(_row("SYN", 205.0, 205.1, CLOSE), delayed=True, now=AFTER_MIDNIGHT)
+    assert h._prev_close["SYN"] == (205.0, WED) and ("SYN", WED) in h._b_unchecked
+    return h, splits
+
+
+def test_s02_a_rule_b_anchor_is_put_on_the_split_basis_before_the_open(monkeypatch):
+    h, splits = _split_night(monkeypatch, 2.0)
+    asyncio.run(h._backfill_anchors(now=AFTER_MIDNIGHT))
+    assert splits.calls == [("SYN.US", WED)]
+    assert h._prev_close["SYN"] == (pytest.approx(102.5), WED) and not h._b_unchecked
+    assert h.stats["us_anchor_split_adjusted"] == 1
+    # Tuesday's own closing quote is priced on Tuesday's basis (held backfill: 200 → +2.5%).
+    assert h.quotes["SYN"]["dc"] == pytest.approx(2.5)
+    # A re-polled Tuesday row (rule b) lands on the same basis, with no new read.
+    h._store_rest_quote(_row("SYN", 205.0, 205.1, CLOSE), delayed=True, now=WED_PRE)
+    assert h._prev_close["SYN"] == (pytest.approx(102.5), WED) and not h._b_unchecked
+    asyncio.run(h._backfill_anchors(now=WED_PRE))
+    assert len(splits.calls) == 1
+    # Wednesday: a tick at 105.0625 is +2.5%, and so is a close-stamped Wednesday row.
+    h._handle_tick("us", _tick("SYN", 105.0625, WED_OPEN_TICK))
+    assert h.quotes["SYN"]["dc"] == pytest.approx(2.5)
+    h._store_rest_quote(_row("SYN", 105.0625, 105.0, _utc(2026, 12, 2, 21)), delayed=True, now=_utc(2026, 12, 2, 22))
+    assert h.quotes["SYN"]["dc"] == pytest.approx(2.5)  # not −48.75%
+
+
+def test_s02_no_split_leaves_the_anchor_and_reads_once(monkeypatch):
+    h, splits = _split_night(monkeypatch, 1.0)
+    asyncio.run(h._backfill_anchors(now=AFTER_MIDNIGHT))
+    assert h._prev_close["SYN"] == (205.0, WED) and h.stats["us_anchor_split_adjusted"] == 0
+    asyncio.run(h._backfill_anchors(now=WED_PRE))
+    assert len(splits.calls) == 1
+
+
+def test_s02_an_unreadable_split_drops_the_anchor(monkeypatch):
+    h, _splits = _split_night(monkeypatch, None)
+    asyncio.run(h._backfill_anchors(now=AFTER_MIDNIGHT))
+    assert "SYN" not in h._prev_close
+    h._handle_tick("us", _tick("SYN", 105.0, WED_OPEN_TICK))
+    assert h.quotes["SYN"]["dc"] is None
+
+
+def test_s02_a_failed_split_read_is_asked_again_later_and_an_a_row_settles_it(monkeypatch):
+    clock = {"t": 5_000.0}
+    monkeypatch.setattr(stream.time, "monotonic", lambda: clock["t"])
+    h, splits = _split_night(monkeypatch, ProviderUnavailable("eodhd", "down"))
+    asyncio.run(h._backfill_anchors(now=AFTER_MIDNIGHT))
+    assert ("SYN", WED) in h._b_unchecked and len(splits.calls) == 1
+    asyncio.run(h._backfill_anchors(now=AFTER_MIDNIGHT))
+    assert len(splits.calls) == 1  # inside the retry window
+    # A Wednesday row (rule a) brings EODHD's previousClose: nothing left to check.
+    h._store_rest_quote(_row("SYN", 103.0, 102.5, WED_PRE), delayed=True, now=WED_PRE)
+    assert h._prev_close["SYN"] == (102.5, WED) and not h._b_unchecked
+    clock["t"] += stream.BACKFILL_RETRY_S + 1
+    asyncio.run(h._backfill_anchors(now=WED_PRE))
+    assert len(splits.calls) == 1
 
 
 # ── the single-name quote (profile) ────────────────────────────────────────

@@ -129,7 +129,7 @@ def _executor() -> ThreadPoolExecutor:
 
 
 def clear_caches() -> None:
-    for c in (_search_cache, _identity_cache, _profile_cache, _candles_cache, _actions_cache, _exp_cache, _chain_cache, _ticks_cache, _fundamentals_cache, _daily_cache, _prev_close_cache):
+    for c in (_search_cache, _identity_cache, _profile_cache, _candles_cache, _actions_cache, _exp_cache, _chain_cache, _ticks_cache, _fundamentals_cache, _daily_cache, _prev_close_cache, _split_factor_cache):
         c.clear()
     # the Options Finder's (design F3): its chain windows
     _window_cache.clear()
@@ -630,16 +630,46 @@ def _split_ratio(text: Any) -> float | None:
     return ratio if ratio is not None and math.isfinite(ratio) and ratio > 0 else None
 
 
+_split_factor_cache = KeyedTTLCache(12 * 3600.0, 512)
+
+
+def split_factor(eodhd_code: str, session: date) -> float | None:
+    """New shares per old share across every split EODHD lists as effective
+    after the trading session before `session`, up to and including `session`
+    (1.0 when none): a close of the prior session divided by it is on
+    `session`'s share basis (Codex S-01, S-02). None when a listed split does
+    not parse (the basis cannot be established). Cached 12 h when found.
+    Raises ProviderError like any EODHD call."""
+    prior = cal.previous_trading_day(session)
+    key = f"{eodhd_code.upper()}|{prior.isoformat()}|{session.isoformat()}"
+    hit, age = _split_factor_cache.peek(key), _split_factor_cache.age(key)
+    if hit is not None and age is not None and age <= _split_factor_cache.ttl:
+        return hit
+    splits = _with_slot(lambda: client().splits(eodhd_code, from_=(prior + timedelta(days=1)).isoformat()))
+    factor = 1.0
+    for sp in splits:
+        day = str(sp.get("date") or "")[:10]
+        if not (prior.isoformat() < day <= session.isoformat()):
+            continue
+        ratio = _split_ratio(sp.get("split"))
+        if ratio is None:
+            return None
+        factor *= ratio
+    if not (math.isfinite(factor) and factor > 0):
+        return None
+    _split_factor_cache.put(key, factor)
+    return factor
+
+
 def previous_close(eodhd_code: str, session: date) -> float | None:
     """The close of the trading session before `session` on `session`'s share
     basis: EODHD's daily bar for exactly that session (raw `close`, so a
     dividend going ex on `session` stays in the day change, as in
-    previousClose), divided by every split EODHD lists as effective after it,
-    up to and including `session` (Codex S-01: a split day must not read as a
-    −50% or +100% day). None when EODHD has no bar dated that session or a
-    listed split does not parse. Only a found close is cached (12 h): a miss is
-    asked again next time. Raises ProviderError like any EODHD call (the split
-    read included: without it the basis cannot be established)."""
+    previousClose), divided by `split_factor` (Codex S-01: a split day must not
+    read as a −50% or +100% day). None when EODHD has no bar dated that session
+    or a listed split does not parse. Only a found close is cached (12 h): a
+    miss is asked again next time. Raises ProviderError like any EODHD call
+    (the split read included: without it the basis cannot be established)."""
     prior = cal.previous_trading_day(session)
     key = f"{eodhd_code.upper()}|{prior.isoformat()}|{session.isoformat()}"
     hit, age = _prev_close_cache.peek(key), _prev_close_cache.age(key)
@@ -655,15 +685,10 @@ def previous_close(eodhd_code: str, session: date) -> float | None:
             break
     if close is None:
         return None
-    splits = _with_slot(lambda: client().splits(eodhd_code, from_=(prior + timedelta(days=1)).isoformat()))
-    for sp in splits:
-        day = str(sp.get("date") or "")[:10]
-        if not (prior.isoformat() < day <= session.isoformat()):
-            continue
-        ratio = _split_ratio(sp.get("split"))
-        if ratio is None:
-            return None
-        close = close / ratio
+    factor = split_factor(eodhd_code, session)
+    if factor is None:
+        return None
+    close = close / factor
     if not (math.isfinite(close) and close > 0):
         return None
     _prev_close_cache.put(key, close)
