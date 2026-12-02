@@ -453,7 +453,7 @@ def test_both_writers_publish_the_validation_verdict_in_a_step_that_never_blocks
     under the same condition, a separate step writes publish/validation.json
     with exactly {verdict, mode, timestamp, db_sha256} (the sha256 of
     data/macro_radar.db, scripts/validation_asset.py) and uploads it with
-    --clobber; bounded at one minute and continue-on-error, so a failure only
+    --clobber; bounded at two minutes and continue-on-error, so a failure only
     leaves the verdict absent. The database's publish step never mentions it."""
     for name, mode in (("refresh-data.yml", None), ("intraday-refresh.yml", "intraday")):
         steps = next(iter(_load(name)["jobs"].values()))["steps"]
@@ -462,7 +462,8 @@ def test_both_writers_publish_the_validation_verdict_in_a_step_that_never_blocks
         publish, step = steps[u], steps[u + 1]
         assert step["name"] == "Publish the validation verdict", (name, names[u + 1])
         assert step["if"] == publish["if"], name
-        assert int(step["timeout-minutes"]) == 1 and step["continue-on-error"] is True, name
+        # two minutes since 2026-12-01: room for its two upload attempts (test_every_release_read_and_write_is_retried)
+        assert int(step["timeout-minutes"]) == 2 and step["continue-on-error"] is True, name
         assert step["env"]["GH_TOKEN"] == "${{ secrets.GITHUB_TOKEN }}", name
         run = step["run"]
         assert "python scripts/validation_asset.py validation.json data/macro_radar.db publish/validation.json" in run, name
@@ -607,14 +608,29 @@ def test_the_import_walk_reaches_httpx_through_the_pin_step():
 # off the validator's row-loss and regression checks. The artifact actions at @v4 ran on
 # Node 20 and warned on every run.
 
+import json  # noqa: E402
 import subprocess  # noqa: E402
 
 DATA_WORKFLOWS = ("refresh-data.yml", "intraday-refresh.yml", "daily-memo.yml", "weekly-memo.yml")
 RETRY = ROOT / "scripts" / "gh_retry.sh"
 SOURCE = ". scripts/gh_retry.sh"
 GH_RELEASE = re.compile(r"\bgh release (view|create|download|upload)\b")
-# the waits between attempts with the defaults (4 attempts, first wait 5 s, doubling)
-MAX_WAIT_PER_CALL = 5 + 10 + 20
+UPLOAD_FORM = re.compile(r'^gh_upload_retry gh release upload data-latest \S+ --clobber --repo "\$DATA_RELEASE_REPO"$')
+LOWERED = re.compile(r"^GH_RETRY_ATTEMPTS=(\d+)\b")
+# The time budget a bounded step must leave for its release calls (independent review, P3:
+# counting only the waits left about 25 s for everything else in a one-minute step). Waits
+# between attempts are 5, 10, 20 s; each attempt of a view or download is allowed 15 s, each
+# upload attempt 25 s (the upload plus the release read that confirms it), and the step's own
+# work (its Python script, hashing) 10 s. An allowance, not a guarantee: a step cut off by its
+# timeout only loses best-effort metadata (every bounded step here is continue-on-error).
+WAITS = (5, 10, 20)
+CALL_S, UPLOAD_S, STEP_S = 15, 25, 10
+
+
+def _budget_s(calls: list[str], attempts: int) -> int:
+    waits = sum(WAITS[: attempts - 1])
+    per = [UPLOAD_S if ln.startswith("gh_upload_retry") else CALL_S for ln in calls if "retry gh release" in ln]
+    return STEP_S + sum(waits + attempts * p for p in per)
 
 
 def _all_steps(name: str) -> list[dict]:
@@ -634,17 +650,28 @@ def test_every_release_read_and_write_is_retried(name):
             verb = GH_RELEASE.search(ln).group(1)
             if verb == "create":
                 # creating the release is not repeatable; it only follows a failed (retried) view
-                assert "gh_retry" not in ln, (step["name"], ln)
+                assert "retry" not in ln, (step["name"], ln)
+                continue
+            if verb == "upload":
+                # an upload is retried only after the release shows it did not land (gh_upload_retry)
+                assert UPLOAD_FORM.match(ln), (step["name"], ln)
                 continue
             assert re.search(r"\bgh_retry gh release " + verb + r"\b", ln), (step["name"], ln)
         lines = [ln.strip() for ln in run.splitlines()]
         assert SOURCE in lines, f"{step['name']}: sources the helper"
         first_call = min(i for i, ln in enumerate(lines) if GH_RELEASE.search(ln))
         assert lines.index(SOURCE) < first_call, f"{step['name']}: the helper is sourced before the first call"
-        # a bounded step still has room for every retry it can make
+        lowered = [int(m.group(1)) for ln in lines if (m := LOWERED.match(ln))]
+        assert len(lowered) <= 1, step["name"]
+        if lowered:
+            # only a bounded best-effort step lowers its attempts, right after sourcing, and keeps a retry
+            assert step.get("timeout-minutes") and step.get("continue-on-error") is True, step["name"]
+            assert lines.index(SOURCE) + 1 == next(i for i, ln in enumerate(lines) if LOWERED.match(ln)), step["name"]
+            assert 2 <= lowered[0] < 4, step["name"]
+        # a bounded step still has room for every attempt it can make, not only the waits
         if step.get("timeout-minutes"):
-            retried = sum(1 for ln in calls if "gh_retry" in ln)
-            assert retried * MAX_WAIT_PER_CALL < int(step["timeout-minutes"]) * 60, step["name"]
+            attempts = lowered[0] if lowered else 4
+            assert _budget_s(calls, attempts) <= int(step["timeout-minutes"]) * 60, (step["name"], _budget_s(calls, attempts))
     assert seen >= 1, name
     # the job checks the repo out before any step sources the helper
     for job in _load(name)["jobs"].values():
@@ -702,12 +729,17 @@ def test_gh_retry_failure_is_visible_to_if_and_or(tmp_path):
     assert done.returncode == 0 and done.stdout.split() == ["caught", "fallback", "end"]
 
 
-def test_gh_retry_attempts_can_be_lowered_only_by_the_environment(tmp_path):
+def test_gh_retry_attempts_can_only_be_lowered_and_the_delay_never_set_by_a_workflow(tmp_path):
     done = _retry(f"gh_retry {_flaky(tmp_path, 99)} a b || true", tmp_path, GH_RETRY_ATTEMPTS="2")
     assert _read(tmp_path / "calls") == ["2"] and _read(tmp_path / "slept") == ["5"]
     for name in DATA_WORKFLOWS:
         text = (WF / name).read_text()
-        assert "GH_RETRY_ATTEMPTS" not in text and "GH_RETRY_DELAY" not in text, name
+        assert "GH_RETRY_DELAY" not in text, name
+        # the attempts are lowered only inside bounded steps (test_every_release_read_and_write_is_retried)
+        for job in _load(name)["jobs"].values():
+            assert "GH_RETRY_ATTEMPTS" not in json.dumps(job.get("env", {})), name
+            for step in job["steps"]:
+                assert "GH_RETRY_ATTEMPTS" not in json.dumps(step.get("env", {})), (name, step.get("name"))
 
 
 @pytest.mark.parametrize("name", ["refresh-data.yml", "intraday-refresh.yml"])
@@ -750,6 +782,156 @@ def test_an_empty_download_also_stops_the_run(tmp_path, name):
     done = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)
     assert done.returncode == 1 and "::error::Could not read data-latest" in done.stdout
     assert not (tmp_path / "data" / "previous.db").exists()
+
+
+# A fake `gh` over a directory standing in for the release (independent review of PR 77, P2).
+# Each `release upload` takes the next behaviour from plan.txt (the last one repeats):
+#   ok           the asset is replaced and gh succeeds
+#   accept-fail  GitHub keeps the new asset but gh reports a failure (a lost response)
+#   delete-fail  --clobber deletes the asset, then the upload fails
+#   fail         nothing changes and gh fails
+# `api repos/.../releases/tags/...` answers the asset's digest, or fails while api-down exists.
+FAKE_GH = r"""#!/usr/bin/env bash
+T="$FAKE_ROOT"; mkdir -p "$T/remote"
+if [ "$1 $2" = "release upload" ]; then
+  n=$(( $(cat "$T/uploads" 2>/dev/null || echo 0) + 1 )); echo $n > "$T/uploads"
+  how=$(sed -n "${n}p" "$T/plan.txt"); [ -n "$how" ] || how=$(tail -n 1 "$T/plan.txt")
+  name=$(basename "$4")
+  case "$how" in
+    ok) cp "$4" "$T/remote/$name"; exit 0 ;;
+    accept-fail) cp "$4" "$T/remote/$name"; echo "HTTP 502: connection reset" >&2; exit 1 ;;
+    delete-fail) rm -f "$T/remote/$name"; echo "HTTP 502" >&2; exit 1 ;;
+    *) echo "HTTP 502" >&2; exit 1 ;;
+  esac
+fi
+if [ "$1" = "api" ]; then
+  echo x >> "$T/reads"
+  [ -e "$T/api-down" ] && { [ -s "$T/api-down" ] && rm "$T/api-down"; echo "HTTP 503" >&2; exit 1; }
+  name=$(printf '%s' "$4" | sed -n 's/.*\.name == "\([^"]*\)".*/\1/p')
+  sum() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi; }
+  [ -f "$T/remote/$name" ] && echo "sha256:$(sum "$T/remote/$name" | cut -d' ' -f1)"
+  exit 0
+fi
+if [ "$1 $2" = "release download" ]; then
+  shift 3; pat=; dir=.
+  while [ $# -gt 0 ]; do case "$1" in -p|--pattern) pat=$2; shift 2 ;; -D|--dir) dir=$2; shift 2 ;; *) shift ;; esac; done
+  [ -f "$T/remote/$pat" ] || { echo "no asset matching $pat" >&2; exit 1; }
+  mkdir -p "$dir" && cp "$T/remote/$pat" "$dir/$pat"; exit 0
+fi
+exit 0
+"""
+
+
+def _fake_release(tmp_path: Path, plan: list[str], remote: dict | None = None) -> dict:
+    root = tmp_path / "fake"
+    (root / "remote").mkdir(parents=True)
+    for name, data in (remote or {}).items():
+        (root / "remote" / name).write_bytes(data)
+    (root / "plan.txt").write_text("\n".join(plan) + "\n")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "gh").write_text(FAKE_GH)
+    (bindir / "gh").chmod(0o755)
+    return {"PATH": f"{bindir}:/usr/bin:/bin", "FAKE_ROOT": str(root), "DATA_RELEASE_REPO": "o/r",
+            "GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "t", "GH_RETRY_DELAY": "0"}
+
+
+def _step(name: str, title: str) -> str:
+    return next(s for s in _all_steps(name) if s["name"] == title)["run"]
+
+
+def _run_in(workdir: Path, script: str, env: dict) -> subprocess.CompletedProcess:
+    (workdir / "scripts").mkdir(parents=True, exist_ok=True)
+    (workdir / "scripts" / "gh_retry.sh").write_text(RETRY.read_text())
+    return subprocess.run(["bash", "-e", "-c", script], cwd=workdir, env=env, capture_output=True, text=True, timeout=30)
+
+
+@pytest.mark.parametrize("name, title", [
+    ("refresh-data.yml", "Publish validated DB snapshot to data-latest release"),
+    ("intraday-refresh.yml", "Publish updated DB snapshot to data-latest release"),
+])
+def test_an_upload_github_accepted_is_never_deleted_by_a_retry(tmp_path, name, title):
+    # The reviewer's case: GitHub saves the new database but gh reports a failure. A retry with
+    # --clobber would delete that copy, and a failing replacement would leave no database, so the
+    # next refresh's fetch would stop. The helper reads the release first and finds the copy.
+    env = _fake_release(tmp_path, ["accept-fail", "delete-fail"], remote={"macro_radar.db": b"old db"})
+    pub = tmp_path / "publish"
+    (pub / "data").mkdir(parents=True)
+    (pub / "data" / "macro_radar.db").write_bytes(b"new validated db")
+    done = _run_in(pub, _step(name, title), env)
+    assert done.returncode == 0, done.stderr
+    assert (tmp_path / "fake" / "remote" / "macro_radar.db").read_bytes() == b"new validated db"
+    assert _read(tmp_path / "fake" / "uploads") == ["1"], "no second upload after the copy was found"
+    assert "on the release with this file's digest" in done.stderr
+    # and the next refresh starts from it
+    nxt = tmp_path / "next"
+    nxt.mkdir()
+    fetched = _run_in(nxt, _step(name, "Fetch current DB snapshot from data-latest release"), env)
+    assert fetched.returncode == 0, fetched.stdout + fetched.stderr
+    assert (nxt / "data" / "previous.db").read_bytes() == b"new validated db"
+
+
+def test_a_blind_retry_would_have_deleted_the_accepted_upload(tmp_path):
+    # The hazard the helper avoids, shown with gh_retry around the same upload (PR 77 at afd8781).
+    env = _fake_release(tmp_path, ["accept-fail", "delete-fail"], remote={"macro_radar.db": b"old db"})
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "macro_radar.db").write_bytes(b"new validated db")
+    done = _run_in(tmp_path, '. scripts/gh_retry.sh\n'
+                   'gh_retry gh release upload data-latest data/macro_radar.db --clobber --repo "$DATA_RELEASE_REPO"', env)
+    assert done.returncode == 1
+    assert not (tmp_path / "fake" / "remote" / "macro_radar.db").exists()
+
+
+def _upload(tmp_path: Path, env: dict, data: bytes = b"new") -> subprocess.CompletedProcess:
+    (tmp_path / "data").mkdir(exist_ok=True)
+    (tmp_path / "data" / "macro_radar.db").write_bytes(data)
+    return _run_in(tmp_path, '. scripts/gh_retry.sh\n'
+                   'gh_upload_retry gh release upload data-latest data/macro_radar.db --clobber --repo "$DATA_RELEASE_REPO"\n'
+                   'echo after', env)
+
+
+@pytest.mark.parametrize("plan, uploads", [
+    (["ok"], 1),
+    (["fail", "ok"], 2),                       # the old copy is still there: upload again
+    (["delete-fail", "delete-fail", "ok"], 3),  # the old copy is gone: upload again
+])
+def test_gh_upload_retry_uploads_again_only_while_the_release_lacks_this_file(tmp_path, plan, uploads):
+    env = _fake_release(tmp_path, plan, remote={"macro_radar.db": b"old"})
+    done = _upload(tmp_path, env)
+    assert done.returncode == 0 and done.stdout.split() == ["after"], done.stderr
+    assert (tmp_path / "fake" / "remote" / "macro_radar.db").read_bytes() == b"new"
+    assert _read(tmp_path / "fake" / "uploads") == [str(uploads)]
+
+
+def test_gh_upload_retry_does_not_upload_while_it_cannot_read_the_release(tmp_path):
+    # the upload landed but its answer was lost and the first read fails too: wait and read again
+    env = _fake_release(tmp_path, ["accept-fail", "delete-fail"], remote={"macro_radar.db": b"old"})
+    (tmp_path / "fake" / "api-down").write_text("once")
+    done = _upload(tmp_path, env)
+    assert done.returncode == 0, done.stderr
+    assert _read(tmp_path / "fake" / "uploads") == ["1"] and len(_read(tmp_path / "fake" / "reads")) == 2
+    assert (tmp_path / "fake" / "remote" / "macro_radar.db").read_bytes() == b"new"
+
+
+def test_gh_upload_retry_gives_up_after_four_attempts_and_stops_a_bash_e_step(tmp_path):
+    env = _fake_release(tmp_path, ["fail"], remote={"macro_radar.db": b"old"})
+    done = _upload(tmp_path, env)
+    assert done.returncode == 1 and "after" not in done.stdout
+    assert _read(tmp_path / "fake" / "uploads") == ["4"]
+    assert "upload of macro_radar.db failed 4 times" in done.stderr and "o/r" not in done.stderr
+    # a release that stays unreadable is not uploaded over either
+    env2 = _fake_release(tmp_path / "b", ["fail"], remote={"macro_radar.db": b"old"})
+    (tmp_path / "b" / "fake" / "api-down").write_text("")
+    done = _upload(tmp_path / "b", env2)
+    assert done.returncode == 1 and _read(tmp_path / "b" / "fake" / "uploads") == ["1"]
+    assert (tmp_path / "b" / "fake" / "remote" / "macro_radar.db").read_bytes() == b"old"
+
+
+def test_gh_upload_retry_refuses_any_other_form(tmp_path):
+    env = _fake_release(tmp_path, ["ok"])
+    done = _run_in(tmp_path, '. scripts/gh_retry.sh\ngh_upload_retry gh release upload data-latest x --repo o/r', env)
+    assert done.returncode == 2 and "expects" in done.stderr
+    assert not (tmp_path / "fake" / "uploads").exists()
 
 
 @pytest.mark.parametrize("name", DATA_WORKFLOWS)

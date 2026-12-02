@@ -106,7 +106,7 @@ jobs:
           gh_retry gh release view data-latest --repo "$DATA_RELEASE_REPO" >/dev/null 2>&1 \
             || gh release create data-latest --repo "$DATA_RELEASE_REPO" --title "Latest data snapshot" \
                  --notes "Rolling SQLite snapshot published by the refresh workflows. Not stored in git history."
-          gh_retry gh release upload data-latest data/macro_radar.db --clobber --repo "$DATA_RELEASE_REPO"
+          gh_upload_retry gh release upload data-latest data/macro_radar.db --clobber --repo "$DATA_RELEASE_REPO"
           echo "Uploaded DB snapshot ($(du -h data/macro_radar.db | cut -f1)) to data-latest."
 
       # FRAME3_API_PLAN.md S-01: the verdict published with the database, as
@@ -116,7 +116,7 @@ jobs:
       # whose database is already published: a failure only leaves it absent.
       - name: Publish the validation verdict
         if: steps.validate.outputs.upload == 'true'
-        timeout-minutes: 1
+        timeout-minutes: 2
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -124,8 +124,9 @@ jobs:
         run: |
           [ "$DATA_RELEASE_REPO" = "$GITHUB_REPOSITORY" ] || export GH_TOKEN="${DATA_RELEASE_TOKEN:?DATA_RELEASE_REPO names another repo but the DATA_RELEASE_TOKEN secret is not set}"
           . scripts/gh_retry.sh
+          GH_RETRY_ATTEMPTS=2  # best effort, bounded: two attempts fit the step's timeout (tests/test_workflows.py)
           python scripts/validation_asset.py validation.json data/macro_radar.db publish/validation.json
-          gh_retry gh release upload data-latest publish/validation.json --clobber --repo "$DATA_RELEASE_REPO"
+          gh_upload_retry gh release upload data-latest publish/validation.json --clobber --repo "$DATA_RELEASE_REPO"
 
       # Private storage cutover only (vars.DATA_RELEASE_MIRROR == 'true' while
       # DATA_RELEASE_REPO names another repo; docs/data/PRIVATE_STORAGE.md):
