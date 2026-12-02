@@ -42,6 +42,7 @@ function headers(env) {
 export class RateLimited extends Error {
   constructor(what, status, waitMs) {
     super(`${what} answered HTTP ${status} (rate limited); waiting ${Math.ceil(waitMs / 1000)} s`);
+    this.status = status; // GitHub answered: a refused dispatch started nothing
     this.waitMs = waitMs;
   }
 }
@@ -102,27 +103,35 @@ async function recentRuns(gh, workflow, nowMs) {
   return out;
 }
 
-/** A finished run's mode, from its jobs: "full", "other" or "unknown". Cached, since a finished run never changes. */
+/** A finished attempt's mode, from its jobs: "full", "other" or "unknown". Cached, since a finished attempt never changes. */
 function modeOf(jobs) {
   if (provenFull(jobs)) return "full";
   if (provenNotFull(jobs)) return "other";
   return "unknown";
 }
 
-/** The jobs fullState needs for each candidate, from the cache where the run has finished. */
+/**
+ * The jobs fullState needs for each candidate: those of the attempt the listing
+ * shows (a re-run keeps the run id and raises run_attempt), from the cache once
+ * that attempt has finished. Keyed by run id and attempt, so a failed first
+ * attempt never stands for a re-run.
+ */
 async function candidateJobs(gh, store, cands) {
   const cache = store.get("runModes") || {};
   const jobsByRun = {};
   const asJobs = (mode) => (mode === "unknown" ? [] : [{ steps: [
     { name: MODE_STEP, conclusion: "success" }, { name: FULL_ONLY_STEP, conclusion: mode === "full" ? "success" : "skipped" }] }]);
   await Promise.all(cands.map(async (r) => {
-    if (r.status === "completed" && cache[r.id]) { jobsByRun[r.id] = asJobs(cache[r.id]); return; }
-    const jobs = (await gh.get(`/actions/runs/${r.id}/jobs?per_page=100`)).jobs;
+    const attempt = r.run_attempt || 1;
+    const key = `${r.id}:${attempt}`;
+    if (r.status === "completed" && cache[key]) { jobsByRun[r.id] = asJobs(cache[key]); return; }
+    const jobs = (await gh.get(`/actions/runs/${r.id}/attempts/${attempt}/jobs?per_page=100`)).jobs;
     jobsByRun[r.id] = jobs;
-    if (r.status === "completed") cache[r.id] = modeOf(jobs);
+    if (r.status === "completed") cache[key] = modeOf(jobs);
   }));
-  const ids = Object.keys(cache).map(Number).sort((a, b) => b - a).slice(0, RUN_CACHE_SIZE);
-  store.put("runModes", Object.fromEntries(ids.map((id) => [id, cache[id]])));
+  const byNewest = (a, b) => { const [ia, aa] = a.split(":").map(Number); const [ib, ab] = b.split(":").map(Number); return ib - ia || ab - aa; };
+  const keys = Object.keys(cache).filter((k) => k.includes(":")).sort(byNewest).slice(0, RUN_CACHE_SIZE);
+  store.put("runModes", Object.fromEntries(keys.map((k) => [k, cache[k]])));
   return jobsByRun;
 }
 

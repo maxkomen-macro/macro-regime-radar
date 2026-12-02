@@ -20,14 +20,15 @@ beforeEach(() => {
       return new Response(null, { status: answers.dispatchStatus, headers: answers.dispatchHeaders });
     }
     if (answers.listStatus !== 200) return new Response("{}", { status: answers.listStatus, headers: answers.listHeaders });
-    const jobsPath = u.pathname.match(/\/actions\/runs\/(\d+)\/jobs$/);
-    if (jobsPath) return Response.json({ jobs: answers.jobs[jobsPath[1]] ?? [] });
+    const jobsPath = u.pathname.match(/\/actions\/runs\/(\d+)\/attempts\/(\d+)\/jobs$/);
+    if (jobsPath) return Response.json({ jobs: answers.jobs[`${jobsPath[1]}:${jobsPath[2]}`] ?? answers.jobs[jobsPath[1]] ?? [] });
     const wf = u.pathname.split("/").at(-2);
     if (answers.onList) await answers.onList(wf);
     const since = new Date(u.searchParams.get("created").replace(/^>=/, "")).getTime();
     const runs = answers.runs.filter((r) => r.wf === wf && new Date(r.created ?? "2026-12-01T11:16:00Z").getTime() >= since)
       .map((r) => ({ id: r.id ?? 1, head_branch: r.branch ?? "main", path: `.github/workflows/${r.wf}`, event: r.event ?? "schedule",
         status: typeof r.status === "function" ? r.status() : (r.status ?? "completed"), conclusion: r.conclusion ?? null,
+        run_attempt: r.attempt ?? 1,
         created_at: r.created ?? "2026-12-01T11:16:00Z" }));
     return Response.json({ total_count: runs.length, workflow_runs: runs });
   };
@@ -108,7 +109,7 @@ test("a full refresh on another branch does not satisfy the slot", async () => {
   answers.runs = [{ id: 43, branch: "feature/test", wf: "refresh-data.yml", event: "workflow_dispatch", status: "completed", conclusion: "success" }];
   answers.jobs = { 43: jobsFor("full") };
   assert.equal((await run("2026-12-01T11:20:00Z")).dispatch.job, "full");
-  assert.ok(!calls.some((c) => c.url.includes("/actions/runs/43/jobs")));
+  assert.ok(!calls.some((c) => c.url.includes("/actions/runs/43/")));
 });
 
 test("a finished run's jobs are read once, then remembered", async () => {
@@ -116,7 +117,24 @@ test("a finished run's jobs are read once, then remembered", async () => {
   answers.jobs = { 44: jobsFor("full") };
   await run("2026-12-01T11:20:00Z");
   await run("2026-12-01T11:25:00Z");
-  assert.equal(calls.filter((c) => c.url.includes("/actions/runs/44/jobs")).length, 1);
+  assert.equal(calls.filter((c) => c.url.includes("/actions/runs/44/attempts/1/jobs")).length, 1);
+});
+
+test("a rerun attempt that completes as a full refresh covers the slot", async () => {
+  // Codex S-07: attempt 1 failed before its mode was known and was remembered as "unknown",
+  // so the successful full rerun of the same run id never covered the slot
+  answers.runs = [{ id: 45, attempt: 1, wf: "refresh-data.yml", event: "schedule", status: "completed", conclusion: "failure" }];
+  answers.jobs = { "45:1": [{ name: "refresh", steps: [{ name: "Checkout repo", conclusion: "failure" },
+    { name: "Resolve refresh mode", conclusion: "skipped" }, { name: "Install dependencies (full)", conclusion: "skipped" }] }],
+  "45:2": jobsFor("full") };
+  answers.dispatchStatus = 422; // keep the first tick's full from being recorded as started
+  await assert.rejects(run("2026-12-01T11:20:00Z"), /HTTP 422/);
+  answers.dispatchStatus = 204;
+  answers.runs = [{ id: 45, attempt: 2, wf: "refresh-data.yml", event: "schedule", status: "completed", conclusion: "success" }];
+  const plan = await run("2026-12-01T11:25:00Z");
+  assert.equal(plan.full, "covered");
+  assert.equal(plan.dispatch, null);
+  assert.ok(calls.some((c) => c.url.includes("/actions/runs/45/attempts/2/jobs")));
 });
 
 test("two invocations at once start one run", async () => {
@@ -165,6 +183,19 @@ test("a 429 with Retry-After stops every call until GitHub's wait is over", asyn
   }
   assert.equal(posts().length, 1);
   assert.equal(calls.length, 3); // the first tick's two listings and its one dispatch
+});
+
+test("rate-limited dispatches do not use up the slot's full-refresh starts", async () => {
+  // Codex S-06: RateLimited carried no status, so a refused dispatch still counted as a start
+  answers.dispatchStatus = 429; answers.dispatchHeaders = { "retry-after": "60" };
+  for (const iso of ["2026-12-01T11:15:00Z", "2026-12-01T11:25:00Z", "2026-12-01T11:35:00Z"]) {
+    await assert.rejects(run(iso), /rate limited/);
+  }
+  answers.dispatchStatus = 204; answers.dispatchHeaders = {};
+  const plan = await run("2026-12-01T11:45:00Z");
+  assert.equal(plan.full, "due");
+  assert.equal(plan.dispatch?.job, "full");
+  assert.equal(posts().length, 4);
 });
 
 test("a rate-limited listing backs off without a Retry-After", async () => {
