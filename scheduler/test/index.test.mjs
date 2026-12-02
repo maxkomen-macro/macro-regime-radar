@@ -81,14 +81,13 @@ test("an idle tick makes no read, and a market-hours tick seven", async () => {
   await run("2026-12-06T03:05:00Z"); // Saturday night, not :40
   assert.equal(calls.length, 0);
   const plan = await run("2026-12-01T14:05:00Z");
-  assert.equal(plan.reads, 7); // two workflow listings, five active-status reads (Codex S-09)
+  assert.equal(plan.reads, 9); // two workflow listings, seven active-status reads (Codex S-09, S-12)
 });
 
-test("active runs are read by status, the waiting states before in progress", async () => {
+test("active runs are read by status one after another, in progress last", async () => {
   await run("2026-12-01T14:05:00Z");
   const byStatus = gets().map((c) => new URL(c.url)).filter((u) => u.pathname.endsWith("/actions/runs")).map((u) => u.searchParams.get("status"));
-  assert.deepEqual([...byStatus].sort(), ["in_progress", "pending", "queued", "requested", "waiting"]);
-  assert.equal(byStatus.at(-1), "in_progress");
+  assert.deepEqual(byStatus, ["requested", "queued", "pending", "waiting", "queued", "pending", "in_progress"]);
 });
 
 for (const [state, reason] of [["pending", /already waiting/], ["in_progress", /in progress/]]) {
@@ -101,6 +100,24 @@ for (const [state, reason] of [["pending", /already waiting/], ["in_progress", /
     assert.equal(posts().length, 0);
   });
 }
+
+// Every change of state GitHub can make while a run stays active, at every point in the status reads
+// (Codex S-12: a re-run moving from requested to queued between concurrent reads was missed).
+const TRANSITIONS = [["requested", "queued"], ["requested", "pending"], ["requested", "in_progress"], ["queued", "pending"],
+  ["pending", "queued"], ["queued", "waiting"], ["waiting", "queued"], ["pending", "waiting"], ["waiting", "pending"],
+  ["queued", "in_progress"], ["pending", "in_progress"], ["waiting", "in_progress"]];
+test("an old run's re-run changing state once during the status reads is always seen", async () => {
+  for (const [from, to] of TRANSITIONS) {
+    for (let k = 0; k <= 8; k += 1) {
+      store = memoryStore(); calls = [];
+      let reads = 0; // the run is `from` for the first k status reads, then `to`
+      answers.runs = [{ id: 52, attempt: 2, wf: "refresh-data.yml", created: "2026-11-30T11:17:00Z", status: () => (reads++ < k ? from : to) }];
+      const plan = await run("2026-12-02T14:05:00Z");
+      assert.equal(plan.dispatch, null, `${from} -> ${to} after ${k} reads: ${JSON.stringify(plan)}`);
+    }
+  }
+  assert.equal(posts().length, 0);
+});
 
 test("a run moving from pending to in progress between the status reads is still seen", async () => {
   let n = 0; // every read of this run sees it one step further on
@@ -225,7 +242,7 @@ test("a 429 with Retry-After stops every call until GitHub's wait is over", asyn
     assert.ok(plan.skipped.every((s) => /GitHub asked to wait until 2026-12-01T12:15:00Z/.test(s.reason)), JSON.stringify(plan));
   }
   assert.equal(posts().length, 1);
-  assert.equal(calls.length, 8); // the first tick's seven reads and its one dispatch
+  assert.equal(calls.length, 10); // the first tick's nine reads and its one dispatch
 });
 
 test("rate-limited dispatches do not use up the slot's full-refresh starts", async () => {

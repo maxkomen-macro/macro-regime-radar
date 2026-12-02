@@ -12,7 +12,7 @@
 // "true" logs the decision and starts nothing. The token is never logged.
 
 import {
-  DATA_WRITE, FULL_ONLY_STEP, LOOKBACK_HOURS, MODE_STEP, WAITING, dataWriteWaiting, decide, dueAt, fullCandidates, fullState, ownRunUnlisted,
+  DATA_WRITE, FULL_ONLY_STEP, LOOKBACK_HOURS, MODE_STEP, dataWriteWaiting, decide, dueAt, fullCandidates, fullState, ownRunUnlisted,
   provenFull, provenNotFull, refreshRunning, tickOf, workflowFile,
 } from "./plan.mjs";
 
@@ -110,18 +110,25 @@ async function allPages(gh, path) {
 }
 
 /**
+ * The order of the status reads for active runs. GitHub filters on one status per
+ * call, so the reads are made one after another, and a run that changes state
+ * between two of them is still seen when each state it can leave is read before
+ * the last read of each state it can enter: requested -> queued -> pending or
+ * waiting (and back to queued) -> in_progress. A run that changes state once
+ * during these reads is always seen; one that changed twice inside them could be
+ * missed, the same order of gap as the accepted queue race (RUNBOOK section 10).
+ */
+const ACTIVE_READ_ORDER = ["requested", "queued", "pending", "waiting", "queued", "pending", "in_progress"];
+
+/**
  * The data-write runs waiting or in progress, whatever their creation date: a
  * re-run keeps its run's first created_at, so the created>= listing misses an
- * old run re-run today (Codex S-09). GitHub filters on one status per call, so
- * the waiting states are read together first and in_progress last: a run moves
- * forward from waiting to in progress, so one that is active through these reads
- * is seen by one of them.
+ * old run re-run today (Codex S-09; read order: Codex S-12).
  */
 async function activeRuns(gh) {
-  const read = (status) => allPages(gh, `/actions/runs?status=${status}`);
-  const waiting = (await Promise.all(WAITING.map(read))).flat();
-  const running = await read("in_progress");
-  return [...waiting, ...running].filter((r) => DATA_WRITE.includes(workflowFile(r)));
+  const out = [];
+  for (const status of ACTIVE_READ_ORDER) out.push(...await allPages(gh, `/actions/runs?status=${status}`));
+  return out.filter((r) => DATA_WRITE.includes(workflowFile(r)));
 }
 
 /** A finished attempt's mode, from its jobs: "full", "other" or "unknown". Cached, since a finished attempt never changes. */
