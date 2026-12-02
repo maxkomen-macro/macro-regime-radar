@@ -243,6 +243,11 @@
   .lg-table .lg-verdict {
     text-align: left;
   }
+  /* Codex S-07: the table's fixed 92 px pill is wider than a third of a 320 or 360 px phone; here it fits its cell. */
+  .lg-table .lg-pill {
+    width: auto;
+    max-width: 100%;
+  }
   /* "○ Quiet · Nov 30" and "● Firing · day 10" read whole: the Latest cell takes two of the three columns. */
   .lg-table tbody td.lg-now {
     grid-column: span 2;

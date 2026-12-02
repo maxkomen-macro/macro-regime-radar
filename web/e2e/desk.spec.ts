@@ -608,6 +608,25 @@ test.describe("desk v2", () => {
     );
     expect(stacked.length).toBeGreaterThan(0);
     expect(stacked.every(Boolean)).toBe(true);
+    // Codex S-07: on the narrowest phones too, each figure and verdict pill stays inside its own cell.
+    for (const width of [360, 320]) {
+      await page.setViewportSize({ width, height: 900 });
+      await settle(page, 250);
+      const narrow = await page.locator(".lg-table tbody tr:not([data-unavailable])").evaluateAll((trs) =>
+        trs.map((tr) =>
+          [...tr.querySelectorAll("td")].every((td) => {
+            const cell = td.getBoundingClientRect();
+            const pill = td.querySelector(".lg-pill")?.getBoundingClientRect();
+            return td.scrollWidth <= td.clientWidth + 1 && cell.right <= window.innerWidth && (!pill || pill.right <= cell.right + 0.5);
+          }),
+        ),
+      );
+      expect(narrow.length).toBeGreaterThan(0);
+      expect(narrow.every(Boolean)).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+    }
+    await page.setViewportSize({ width: 390, height: 900 });
+    await settle(page, 250);
     const region = page.getByRole("region", { name: "The signals table" });
     expect(await region.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1);
     // Between the phone layout and 960 px the table keeps its columns and scrolls in its own region; reached from the
