@@ -10,9 +10,11 @@
  * published database): the fit is class-balanced, so its average in-sample
  * score sits far above the share of months in recession; the headline scores
  * inputs three months older than the newest readings the sliders start from;
- * the sample holds the 2008–09 and 2020 recessions only, and unemployment's
- * negative coefficient comes from 2009–14, when unemployment stayed high after
- * the recession had ended (alone it shows no link to recessions in the sample).
+ * the sample holds the 2008–09 and 2020 recessions only; unemployment alone
+ * barely correlates with recession months, and 2009–14 (high unemployment after
+ * the recession ended) accounts for much of its negative coefficient: dropping
+ * those months roughly halves it (−2.55 to −1.16 per σ on the 2026-12-01
+ * database) but keeps the sign (post-merge review of PR 79).
  * The two sign sentences print only while the served coefficient has that sign.
  */
 
@@ -80,12 +82,12 @@ function monthsTile(m: RecessionMetrics): ReadingTile {
     scored && from
       ? `The headline is the score for ${scored}, built from ${from} inputs: every input is lagged three months.`
       : "The headline scores inputs lagged three months.";
-  const sliders = `The Sensitivity sliders start from the newest readings${newest ? ` (${newest})` : ""}, so the two figures differ when the inputs have moved since${from ? ` ${from}` : ""}.`;
+  const sliders = `The Sensitivity sliders start from the newest readings${newest ? ` (${newest})` : ""}, so the two figures can differ, mostly because the inputs have moved since${from ? ` ${from}` : " then"}.`;
   return {
     id: "months",
     title: "Which months it reads",
     text: `${head} ${sliders}`,
-    more: "Neither figure is an error: the sliders show how the same fitted model scores the newest readings, a hypothetical rather than a forecast of the headline.",
+    more: "Neither figure is an error: the sliders show how the same fitted model scores the newest readings, rounded to each slider's step and range, a hypothetical rather than a forecast of the headline.",
   };
 }
 
@@ -102,16 +104,16 @@ function sampleTile(m: RecessionMetrics): ReadingTile {
       ? `Trained on ${start} to ${end}: ${n} months, ${k} of them in recession, from ${count} recession${eps.length === 1 ? "" : "s"} (${eps.map(episodeYears).join(", ")}).`
       : n
         ? `Trained on ${n} months of NBER-dated history.`
-        : "Trained on NBER-dated history from 2003, when the breakeven inputs begin.";
+        : "Trained on NBER-dated recession history.";
   const signs: string[] = [];
   const coefs = m.feature_coefficients ?? {};
   if ((coefs.unemployment ?? 0) < 0) {
     signs.push(
-      "Unemployment's negative sign is a fit artefact, not an economic finding: it comes mainly from 2009–14, when unemployment stayed high after the recession had ended, and on its own unemployment shows no link to recessions in this sample.",
+      "Unemployment's negative sign is a feature of this fit, not an economic finding: on its own, unemployment shows almost no correlation with recession months in this sample, and 2009–14, when it stayed high after the recession had ended, accounts for much of the sign's size (without those years it weakens but stays negative).",
     );
   }
   if ((coefs.yield_curve ?? 0) > 0) {
-    signs.push("The yield curve's positive sign (a steeper curve raising the score) is fragile for the same reason.");
+    signs.push("The yield curve's positive sign (a steeper curve raising the score) runs against the usual inverted-curve signal and is not robust: it turns negative in fits that measure unemployment as a change rather than a level.");
   }
   // The served feature count, so a revision that changes the inputs changes the words with it.
   const nf = m.model_features?.length ?? 0;
