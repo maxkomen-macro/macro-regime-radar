@@ -805,7 +805,7 @@ def generate_market_takeaway(
 
     # The recession model's own bands (src/analytics/recession.BAND_EDGES: Low < 10, Elevated 10–40,
     # High ≥ 40 since the revision, plan v2) and its own words: a probability for the newest month it
-    # scores, which is ahead of today because each input leads by its own lag.
+    # scores, ahead of today while the stored inputs are current (each input leads by its own lag).
     from src.analytics.recession import BAND_EDGES
     lo, hi = BAND_EDGES
     rec_words = f"the recession model's probability of a US recession in the newest month it scores reads {rec_prob:.1f}%"

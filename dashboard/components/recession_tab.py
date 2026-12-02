@@ -19,18 +19,35 @@ from src.utils.format import ordinal
 
 # ── Caching ──────────────────────────────────────────────────────────────────
 
-@st.cache_resource
+def _recession_cache_key() -> tuple:
+    """What the served model depends on: the database file (its path, size and
+    modification time) and the current month, which decides whether the
+    Board's premium is recent enough to serve (recession._select)."""
+    from src.analytics import recession
+    try:
+        st_db = recession.DB_PATH.stat()
+        db = (str(recession.DB_PATH), st_db.st_size, st_db.st_mtime_ns)
+    except OSError:
+        db = (str(recession.DB_PATH), None, None)
+    return db, recession._today().strftime("%Y-%m")
+
+
+@st.cache_resource(ttl=3600)
+def _get_recession_bundle(key: tuple):
+    """The metrics and the fitted model they were scored with, cached together
+    (cache_resource: the fit is a scikit-learn object) under one key, so the
+    sensitivity panel always scores the model behind the headline (Codex A-03:
+    an indefinitely cached fit outlived a fallback switch in the metrics)."""
+    from src.analytics.recession import get_recession_metrics_and_model
+    return get_recession_metrics_and_model()
+
+
 def _get_trained_model():
-    """Cache sklearn objects across sessions (not serializable via cache_data)."""
-    from src.analytics.recession import train_recession_model
-    return train_recession_model()
+    return _get_recession_bundle(_recession_cache_key())[1]
 
 
-@st.cache_data(ttl=3600)
 def _get_recession_data():
-    """Cache serializable metrics for 1 hour."""
-    from src.analytics.recession import get_recession_metrics
-    return get_recession_metrics()
+    return _get_recession_bundle(_recession_cache_key())[0]
 
 
 # ── Constants ─────────────────────────────────────────────────────────────────
@@ -281,7 +298,8 @@ def render() -> None:
     m = _get_recession_data()
     register_tab_context("Recession Risk", {
         "shows": "recession probability for the model's scored month, yield-curve 2s10s spread, model vs market divergence, inversion duration",
-        "recession_probability_12m": m.get("recession_prob"),
+        "recession_probability_pct": m.get("recession_prob"),
+        "probability_month":         m.get("probability_month"),
         "recession_label":           m.get("recession_label"),
         "yield_curve_2s10s":         m.get("yield_curve_spread"),
         "is_inverted":               m.get("is_inverted"),
@@ -557,7 +575,7 @@ def render() -> None:
     with st.expander("Recession probability sensitivity — adjust inputs", expanded=True):
         fitted = _get_trained_model()
         info = m.get("model") or {}
-        if fitted is None or not info.get("features"):
+        if fitted is None or not info.get("features") or fitted.model_id != info.get("id"):
             st.warning("Model not available — run python main.py first.")
         else:
             feats = info["features"]

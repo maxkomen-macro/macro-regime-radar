@@ -333,3 +333,123 @@ def test_the_streamlit_tab_names_the_target_month_not_a_twelve_month_window():
     assert "12-month recession probability" not in src
     assert "base rate ~15%" not in src and "2008 peak ~89%" not in src
     assert src.count('m.get("probability_month") or "its target month"') >= 2
+
+
+# ── Codex round 2: the Streamlit cache, the assistant's wording, the tab context ──
+
+class _FakeStreamlit:
+    """Enough of Streamlit's caching for the recession tab: each decorated
+    function is memoized on its arguments, as Streamlit does; expire_ttl()
+    stands for the passing of an hour, dropping only entries cached with a TTL."""
+
+    def __init__(self):
+        self._caches: list[tuple[dict, object]] = []
+
+    def _decorator(self, fn=None, *, ttl=None, **_):
+        def wrap(f):
+            cache: dict = {}
+            self._caches.append((cache, ttl))
+
+            def cached(*args):
+                if args not in cache:
+                    cache[args] = f(*args)
+                return cache[args]
+            return cached
+        return wrap(fn) if fn is not None else wrap
+
+    cache_resource = cache_data = property(lambda self: self._decorator)
+
+    def expire_ttl(self):
+        for cache, ttl in self._caches:
+            if ttl is not None:
+                cache.clear()
+
+
+def _load_recession_tab(monkeypatch):
+    import importlib
+    import sys
+    import types
+
+    fake = _FakeStreamlit()
+    st = types.ModuleType("streamlit")
+    st.cache_resource = fake.cache_resource
+    st.cache_data = fake.cache_data
+    components = types.ModuleType("streamlit.components")
+    v1 = types.ModuleType("streamlit.components.v1")
+    components.v1 = v1
+    st.components = components
+    monkeypatch.setitem(sys.modules, "streamlit", st)
+    monkeypatch.setitem(sys.modules, "streamlit.components", components)
+    monkeypatch.setitem(sys.modules, "streamlit.components.v1", v1)
+    monkeypatch.setitem(sys.modules, "altair", types.ModuleType("altair"))
+    monkeypatch.delitem(sys.modules, "dashboard.components.recession_tab", raising=False)
+    return importlib.import_module("dashboard.components.recession_tab"), fake
+
+
+def test_the_streamlit_tab_scores_sensitivity_with_the_headlines_model(db, monkeypatch):
+    """Codex A-03: the fit was cached for the process while the metrics expired
+    hourly, so after the premium went stale the headline came from the all-FRED
+    version and the sensitivity panel still scored the premium model
+    (KeyError: 'ebp'). They are cached together now, keyed by the database file
+    and the current month."""
+    monkeypatch.setattr(rec, "DB_PATH", db)
+    tab, fake = _load_recession_tab(monkeypatch)
+
+    freeze(monkeypatch, "2026-09-30")
+    m, fitted = tab._get_recession_data(), tab._get_trained_model()
+    assert m["model"]["id"] == fitted.model_id == "curve_ebp"
+
+    freeze(monkeypatch, "2026-10-01")              # the premium is now four months behind
+    fake.expire_ttl()                              # and an hour has passed
+    m, fitted = tab._get_recession_data(), tab._get_trained_model()
+    assert m["model"]["id"] == fitted.model_id == "curve_baa"
+    assert rec.score_inputs(fitted, m["_current_inputs"]) == pytest.approx(m["recession_prob"])
+
+    # A new database file changes the key at once, without waiting for the hour.
+    edit(db, "DELETE FROM raw_series WHERE series_id = 'BAA' AND date = ?", "2001-03-01")
+    m, fitted = tab._get_recession_data(), tab._get_trained_model()
+    assert m["model"] is None and fitted is None
+
+
+def test_metrics_and_model_come_from_one_fit(db, monkeypatch):
+    freeze(monkeypatch, "2026-10-01")
+    m, fitted = rec.get_recession_metrics_and_model()
+    assert fitted is not None and m["model"]["id"] == fitted.model_id == "curve_baa"
+    assert rec.score_inputs(fitted, m["_current_inputs"]) == pytest.approx(m["recession_prob"])
+    edit(db, "DELETE FROM raw_series WHERE series_id = 'TB3MS'")
+    m, fitted = rec.get_recession_metrics_and_model()
+    assert fitted is None and m["recession_prob"] is None
+
+
+def test_the_assistant_says_whether_the_target_month_is_ahead_of_today(db, monkeypatch):
+    """Codex A-04: the target month is ahead of today only while the stored
+    inputs are; the assistant's metadata said so unconditionally."""
+    from src.analytics import chat
+
+    freeze(monkeypatch, "2026-09-15")
+    view = chat.recession_view_from_metrics(rec.get_recession_metrics())
+    assert view["target_month"] == "2026-09" and view["target_month_after_today"] is False
+
+    freeze(monkeypatch, "2027-01-10")              # the store ends 2026-08: the fallback scores 2026-11
+    view = chat.recession_view_from_metrics(rec.get_recession_metrics())
+    assert view["target_month"] == "2026-11" and view["target_month_after_today"] is False
+    assert "ahead of today" not in view["source"]
+    assert "since Apr 1973" in view["source"] or "since 1973-04" in view["source"]
+
+    freeze(monkeypatch, "2026-05-15")
+    edit(db, "DELETE FROM raw_series WHERE series_id = 'EBP' AND date > ?", "2026-04-01")
+    view = chat.recession_view_from_metrics(rec.get_recession_metrics())
+    assert view["target_month"] == "2026-07" and view["target_month_after_today"] is True
+
+    tool = next(t for t in chat.TOOLS if t["name"] == "get_recession_probability")
+    assert "(ahead of today)" not in tool["description"]
+    assert "Baa-10y" in tool["description"]
+
+
+def test_the_streamlit_tab_context_names_the_scored_month():
+    """Codex A-05: the tab sent its one-month probability to the assistant as
+    recession_probability_12m, without the month."""
+    src = (Path(__file__).resolve().parent.parent / "dashboard" / "components" / "recession_tab.py").read_text()
+    assert "recession_probability_12m" not in src
+    assert '"recession_probability_pct": m.get("recession_prob")' in src
+    assert '"probability_month":         m.get("probability_month")' in src

@@ -18,8 +18,8 @@ two inputs, each read at its own lag:
 Training months are target months from 1973-04 (the premium starts 1973-01)
 through the newest stored USREC month. Every month is scored from 1973-04 to
 the newest month whose inputs are stored (T = newest premium month + 3), so the
-headline is the probability for a month ahead of today, and the served series
-runs to it.
+headline is the probability for that month (ahead of today while the stored
+inputs are current), and the served series runs to it.
 
 When the Board's file is not stored, fails a check, starts after 1973-01 or is
 more than EBP_MAX_LAG_MONTHS behind the current month, the all-FRED version
@@ -450,6 +450,18 @@ def get_recession_metrics() -> dict:
     Returns a dict of serializable values (floats, strings, pd.Series).
     Does NOT return model or scaler objects.
     """
+    return _metrics_and_fit()[0]
+
+
+def get_recession_metrics_and_model() -> tuple[dict, FittedModel | None]:
+    """The metrics and the fit they were scored with, from one selection on one
+    connection, for a caller that keeps both (the Streamlit tab's sensitivity
+    panel): cached apart, a fallback switch between the two reads left the
+    panel scoring a different model from the headline (Codex A-03)."""
+    return _metrics_and_fit()
+
+
+def _metrics_and_fit() -> tuple[dict, FittedModel | None]:
     empty = _empty_metrics()
 
     try:
@@ -467,10 +479,10 @@ def get_recession_metrics() -> dict:
         finally:
             conn.close()  # on every path (verifier V-54)
     except Exception:
-        return empty
+        return empty, None
 
     if fitted is None:
-        return {**empty, "model_unavailable_reason": sel.reason}
+        return {**empty, "model_unavailable_reason": sel.reason}, None
 
     scoring = sel.scoring
     probs = pd.Series(fitted.predict(scoring) * 100.0, index=scoring.index)
@@ -540,7 +552,7 @@ def get_recession_metrics() -> dict:
         "divergence_label":         divergence_label,
         "divergence_color":         divergence_color,
         # Every scored target month from SAMPLE_START to the newest the stored
-        # inputs reach (ahead of today by design), dated on the month's last day.
+        # inputs reach (ahead of today while they are current), dated on the month's last day.
         "recession_prob_series":    pd.Series(probs.to_numpy(), index=_month_end(probs.index)),
         "yield_curve_series":       yield_curve_daily,
         "usrec_series":             pd.Series(usrec_served.to_numpy(), index=_month_end(usrec_served.index)),
@@ -560,7 +572,7 @@ def get_recession_metrics() -> dict:
             "series": pd.Series(bench.to_numpy(), index=_month_end(bench.index)),
         },
         "_current_inputs":          {f["key"]: f["value"] for f in model["features"]},
-    }
+    }, fitted
 
 
 def recession_provenance() -> dict | None:

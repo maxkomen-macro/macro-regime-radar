@@ -470,17 +470,29 @@ def _compute_recession_view() -> dict[str, Any]:
     return recession_view_from_metrics(get_recession_metrics())
 
 
+def _month_after_today(month: Any) -> bool | None:
+    """Whether a "YYYY-MM" month is later than the current month (Codex A-04:
+    the target month is ahead of today only while the stored inputs are)."""
+    if not isinstance(month, str) or len(month) < 7:
+        return None
+    from src.analytics.recession import _today
+    return month[:7] > _today().strftime("%Y-%m")
+
+
 def recession_view_from_metrics(m: dict) -> dict[str, Any]:
     """The assistant's view of one get_recession_metrics() result."""
     series = m.get("recession_prob_series")
     prob = m.get("recession_prob")
     model = m.get("model") or {}
+    target = m.get("probability_month")
     view: dict[str, Any] = {
         "source": ("NBER recession model: an unweighted logistic regression, so a probability, of a US recession in "
-                   "target_month (ahead of today: each input leads by its own lag), fitted in-sample on NBER months "
-                   "since 1973; the app's recession probability"),
+                   "target_month (the newest month the stored inputs reach, each input leading by its own lag; "
+                   "target_month_after_today says whether that month is still ahead), fitted in-sample on NBER "
+                   f"months since {model.get('sample_start') or 'its sample start'}; the app's recession probability"),
         "probability_pct": prob, "label": m.get("recession_label"),
-        "target_month": m.get("probability_month"),
+        "target_month": target,
+        "target_month_after_today": _month_after_today(target),
         "inputs": [{"name": f.get("label"), "value": f.get("value"), "unit": f.get("unit"), "month": f.get("month"),
                     "lag_months": f.get("lag_months")} for f in model.get("features") or []],
         "fallback_reason": model.get("fallback_reason"),
@@ -678,7 +690,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_recession_probability",
-        "description": "The recession model's probability of a US recession in its target month (ahead of today), in percent (the app's recession probability: an unweighted logistic fit on the 10y-3m spread 12 months earlier and the excess bond premium 3 months earlier, in-sample), its inputs, the NY Fed yield-curve benchmark for the same month, its values 1 / 3 / 6 target months earlier, and separately the regime classifier's Recession Risk odds (0-1). Two different numbers, each labelled.",
+        "description": "The recession model's probability of a US recession in its target month (the newest month its stored inputs reach; target_month_after_today says whether that is ahead of today), in percent (the app's recession probability: an unweighted logistic fit on the 10y-3m spread 12 months earlier and a credit spread 3 months earlier, the excess bond premium or, when the all-FRED version serves, Baa-10y; in-sample), its inputs, the NY Fed yield-curve benchmark for the same month, its values 1 / 3 / 6 target months earlier, and separately the regime classifier's Recession Risk odds (0-1). Two different numbers, each labelled.",
         "input_schema": {"type": "object", "properties": {}},
     },
     {
