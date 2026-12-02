@@ -426,7 +426,51 @@ describe("DashboardScreen (checklist 03 E.1)", () => {
     await awaitHero();
     await waitFor(() => expect(dts()).toEqual(LABELS_TRIGGERED));
     expect(dts()).not.toContain("Watch");
-    expect(text(ddFor("Triggered"))).toBe("Inflation pressure (78% of trigger)");
+    // Site audit 2026-12-01 #2: the row names the triggered signal (VIX), not
+    // the Watch one, and keeps Watch signals under their own tag.
+    expect(text(ddFor("Triggered"))).toBe("VIX spike (34.10, above 30.00) · Watch: Inflation pressure (78% of trigger)");
+  });
+
+  it("several triggered signals are all named, and with none in Watch no Watch tag is printed", async () => {
+    const several: SignalsSnapshot = {
+      date: MONTH,
+      signals: SIGNALS.signals.map((s) =>
+        s.signal_name === "vix_spike"
+          ? sig("vix_spike", 34.1, 30, "above", 100, "Triggered")
+          : s.signal_name === "cpi_hot"
+            ? sig("cpi_hot", 4.08, 4, "above", 100, "Triggered", PRIOR_MONTH)
+            : s,
+      ),
+    };
+    stubFetch(routes({ "/api/signals/latest": () => several }));
+    renderDashboard();
+    await awaitHero();
+    await waitFor(() => expect(dts()).toEqual(LABELS_TRIGGERED));
+    // Listed in the feed's order: cpi_hot precedes vix_spike in the payload.
+    expect(text(ddFor("Triggered"))).toBe("Inflation pressure (4.08% YoY, above 4.00% YoY) · VIX spike (34.10, above 30.00)");
+    expect(text(ddFor("Triggered"))).not.toContain("Watch");
+  });
+
+  it("with every signal clear the row counts the signals on file, and with none on file it never says clear", async () => {
+    const clear: SignalsSnapshot = { date: MONTH, signals: SIGNALS.signals.map((s) => (s.signal_name === "cpi_hot" ? sig("cpi_hot", 3.1, 4, "above", 40, "Clear", PRIOR_MONTH) : s)) };
+    stubFetch(routes({ "/api/signals/latest": () => clear }));
+    const first = renderDashboard();
+    await awaitHero();
+    await waitFor(() => expect(text(ddFor("Watch"))).toBe("All 5 signals clear"));
+    first.unmount();
+
+    stubFetch(routes({ "/api/signals/latest": () => ({ date: MONTH, signals: [] }) }));
+    renderDashboard();
+    await awaitHero();
+    await waitFor(() => expect(text(ddFor("Watch"))).toBe("No signal prints on file"));
+  });
+
+  it("with the signals feed down the row says unavailable instead of reporting the signals clear", async () => {
+    stubFetch(routes({ "/api/signals/latest": () => ({ status: 404, body: { detail: "Not Found" } }) }));
+    renderDashboard();
+    await awaitHero();
+    await waitFor(() => expect(text(ddFor("Watch"))).toBe("Unavailable: the data service did not answer."));
+    expect(text(ddFor("Watch"))).not.toContain("clear");
   });
 
   it("Model regime is a link to /app/regime-lab", async () => {
