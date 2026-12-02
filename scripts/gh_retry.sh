@@ -21,7 +21,9 @@
 # failed upload it reads the release before doing anything else:
 #   - the asset is there, fully uploaded, with this file's SHA-256 digest: success;
 #   - an asset of that name is there in any other form (another digest, none, a
-#     partial upload): it stops with the failure and leaves that asset alone;
+#     partial upload): it stops with the failure and leaves that asset alone (a
+#     partial one may not be a usable database for the next refresh, but it is
+#     never deleted here);
 #   - no asset of that name: it uploads again WITHOUT --clobber, so a copy that
 #     appears in the meantime makes that upload fail instead of being deleted;
 #   - the release cannot be read: it uploads nothing and reads again later.
