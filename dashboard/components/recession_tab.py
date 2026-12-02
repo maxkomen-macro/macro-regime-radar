@@ -310,10 +310,10 @@ def render() -> None:
             padding:4px 12px;border-radius:12px;font-size:13px;font-weight:600;">
             {label}</span>
             <span style="font-size:22px;font-weight:700;color:{color};">{prob:.1f}%</span>
-            <span style="font-size:12px;color:#8b949e;">12-month recession probability</span>
+            <span style="font-size:12px;color:#8b949e;">probability of recession in {m.get("probability_month") or "its target month"}</span>
           </div>
           <span style="font-size:11px;color:#586069;">
-            Logistic regression · trained on NBER recession dates · monthly inputs through {m.get("data_as_of", "—")}
+            Logistic regression · trained on NBER recession dates · inputs through {m.get("inputs_through") or "—"}
           </span>
         </div>""",
         unsafe_allow_html=True,
@@ -334,12 +334,15 @@ def render() -> None:
 
     with col1:
         gauge_svg = _gauge_svg(prob, color)
+        # Codex A-01: the served model's own base rate, never a hand-typed one; it scores one target month.
+        _base = (m.get("model") or {}).get("base_rate")
+        base_ctx = f"Training base rate {_base:.1f}% of months in recession" if _base is not None else "One target month, not a 12-month window"
         _html(f"""
 <div class="card card-accent" style="--accent:{color}">
   <div class="label">Recession Probability</div>
   {gauge_svg}
-  <div class="sub" style="text-align:center;margin-top:4px;">12-month recession probability</div>
-  <div class="context" style="text-align:center;">Historical base rate ~15% · 2008 peak ~89%</div>
+  <div class="sub" style="text-align:center;margin-top:4px;">Probability of recession in {m.get("probability_month") or "its target month"}</div>
+  <div class="context" style="text-align:center;">{base_ctx}</div>
 </div>""", height=200)
 
     with col2:

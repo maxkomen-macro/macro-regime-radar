@@ -323,3 +323,13 @@ def test_download_sends_a_named_user_agent(monkeypatch):
     monkeypatch.setattr(fetch_ebp.urllib.request, "urlopen", urlopen)
     assert fetch_ebp.download() == "date,ebp\n"       # the byte-order mark is dropped
     assert seen["ua"] == fetch_ebp.USER_AGENT and seen["url"] == fetch_ebp.EBP_URL
+
+
+def test_the_streamlit_tab_names_the_target_month_not_a_twelve_month_window():
+    """Codex A-01: the model scores one target month (T−3 and T−12 inputs), so the
+    legacy tab's headline and gauge say "recession in <probability_month>", never
+    "12-month recession probability", and its base rate is the served one."""
+    src = (Path(__file__).resolve().parent.parent / "dashboard" / "components" / "recession_tab.py").read_text()
+    assert "12-month recession probability" not in src
+    assert "base rate ~15%" not in src and "2008 peak ~89%" not in src
+    assert src.count('m.get("probability_month") or "its target month"') >= 2
