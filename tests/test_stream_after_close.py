@@ -5,8 +5,9 @@ EODHD's delayed real-time row for a US listing, once stamped at the regular
 close, can carry a previousClose (and change / change_p) that is a late price
 of that same session rather than the prior session's close. On Dec 1 2026 the
 tape showed about 0% for names that had moved 1–3% from the close until the
-next open. The relay now prices every US REST row against its own previous
-close for the row's session (as it already priced US ticks), refuses a
+next open. The relay now prices every US REST row stamped at or after the
+close against its own previous close for the row's session (as it already
+priced US ticks; a row stamped before the close keeps EODHD's change), refuses a
 close-stamped row as evidence of that close, keeps the previous session's
 anchor past midnight for the closing quote still on the board, and after a
 restart reads the missing close from EODHD's daily bars. The profile (the
@@ -63,6 +64,15 @@ def _hub() -> stream.QuoteHub:
     h = stream.QuoteHub()
     h.token = "sekrit-token-value"
     return h
+
+
+@pytest.fixture(autouse=True)
+def _a_full_provider_bucket(monkeypatch):
+    """The backfill and the split check pace on the provider layer's shared
+    bucket (verifier V-1): give each test a full one, whatever earlier tests
+    drew from it. No refill: some tests drive time.monotonic
+    by hand, and a bucket refilling on that clock would run backwards."""
+    monkeypatch.setattr(eod, "_bucket", cache_mod.TokenBucket(rate=0.0, burst=1000))
 
 
 def _row(sym: str, close: float, prev: float, at: datetime) -> dict:
@@ -675,3 +685,65 @@ def test_us_row_after_close_bounds():
     assert market.us_row_after_close(_utc(2026, 11, 28, 15).timestamp()) is True  # a Saturday
     assert market.us_row_after_close(None) is False
 
+
+# ── verifier V-1: the restart backfill leaves visitors provider budget ─────
+
+
+def _cold_board(h: stream.QuoteHub, n: int) -> list[str]:
+    """A restart in the evening: n US closing rows on the board, no anchors."""
+    syms = [f"SY{i:02d}" for i in range(n)]
+    for sym in syms:
+        h._store_rest_quote(_row(sym, TUE_CLOSE, BAD_PREV, CLOSE), delayed=True, now=EVENING)
+    return syms
+
+
+def test_v1_the_backfill_stops_short_of_the_visitors_reserve(monkeypatch):
+    """Each daily-bar read takes two tokens (the bar, the split list behind it)
+    from the bucket visitors' lookups share. With no refill, the pass reads
+    while that leaves BACKFILL_VISITOR_RESERVE tokens, then stops and leaves
+    the rest for the next seed pass, unmarked so it asks them then."""
+    bucket = cache_mod.TokenBucket(rate=0.0, burst=20)
+    monkeypatch.setattr(eod, "_bucket", bucket)
+    monkeypatch.setattr(stream, "BUDGET_WAIT_S", 0.3)
+    calls: list[str] = []
+
+    def bars(code, session):
+        assert bucket.take(2), "the backfill read past the visitors' reserve"
+        calls.append(code)
+        return MON_CLOSE
+
+    monkeypatch.setattr(stream._market, "previous_close", bars)
+    h = _hub()
+    syms = _cold_board(h, 15)
+    asyncio.run(h._backfill_anchors(now=EVENING))
+    assert len(calls) == (20 - stream.BACKFILL_VISITOR_RESERVE) // 2 == 5
+    assert bucket.available(stream.BACKFILL_VISITOR_RESERVE) and not bucket.available(stream.BACKFILL_VISITOR_RESERVE + 1)
+    assert h.stats["us_anchor_backfills"] == 5 and h.stats["us_anchor_budget_waits"] == 1
+    unread = [s for s in syms if h.quotes[s]["dc"] is None]
+    assert len(unread) == 10 and not any((s, TUE) in h._backfill_tried for s in unread)
+    # The next pass, with the bucket refilled, prices the rest.
+    monkeypatch.setattr(eod, "_bucket", cache_mod.TokenBucket(rate=0.0, burst=40))
+    bucket = eod._bucket
+    asyncio.run(h._backfill_anchors(now=EVENING))
+    assert len(calls) == 15 and all(h.quotes[s]["dc"] == pytest.approx(2.5) for s in syms)
+
+
+def test_v1_the_split_check_waits_for_budget_and_keeps_the_anchor_held_back(monkeypatch):
+    """A rule (b) anchor whose split read cannot get budget stays held back
+    (prices nothing) and unmarked, and is read on the next pass."""
+    monkeypatch.setattr(eod, "_bucket", cache_mod.TokenBucket(rate=0.0, burst=stream.BACKFILL_VISITOR_RESERVE))
+    monkeypatch.setattr(stream, "BUDGET_WAIT_S", 0.3)
+    splits = _Splits({("SYN.US", WED): 1.0})
+    monkeypatch.setattr(stream._market, "split_factor", splits)
+    h = _hub()
+    h._store_rest_quote(_row("SYN", TUE_CLOSE, BAD_PREV, CLOSE), delayed=True, now=WED_PRE)
+    assert ("SYN", WED) in h._b_unchecked
+    asyncio.run(h._check_b_splits(1000.0))
+    assert splits.calls == [] and ("SYN", WED) in h._b_unchecked
+    assert ("SYN", WED, "split") not in h._backfill_tried and h.stats["us_anchor_budget_waits"] == 1
+    h._handle_tick("us", _tick("SYN", 103.525, WED_OPEN_TICK))
+    assert h.quotes["SYN"]["dc"] is None  # held back: no number without the split read
+    monkeypatch.setattr(eod, "_bucket", cache_mod.TokenBucket(rate=0.0, burst=20))
+    asyncio.run(h._check_b_splits(1001.0))
+    assert splits.calls == [("SYN.US", WED)] and ("SYN", WED) not in h._b_unchecked
+    assert h.quotes["SYN"]["dc"] == pytest.approx(1.0)

@@ -41,6 +41,17 @@ def _no_split_listed(monkeypatch):
     monkeypatch.setattr(stream._market, "split_factor", lambda code, session: 1.0)
 
 
+@pytest.fixture(autouse=True)
+def _a_full_provider_bucket(monkeypatch):
+    """The split check paces on the provider layer's shared bucket (verifier
+    V-1): give each test a full one, whatever earlier tests drew from it."""
+    from api.providers import eodhd as _eod
+    from api.providers.cache import TokenBucket
+
+    # No refill: some tests drive time.monotonic by hand.
+    monkeypatch.setattr(_eod, "_bucket", TokenBucket(rate=0.0, burst=1000))
+
+
 def _end_of_seed(h: stream.QuoteHub) -> None:
     """What the seed pass runs after storing its rows: the split check that
     releases a rule (b) anchor (Codex S-03: until then it prices nothing)."""

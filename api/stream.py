@@ -30,15 +30,18 @@ carry EODHD's own (dc/dd, change_p/change), passed through. US trade frames
 carry only {s, p, c, v, dp, ms, t}, so for a US tick the relay computes them
 against the symbol's previous regular-session close, kept from its REST rows
 (fix/freshness 1): dd = p − prev_close, dc = dd / prev_close × 100; with no
-previous close for the tick's session, dc and dd stay null. A US REST row gets
-the same arithmetic against the previous close of its own session, never
-EODHD's change_p (fix/after-close-day-change): EODHD's row stamped at the
-close can carry a previousClose that is not the prior session's close (Dec 1
-2026: about 0% shown for names that moved 1–3%), so such a row neither sets
-the anchor nor prices itself. The previous session's anchor is kept past
-midnight for its closing quote still on the board. When the relay holds no
-previous close for a quote's session (a restart outside the session), it reads
-that close from EODHD's daily bars. A US tick flagged ms "extended-hours" (or
+previous close for the tick's session, dc and dd stay null. A US REST row
+stamped at or after its session's regular close gets the same arithmetic
+against the previous close of its own session, never EODHD's change_p
+(fix/after-close-day-change): such a row can carry a previousClose that is not
+the prior session's close (Dec 1 2026: about 0% shown for names that moved
+1–3%), so it neither sets the anchor nor prices itself. A US REST row stamped
+before the close keeps EODHD's change_p/change as served. The previous
+session's anchor is kept past midnight for its closing quote still on the
+board. When the relay holds no previous close for a quote's session (a
+restart outside the session), it reads that close from EODHD's daily bars,
+pacing those reads so visitors' lookups keep a share of the provider budget.
+A US tick flagged ms "extended-hours" (or
 "closed") never changes the stored quote: the board holds the last
 regular-session quote until the next open (decision D1).
 """
@@ -156,6 +159,15 @@ def _f(x: Any) -> float | None:
 # How long a failed or empty daily-bar read of a previous close waits before
 # the relay asks again for the same symbol and session (fix/after-close-day-change).
 BACKFILL_RETRY_S = 600.0
+
+# Verifier V-1: the backfill and the split check share the provider layer's
+# token bucket with visitors' lookups. A cold restart after the close reads one
+# daily bar (and a split list) per US symbol, so each read waits until the
+# bucket holds this many tokens beyond what the read takes, leaving visitors a
+# burst of their own; a read that cannot get them within BUDGET_WAIT_S ends the
+# pass, and the next seed pass picks up the rest.
+BACKFILL_VISITOR_RESERVE = 10
+BUDGET_WAIT_S = 20.0
 
 # Codex R-25: a prior-session REST row anchors the next session only when it
 # is that session's regular close: stamped within this many seconds before the
@@ -281,6 +293,8 @@ class QuoteHub:
             "us_anchor_backfills": 0,
             # (b) anchors put on the next session's share basis across a split (Codex S-02).
             "us_anchor_split_adjusted": 0,
+            # Backfill passes cut short to leave visitors provider budget (verifier V-1).
+            "us_anchor_budget_waits": 0,
             "flushes_sent": 0,
             "dynamic_subscribes": 0,
             "dynamic_unsubscribes": 0,
@@ -987,8 +1001,10 @@ class QuoteHub:
         session has no previous close in the relay (a restart after the close,
         or before the open with the last session's close on the board), read
         the close of the session before it from EODHD's daily bars, once per
-        symbol and session (again after BACKFILL_RETRY_S on a failure or a
-        miss)."""
+        symbol and session (on a failure or a miss, again at the first seed
+        pass at least BACKFILL_RETRY_S later). Each read waits for budget
+        (`_await_budget`); a pass that cannot get it stops, and the next pass
+        asks for the symbols it left."""
         if not self.token:
             return
         mono = time.monotonic()
@@ -1004,10 +1020,13 @@ class QuoteHub:
             tried = self._backfill_tried.get((sym, session))
             if tried is not None and mono - tried < BACKFILL_RETRY_S:
                 continue
-            self._backfill_tried[(sym, session)] = mono
             codes = self._rest_tickers([sym])
             if not codes:
                 continue
+            # A daily-bar read and, uncached, the split list behind it.
+            if not await self._await_budget(2):
+                return
+            self._backfill_tried[(sym, session)] = mono
             try:
                 prev = await asyncio.to_thread(_market.previous_close, codes[0], session)
             except Exception as exc:  # noqa: BLE001
@@ -1015,6 +1034,20 @@ class QuoteHub:
                 continue
             if prev is not None and self._set_backfilled_anchor(sym, session, prev, now):
                 self.stats["us_anchor_backfills"] += 1
+
+    async def _await_budget(self, calls: int) -> bool:
+        """Verifier V-1: wait (without blocking the loop) until the shared
+        bucket can serve `calls` upstream calls and still leave visitors
+        BACKFILL_VISITOR_RESERVE tokens. False after BUDGET_WAIT_S."""
+        step = 0.2
+        waits = max(1, math.ceil(BUDGET_WAIT_S / step))  # counted, not clocked
+        while not _eod._bucket.available(calls + BACKFILL_VISITOR_RESERVE):
+            if waits <= 0:
+                self.stats["us_anchor_budget_waits"] += 1
+                return False
+            waits -= 1
+            await asyncio.sleep(step)
+        return True
 
     def _anchor_slot(self, sym: str, session: date) -> dict[str, tuple[float, date]] | None:
         for slot in (self._prev_close, self._held_close):
@@ -1042,10 +1075,12 @@ class QuoteHub:
             tried = self._backfill_tried.get((sym, session, "split"))
             if tried is not None and mono - tried < BACKFILL_RETRY_S:
                 continue
-            self._backfill_tried[(sym, session, "split")] = mono
             codes = self._rest_tickers([sym])
             if not codes:
                 continue
+            if not await self._await_budget(1):
+                return
+            self._backfill_tried[(sym, session, "split")] = mono
             try:
                 factor = await asyncio.to_thread(_market.split_factor, codes[0], session)
             except Exception as exc:  # noqa: BLE001
