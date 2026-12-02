@@ -313,34 +313,41 @@ FETCH = "Fetch current DB snapshot from data-latest release"
 
 
 def _fetch_with(tmp_path: Path, name: str, view_ok: bool, data_repo: str) -> subprocess.CompletedProcess:
-    """Run the workflow's fetch step with a stand-in gh whose `release view` succeeds or fails."""
+    """Run the workflow's fetch step with a stand-in gh whose release reads succeed or fail."""
     tmp_path.mkdir(parents=True)
     run = next(s for s in _steps(name) if s["name"] == FETCH)["run"]
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "gh_retry.sh").write_text((ROOT / "scripts" / "gh_retry.sh").read_text())
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
     gh = bindir / "gh"
     gh.write_text("#!/usr/bin/env bash\n"
                   'if [ "$1 $2" = "release view" ]; then exit ' + ("0" if view_ok else "1") + "; fi\n"
-                  'if [ "$1 $2" = "release download" ]; then mkdir -p data && printf db > data/macro_radar.db; exit 0; fi\n'
+                  'if [ "$1 $2" = "release download" ]; then '
+                  + ("mkdir -p data && printf db > data/macro_radar.db; exit 0" if view_ok else "exit 1") + "; fi\n"
                   "exit 2\n")
     gh.chmod(0o755)
     env = {"PATH": f"{bindir}:{os.environ.get('PATH', '')}", "DATA_RELEASE_REPO": data_repo, "GITHUB_REPOSITORY": HOME,
-           "GH_TOKEN": "builtin", "DATA_RELEASE_TOKEN": "data-token"}
+           "GH_TOKEN": "builtin", "DATA_RELEASE_TOKEN": "data-token", "GH_RETRY_DELAY": "0"}
     return subprocess.run(["bash", "-eo", "pipefail", "-c", run], cwd=tmp_path, env=env, capture_output=True, text=True)
 
 
 @pytest.mark.parametrize("name", ("refresh-data.yml", "intraday-refresh.yml"))
-def test_the_fetch_never_builds_without_history_from_another_repo_and_is_unchanged_for_this_one(tmp_path, name):
-    # this repo with no release: proceeds without a prior database, exactly as before
+def test_the_fetch_never_builds_without_history_from_either_repo(tmp_path, name):
+    # this repo it cannot read: since 2026-12-01 the run stops too (Refresh Data #2465 read "release not found"
+    # from a release that existed; without previous.db the validator skips its row-loss checks)
     done = _fetch_with(tmp_path / "a", name, view_ok=False, data_repo=HOME)
-    assert done.returncode == 0 and "No data-latest release yet" in done.stdout
+    assert done.returncode != 0 and "Could not read data-latest on DATA_RELEASE_REPO" in done.stdout
+    assert "No data-latest release yet" not in done.stdout
+    assert not (tmp_path / "a" / "data" / "previous.db").exists()
     # another repo it cannot read (not seeded, wrong token, outage): the run stops before building anything
     done = _fetch_with(tmp_path / "b", name, view_ok=False, data_repo=PRIVATE)
     assert done.returncode != 0 and "Could not read data-latest on DATA_RELEASE_REPO" in done.stdout
     assert not (tmp_path / "b" / "data" / "previous.db").exists()
-    # another repo it can read: the prior database is fetched as usual
-    done = _fetch_with(tmp_path / "c", name, view_ok=True, data_repo=PRIVATE)
-    assert done.returncode == 0 and (tmp_path / "c" / "data" / "previous.db").read_bytes() == b"db"
+    # a repo it can read, either one: the prior database is fetched as usual
+    for sub, repo in (("c", PRIVATE), ("d", HOME)):
+        done = _fetch_with(tmp_path / sub, name, view_ok=True, data_repo=repo)
+        assert done.returncode == 0 and (tmp_path / sub / "data" / "previous.db").read_bytes() == b"db"
 
 
 @pytest.mark.parametrize("name", ("daily-memo.yml", "weekly-memo.yml"))
@@ -354,7 +361,7 @@ def test_a_manual_memo_reads_the_named_repo_and_a_queued_one_uses_only_the_run_a
     queued = [s for s in steps if "steps.plan.outputs.go == 'true'" in str(s.get("if", ""))]
     assert queued and not any("gh release" in str(s.get("run", "")) for s in queued)
     dl = next(s for s in steps if s["name"] == "Download the source snapshot")
-    assert dl["uses"] == "actions/download-artifact@v4" and dl["with"]["name"] == "validated-db"
+    assert dl["uses"] == "actions/download-artifact@v7" and dl["with"]["name"] == "validated-db"
     check = next(s for s in steps if s["name"] == "Check the source snapshot")
     assert "cp validated/macro_radar.db data/macro_radar.db" in check["run"]
 

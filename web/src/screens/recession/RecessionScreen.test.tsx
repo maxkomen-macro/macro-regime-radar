@@ -923,10 +923,10 @@ describe("RecessionScreen (checklist 07 E.1)", () => {
     expect(text(tile)).toContain("A one-σ rise in HY credit spread adds 2.58 to the");
     expect(text(tile)).toContain(COEF_CAPTION_TAIL);
     // G4: the third sentence sits behind Details on the same tile.
-    expect(text(tile)).not.toContain("Unemployment enters negative");
+    expect(text(tile)).not.toContain("Unemployment's negative sign");
     fireEvent.click(within(tile).getByRole("button", { name: /Details/ }));
-    expect(text(tile)).toContain("Unemployment enters negative because of 2009–14, when it stayed high after the recession had ended");
-    expect(text(tile)).toContain("Treat the sign as a fit artefact");
+    expect(text(tile)).toContain("Unemployment's negative sign is a feature of this fit, not an economic finding");
+    expect(text(tile)).toContain("accounts for much of its size");
     expect(text(tile)).not.toContain("Orange bars");
     expect(within(tile).getByRole("button", { name: "log-odds" })).toHaveClass("jargon");
   });
@@ -1008,14 +1008,14 @@ describe("RecessionScreen (checklist 07 E.1)", () => {
     expect(text(tiles[0])).toContain("Read it as relative risk against the model's own history, not as the chance of a recession.");
     expect(text(tiles[1])).toContain("The headline is the score for Sep 2026, built from Jun 2026 inputs: every input is lagged three months.");
     expect(text(tiles[1])).toContain(
-      "The Sensitivity sliders start from the newest readings (market data from Sep 2026 and economic data from Aug 2026), so the two figures differ when the inputs have moved since Jun 2026.",
+      "The Sensitivity sliders start from the newest readings (market data from Sep 2026 and economic data from Aug 2026), so the two figures can differ, mostly because the inputs have moved since Jun 2026.",
     );
     expect(text(tiles[2])).toContain("Trained on Apr 2003 to Sep 2026: 281 months, 20 of them in recession, from two recessions (2008–09, 2020).");
     // G4: two sentences visible; the sign sentences sit behind Details.
-    expect(text(tiles[2])).not.toContain("fit artefact");
+    expect(text(tiles[2])).not.toContain("feature of this fit");
     fireEvent.click(within(tiles[2]).getByRole("button", { name: /Details/ }));
-    expect(text(tiles[2])).toContain("Unemployment's negative sign is a fit artefact, not an economic finding");
-    expect(text(tiles[2])).toContain("The yield curve's positive sign (a steeper curve raising the score) is fragile for the same reason.");
+    expect(text(tiles[2])).toContain("Unemployment's negative sign is a feature of this fit, not an economic finding");
+    expect(text(tiles[2])).toContain("The yield curve's positive sign (a steeper curve raising the score) runs against the usual inverted-curve signal and is not robust");
     // Copy only: the section prints no percentage of its own besides the served share and the band edges.
     expect(text(section)).not.toMatch(/\d+\.\d%/);
   });
