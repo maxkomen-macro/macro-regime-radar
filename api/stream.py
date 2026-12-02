@@ -963,11 +963,14 @@ class QuoteHub:
                 self._held_close[sym] = kept
             self._prev_close[sym] = (prev, session)
             self._prev_close_how[sym] = ("e", 0.0)
-            self._b_unchecked.discard((sym, session))
         elif session < target:
             self._held_close[sym] = (prev, session)
         else:
             return False
+        # Codex S-04: the daily-bar close is already on the session's share
+        # basis, so it settles a pending split check for either slot (a later
+        # check would divide it again).
+        self._b_unchecked.discard((sym, session))
         self._reprice(sym)
         return True
 

@@ -84,10 +84,10 @@ export function quoteFor(
   const series = intradaySeries(intradayRows, sym) ?? dailySeries(dailyBars, sym);
 
   if (live?.dc != null) {
-    // Stream quote: the relay's day change (for a US symbol, tick or REST row,
-    // the relay's against the previous regular close; EODHD's own for FX,
-    // crypto and VIX), marked delayed when it came from the 15-min REST fill
-    // rather than a socket tick.
+    // Stream quote: the relay's day change (for a US tick, or a US REST row
+    // stamped at or after the close, the relay's against the previous regular
+    // close; EODHD's own for any other REST row), marked delayed when it came
+    // from the 15-min REST fill rather than a socket tick.
     return {
       symbol: sym,
       price: live.p.toFixed(dp),

@@ -399,6 +399,37 @@ def test_s03_a_checked_anchor_with_no_split_prices_the_quote_once_read(monkeypat
     assert h.quotes["SYN"]["dc"] == pytest.approx(1.0) and h.quotes["SYN"]["dd"] == pytest.approx(2.05)
 
 
+def test_s04_a_backfill_of_a_held_session_settles_its_split_check(monkeypatch):
+    """Codex S-04: Wednesday opens after a 2-for-1 split (Tuesday's close 205 is 102.5
+    on the new basis) and the split list keeps failing through Wednesday. After
+    midnight the held Wednesday anchor gets the daily-bar close, already on the new
+    basis (102.5), so Wednesday's close 105.0625 reads +2.5%; a split read that
+    succeeds later must not divide it a second time (51.25 → +105%)."""
+    clock = {"t": 5_000.0}
+    monkeypatch.setattr(stream.time, "monotonic", lambda: clock["t"])
+    h, splits = _split_night(monkeypatch, ProviderUnavailable("eodhd", "down"))
+    monkeypatch.setattr(stream._market, "previous_close", lambda code, session: {TUE: 200.0, WED: 102.5}[session])
+    asyncio.run(h._backfill_anchors(now=AFTER_MIDNIGHT))
+    assert ("SYN", WED) in h._b_unchecked
+    wed_close, thu_after_midnight = _utc(2026, 12, 2, 21), _utc(2026, 12, 3, 5, 30)
+    h._store_rest_quote(_row("SYN", 105.0625, 105.0, wed_close), delayed=True, now=_utc(2026, 12, 2, 22))
+    assert h.quotes["SYN"]["dc"] is None
+    # Thursday 00:30: the re-polled Wednesday row anchors Thursday (rule b); Wednesday's is held.
+    h._store_rest_quote(_row("SYN", 105.0625, 105.0, wed_close), delayed=True, now=thu_after_midnight)
+    assert h._held_close["SYN"] == (205.0, WED)
+    clock["t"] += stream.BACKFILL_RETRY_S + 1
+    asyncio.run(h._backfill_anchors(now=thu_after_midnight))
+    assert h._held_close["SYN"] == (102.5, WED) and ("SYN", WED) not in h._b_unchecked
+    assert h.quotes["SYN"]["dc"] == pytest.approx(2.5)
+    # The split list answers later: nothing left to check for Wednesday, nothing divided twice.
+    splits.answers[("SYN.US", WED)] = 2.0
+    calls = len(splits.calls)
+    clock["t"] += stream.BACKFILL_RETRY_S + 1
+    asyncio.run(h._backfill_anchors(now=thu_after_midnight))
+    assert ("SYN.US", WED) not in splits.calls[calls:]
+    assert h._held_close["SYN"] == (102.5, WED) and h.quotes["SYN"]["dc"] == pytest.approx(2.5)
+
+
 def test_review_p2a_an_a_row_confirming_an_unchecked_anchor_prices_the_tick_already_on_the_board(monkeypatch):
     """Independent review P2-a: Tuesday's close 100 anchors Wednesday (rule b), its
     split read fails, a 09:40 tick at 102 waits with no number; then a delayed
