@@ -224,6 +224,11 @@
   .lg-table .lg-verdict {
     text-align: left;
   }
+  /* "○ Quiet · Nov 30" and "● Firing · day 10" read whole: the Latest cell takes two of the three columns. */
+  .lg-table tbody td.lg-now {
+    grid-column: span 2;
+    white-space: nowrap;
+  }
   .lg-table td.lg-unavailable,
   .lg-table td.lg-empty {
     grid-column: 1 / -1;
