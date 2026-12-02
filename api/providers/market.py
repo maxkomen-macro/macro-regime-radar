@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
@@ -35,6 +36,7 @@ from api.providers import yf
 from api.providers.cache import KeyedTTLCache
 from api.providers.errors import (
     EmptyResult,
+    MalformedResponse,
     MissingToken,
     ProviderError,
     RateLimited,
@@ -631,6 +633,7 @@ def _split_ratio(text: Any) -> float | None:
 
 
 _split_factor_cache = KeyedTTLCache(12 * 3600.0, 512)
+_ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 def split_factor(eodhd_code: str, session: date) -> float | None:
@@ -645,10 +648,15 @@ def split_factor(eodhd_code: str, session: date) -> float | None:
     hit, age = _split_factor_cache.peek(key), _split_factor_cache.age(key)
     if hit is not None and age is not None and age <= _split_factor_cache.ttl:
         return hit
-    splits = _with_slot(lambda: client().splits(eodhd_code, from_=(prior + timedelta(days=1)).isoformat()))
+    splits = _with_slot(lambda: client().splits(eodhd_code, from_=(prior + timedelta(days=1)).isoformat(), strict=True))
     factor = 1.0
     for sp in splits:
-        day = str(sp.get("date") or "")[:10]
+        day = sp.get("date")
+        if not (isinstance(day, str) and _ISO_DAY.fullmatch(day[:10])):
+            # Independent review P2-b: an undated entry may be the split in
+            # question; it is no basis for "none", and nothing is cached.
+            raise MalformedResponse(eod.PROVIDER, "EODHD splits came back without a date.")
+        day = day[:10]
         if not (prior.isoformat() < day <= session.isoformat()):
             continue
         ratio = _split_ratio(sp.get("split"))
@@ -678,6 +686,8 @@ def previous_close(eodhd_code: str, session: date) -> float | None:
     rows = _with_slot(lambda: client().eod(eodhd_code, from_=(prior - timedelta(days=7)).isoformat(), to=prior.isoformat(), period="d"))
     close = None
     for r in rows:
+        if not isinstance(r, dict):
+            continue  # independent review P2-b: a null in the list is no bar, never a 500
         if str(r.get("date") or "")[:10] == prior.isoformat():
             c = _f(r.get("close"))
             if c is not None and c > 0:

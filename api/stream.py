@@ -803,11 +803,16 @@ class QuoteHub:
             if kept_how[0] == how and ts < kept_how[1]:
                 return  # an older row of the same kind never replaces a newer one
         self._prev_close_how[sym] = (how, ts)
+        was_held_back = (sym, target) in self._b_unchecked
         if how == "b" and (sym, target) not in self._b_factor:
             self._b_unchecked.add((sym, target))
         else:
             self._b_unchecked.discard((sym, target))
         if kept == (prev, target):
+            if was_held_back and (sym, target) not in self._b_unchecked:
+                # Independent review P2-a: the same close, now settled by an (a)
+                # row, prices the quote it held back (S-03) until now.
+                self._reprice(sym)
             return
         if kept is not None and kept[1] < target:
             self._held_close[sym] = kept
@@ -816,15 +821,17 @@ class QuoteHub:
 
     def _reprice(self, sym: str) -> None:
         """Codex R-02: when a symbol's anchor is set or changes, recompute the
-        day change of its retained US quote (a WS tick or a REST row) for that
-        session from the quote's own price, keeping its price and timestamp,
-        and send it again."""
+        day change of its retained US quote (a WS tick, or a REST row stamped at
+        or after its session's close) for that session from the quote's own
+        price, keeping its price and timestamp, and send it again."""
         q = self.quotes.get(sym)
         if not q or q.get("src") not in ("ws", "rest") or self._feed_of(sym) != "us":
             return
         price = _f(q.get("p"))
         if price is None or q.get("t") is None:
             return
+        if q["src"] == "rest" and not _market.us_row_after_close(q["t"] / 1000.0):
+            return  # a row stamped before the close keeps EODHD's own change
         dc, dd = self._day_change(sym, price, q["t"])
         if dc is None or (dc, dd) == (q.get("dc"), q.get("dd")):
             return
@@ -870,11 +877,14 @@ class QuoteHub:
         if live and live.get("src") == "ws" and ts is not None and live.get("t"):
             if live["t"] >= ts * 1000.0:
                 return
-        if self._feed_of(sym) == "us":
-            # fix/after-close-day-change: the relay's own arithmetic against the
-            # previous close of the row's session, as for a US tick; null
-            # without one (the daily-bar backfill then supplies it).
-            dc, dd = self._day_change(sym, price, ts * 1000.0) if ts is not None else (None, None)
+        if self._feed_of(sym) == "us" and _market.us_row_after_close(ts):
+            # fix/after-close-day-change: a row stamped at or after its session's
+            # close is priced by the relay's own arithmetic against the previous
+            # close of that session, as a US tick is; null without one (the
+            # daily-bar backfill then supplies it). A row stamped before the
+            # close keeps EODHD's own change, as before (independent review:
+            # its previousClose is the right one).
+            dc, dd = self._day_change(sym, price, ts * 1000.0)  # type: ignore[operator]
         else:
             dc, dd = _f(row.get("change_p")), _f(row.get("change"))
         self._update(sym, {

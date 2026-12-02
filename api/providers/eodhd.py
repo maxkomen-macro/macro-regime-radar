@@ -178,8 +178,14 @@ class EodhdClient:
             raise MalformedResponse(PROVIDER, "EODHD search came back in an unexpected shape.")
         return data
 
-    def splits(self, sym: str, *, from_: str) -> list[dict]:
+    def splits(self, sym: str, *, from_: str, strict: bool = False) -> list[dict]:
+        """EODHD's split list. Lenient by default (the actions panel reads any
+        other answer as no splits); `strict` raises on an answer that is not a
+        list of objects, so a day-change basis never reads it as "no split"
+        (independent review P2-b)."""
         data = self._get(f"/splits/{_seg(sym)}", {"fmt": "json", "from": from_}, what="splits")
+        if strict and not (isinstance(data, list) and all(isinstance(sp, dict) for sp in data)):
+            raise MalformedResponse(PROVIDER, "EODHD splits came back in an unexpected shape.")
         return data if isinstance(data, list) else []
 
     def dividends(self, sym: str, *, from_: str) -> list[dict]:

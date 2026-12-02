@@ -132,6 +132,34 @@ def test_an_in_session_row_is_priced_exactly_as_eodhd_prices_it():
     assert h.quotes["QQQ"]["dc"] == pytest.approx(row["change_p"]) and h.quotes["QQQ"]["dd"] == pytest.approx(row["change"])
 
 
+@pytest.mark.parametrize(
+    "row",
+    [
+        # EODHD's own change and no usable previousClose: main served the numbers, and so does the relay.
+        {**_row("QQQ", 101.37, 99.81, IN_SESSION_ROW), "previousClose": None},
+        {**_row("QQQ", 101.37, 99.81, IN_SESSION_ROW), "previousClose": "NA"},
+        # EODHD's own rounding is kept as served, not recomputed.
+        {**_row("QQQ", 101.37, 99.81, IN_SESSION_ROW), "change_p": 1.56, "change": 1.56},
+        # A pre-market row (07:00 ET) is passed through as on main too.
+        _row("QQQ", 100.5, 99.81, _utc(2026, 12, 1, 12)),
+        # No timestamp at all.
+        {**_row("QQQ", 101.37, 99.81, IN_SESSION_ROW), "timestamp": None},
+    ],
+)
+def test_review_a_row_stamped_before_the_close_keeps_eodhds_own_change_exactly(row):
+    """Independent review (market hours): only a row stamped at or after its
+    session's close is re-priced by the relay; any other US row keeps EODHD's
+    change_p / change exactly as main served them, even when an anchor is held
+    (here a different one, 99.0, so a recomputation would show)."""
+    h = _hub()
+    h._prev_close["QQQ"] = (99.0, TUE)
+    h._prev_close_how["QQQ"] = ("e", 0.0)
+    h._store_rest_quote(row, delayed=True, now=IN_SESSION_ROW)
+    assert h.quotes["QQQ"]["dc"] == row["change_p"] and h.quotes["QQQ"]["dd"] == row["change"]
+    h._reprice("QQQ")
+    assert h.quotes["QQQ"]["dc"] == row["change_p"] and h.quotes["QQQ"]["dd"] == row["change"]
+
+
 def test_an_early_close_row_at_1300_is_not_evidence_of_the_previous_close():
     """Fri Nov 27 2026 closes at 13:00 ET: the 13:00 row does not anchor; a 12:45 row does,
     and the 13:00 quote that follows it is priced against that anchor."""
@@ -371,6 +399,25 @@ def test_s03_a_checked_anchor_with_no_split_prices_the_quote_once_read(monkeypat
     assert h.quotes["SYN"]["dc"] == pytest.approx(1.0) and h.quotes["SYN"]["dd"] == pytest.approx(2.05)
 
 
+def test_review_p2a_an_a_row_confirming_an_unchecked_anchor_prices_the_tick_already_on_the_board(monkeypatch):
+    """Independent review P2-a: Tuesday's close 100 anchors Wednesday (rule b), its
+    split read fails, a 09:40 tick at 102 waits with no number; then a delayed
+    09:35 row (rule a) confirms the same close. The anchor is now settled, so the
+    tick is priced (+2.00%) even though the older row itself is not stored."""
+    monkeypatch.setattr(stream._market, "split_factor", _Splits({("SYN.US", WED): ProviderUnavailable("eodhd", "down")}))
+    h = _hub()
+    h._dynamic["SYN"] = {"feed": "us", "watchers": set(), "last_seen": 0.0}
+    h._store_rest_quote(_row("SYN", 100.0, 98.0, CLOSE), delayed=True, now=AFTER_MIDNIGHT)
+    asyncio.run(h._check_b_splits(5_000.0))
+    assert ("SYN", WED) in h._b_unchecked
+    h._handle_tick("us", _tick("SYN", 102.0, _utc(2026, 12, 2, 14, 40)))
+    assert h.quotes["SYN"]["dc"] is None
+    h._store_rest_quote(_row("SYN", 101.0, 100.0, _utc(2026, 12, 2, 14, 35)), delayed=True, now=_utc(2026, 12, 2, 14, 41))
+    assert not h._b_unchecked and h._prev_close_how["SYN"][0] == "a"
+    assert h.quotes["SYN"]["p"] == 102.0 and h.quotes["SYN"]["src"] == "ws"
+    assert h.quotes["SYN"]["dc"] == pytest.approx(2.0) and h.quotes["SYN"]["dd"] == pytest.approx(2.0)
+
+
 # ── the single-name quote (profile) ────────────────────────────────────────
 
 
@@ -494,6 +541,57 @@ def test_relay_restart_on_a_split_day_reads_the_split_adjusted_close(upstream):
     asyncio.run(h._backfill_anchors(now=EVENING))
     assert h._prev_close["SYN"] == (pytest.approx(MON_CLOSE), TUE)
     assert h.quotes["SYN"]["dc"] == pytest.approx(2.5)
+
+
+@pytest.mark.parametrize(
+    "bad_splits",
+    [
+        {"code": "SYN.US"},  # an object where EODHD answers a list
+        [None],
+        [{"split": "2.000000/1.000000"}],  # no date: cannot tell whether it falls in the window
+        [{"date": None, "split": "2/1"}],
+        "not json",
+    ],
+)
+def test_review_p2b_a_malformed_split_list_states_no_change_and_is_not_cached(upstream, bad_splits):
+    """Independent review P2-b: an unexpected 200 from the split list never reads as
+    "no split" (a 2-for-1 day read −48.75% instead of +2.50%), and is not cached:
+    once EODHD answers properly, the profile prices the day on the new basis."""
+    script, calls = upstream
+    script["/api/real-time/SYN.US"] = (200, _row("SYN", TUE_CLOSE, BAD_PREV, CLOSE))
+    script["/api/eod/SYN.US"] = (200, _bars(("2026-11-30", 200.0)))
+    script["/api/splits/SYN.US"] = (200, bad_splits)
+    p = market.profile("SYN")
+    assert p["last"] == TUE_CLOSE and p["prev_close"] is None and p["day_change_pct"] is None
+    with pytest.raises(market.ProviderError):
+        market.split_factor("SYN.US", TUE)
+    script["/api/splits/SYN.US"] = (200, [{"date": "2026-12-01", "split": "2.000000/1.000000"}])
+    market._profile_cache.clear()
+    p = market.profile("SYN")
+    assert p["prev_close"] == pytest.approx(MON_CLOSE) and p["day_change_pct"] == pytest.approx(2.5)
+
+
+@pytest.mark.parametrize(
+    ("bars", "expected"),
+    [
+        ([None, {"date": "2026-11-30", "close": MON_CLOSE}], 2.5),
+        ([{"date": "2026-11-30", "close": MON_CLOSE}, None, "x"], 2.5),
+        ([None], None),
+        ([{"date": "2026-11-30", "close": None}], None),
+    ],
+)
+def test_review_p2b_a_daily_bar_list_with_nulls_never_breaks_the_profile(upstream, bars, expected):
+    """Independent review P2-b: a null inside EODHD's daily-bar list made the
+    profile answer HTTP 500. It is skipped; with no usable bar the change is null."""
+    script, _calls = upstream
+    script["/api/real-time/SYN.US"] = (200, _row("SYN", TUE_CLOSE, BAD_PREV, CLOSE))
+    script["/api/eod/SYN.US"] = (200, bars)
+    p = market.profile("SYN")
+    assert p["last"] == TUE_CLOSE
+    if expected is None:
+        assert p["prev_close"] is None and p["day_change_pct"] is None
+    else:
+        assert p["prev_close"] == MON_CLOSE and p["day_change_pct"] == pytest.approx(expected)
 
 
 def test_us_row_after_close_bounds():
