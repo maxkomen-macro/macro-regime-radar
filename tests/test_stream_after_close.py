@@ -649,6 +649,24 @@ def test_review_p2b_a_daily_bar_list_with_nulls_never_breaks_the_profile(upstrea
         assert p["prev_close"] == MON_CLOSE and p["day_change_pct"] == pytest.approx(expected)
 
 
+def test_s06_the_close_and_split_caches_keep_their_bound(upstream):
+    """Codex S-06: previous_close and split_factor store with put(), which kept
+    every key (and its lock) past max_entries. 513 symbols leave 512 of each."""
+    script, _calls = upstream
+    for cache in (market._prev_close_cache, market._split_factor_cache):
+        assert cache.max_entries == 512
+    for i in range(513):
+        script[f"/api/eod/S{i}.US"] = (200, _bars(("2026-11-30", 100.0 + i)))
+        script[f"/api/splits/S{i}.US"] = (200, [])
+    for i in range(513):
+        assert market.previous_close(f"S{i}.US", TUE) == 100.0 + i
+    for cache in (market._prev_close_cache, market._split_factor_cache):
+        assert cache.size == 512 and len(cache._locks) <= 512
+    # The oldest entry went, the newest stayed.
+    assert market._prev_close_cache.peek("S0.US|2026-11-30|2026-12-01") is None
+    assert market._prev_close_cache.peek("S512.US|2026-11-30|2026-12-01") == 612.0
+
+
 def test_us_row_after_close_bounds():
     assert market.us_row_after_close(CLOSE.timestamp()) is True
     assert market.us_row_after_close(_utc(2026, 12, 1, 20, 59, 59).timestamp()) is False
@@ -656,3 +674,4 @@ def test_us_row_after_close_bounds():
     assert market.us_row_after_close(_utc(2026, 11, 27, 17, 59).timestamp()) is False
     assert market.us_row_after_close(_utc(2026, 11, 28, 15).timestamp()) is True  # a Saturday
     assert market.us_row_after_close(None) is False
+

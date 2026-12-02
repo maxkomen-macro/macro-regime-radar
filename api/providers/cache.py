@@ -37,20 +37,25 @@ class KeyedTTLCache:
             if hit is not None and now - hit[0] <= limit and not (stale is not None and stale(hit[1], now - hit[0])):
                 return hit[1]
             value = compute()
-            with self._gate:
-                if len(self._data) >= self.max_entries:
-                    oldest = min(self._data, key=lambda k: self._data[k][0])
-                    self._data.pop(oldest, None)
-                    lock = self._locks.get(oldest)
-                    # A lock another thread holds stays (single-flight keeps
-                    # working); it is reaped once idle (review P3-4).
-                    if lock is not None and not lock.locked():
-                        self._locks.pop(oldest, None)
-                if len(self._locks) > 4 * self.max_entries:
-                    for k in [k for k, lk in self._locks.items() if k not in self._data and not lk.locked()]:
-                        self._locks.pop(k, None)
-                self._data[key] = (now, value)
+            self._store(key, value, now)
             return value
+
+    def _store(self, key: str, value: Any, now: float) -> None:
+        """Write one entry, evicting the oldest past max_entries (the bound
+        get() and put() share; Codex S-06: put() once kept every key)."""
+        with self._gate:
+            if key not in self._data and len(self._data) >= self.max_entries:
+                oldest = min(self._data, key=lambda k: self._data[k][0])
+                self._data.pop(oldest, None)
+                lock = self._locks.get(oldest)
+                # A lock another thread holds stays (single-flight keeps
+                # working); it is reaped once idle (review P3-4).
+                if lock is not None and not lock.locked():
+                    self._locks.pop(oldest, None)
+            if len(self._locks) > 4 * self.max_entries:
+                for k in [k for k, lk in self._locks.items() if k not in self._data and not lk.locked()]:
+                    self._locks.pop(k, None)
+            self._data[key] = (now, value)
 
     def peek(self, key: str) -> Any | None:
         hit = self._data.get(key)
@@ -66,8 +71,7 @@ class KeyedTTLCache:
         """Store a freshly computed value regardless of the current entry's age,
         under the key's single-flight lock."""
         with self._lock_for(key):
-            with self._gate:
-                self._data[key] = (time.monotonic(), value)
+            self._store(key, value, time.monotonic())
 
     def clear(self) -> None:
         with self._gate:
