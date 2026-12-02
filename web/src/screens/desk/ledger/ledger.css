@@ -180,7 +180,8 @@
 
 /* Site audit 2026-12-01 #8: on a phone the 960 px table scrolled sideways with no cue and cut its dates. Under 640 px
    each row stacks: the signal's name across the top, then its seven figures in three columns, each under the label
-   its cell carries (data-label, the column head's words). Wider than that the table and its scroll region are as before. */
+   its cell carries (data-label, the column head's words); the heads above become a wrapped key that still defines
+   each term. Wider than that the table and its scroll region are as before. */
 @media (max-width: 640px) {
   .lg-table {
     min-width: 0;
@@ -189,9 +190,27 @@
   .lg-table tbody {
     display: block;
   }
-  .lg-table colgroup,
-  .lg-table thead {
+  .lg-table colgroup {
     display: none;
+  }
+  /* The column heads stay, as a wrapped key above the rows: each still opens its definition on a tap (pdf-polish 7). */
+  .lg-table thead {
+    display: block;
+    border-bottom: 1px solid var(--dk-border);
+  }
+  .lg-table thead tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    padding: 8px 0 10px;
+  }
+  .lg-table thead th,
+  .lg-table thead th:first-child {
+    display: block;
+    height: auto;
+    padding: 0;
+    text-align: left;
+    border-bottom: 0;
   }
   .lg-table tbody tr {
     display: grid;

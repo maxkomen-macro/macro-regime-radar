@@ -366,7 +366,8 @@ function Credit({ m, state }: { m: MacroResponse | undefined; state: State }) {
         <>
           <StatRow cols={3}>
             {/* §6: HY and IG dated; the 3-year range, or the served reason when it is null. Site audit 2026-12-01 #3: the band
-                and the percentile name their three-year basis, since the Credit screen ranks the same spread since 1996. */}
+                word names its three-year basis (the 3-year range sits beside it), since the Credit screen ranks the same
+                spread since 1996. The gauge caption stays short: a longer one hides a band name. */}
             <Stat label="HY spread" value={fin(c.hy?.value) ? `${num(c.hy.value, 2)}%` : undefined} awaiting={!fin(c.hy?.value)} sub={c.hy && fin(c.hy.value) ? [c.band ? `${c.band} vs 3 years` : null, dayShort(c.hy.date) || null].filter(Boolean).join(" · ") || undefined : undefined} />
             {fin(lo) && fin(hi) ? (
               <Stat label="3-year range" value={`${num(lo)} – ${num(hi)}%`} sub={c.rank_window && dayShort(c.rank_window.start) ? `since ${dayLong(c.rank_window.start)}` : undefined} />
@@ -388,7 +389,7 @@ function Credit({ m, state }: { m: MacroResponse | undefined; state: State }) {
                 { label: "Normal", to: edges[1], tone: "neutral" },
                 { label: "Wide", to: 1, tone: "amber" },
               ]}
-              caption={`${ordinal(Math.round(pctile * 100))} pct · 3 yrs`}
+              caption={`${ordinal(Math.round(pctile * 100))} pct`}
               label={`High-yield spread at the ${ordinal(Math.round(pctile * 100))} percentile of three years${c.band ? `, ${c.band}` : ""}`}
             />
           ) : (
