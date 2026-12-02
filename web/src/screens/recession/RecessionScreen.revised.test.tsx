@@ -8,7 +8,7 @@
  * benchmark series on the same months. No figure here is a real reading.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import RecessionScreen from "./RecessionScreen";
 import type { DatedValue, Freshness, RecessionMetrics, RecessionScenarioRequest, RecessionScenarioResult, Regime, SeriesState } from "../../api/types";
 import { renderWithProviders, stubFetch } from "../../test/utils";
@@ -235,6 +235,9 @@ describe("Recession page against the revised API", () => {
     expect(chart.querySelector("svg line[data-role='vmarker']")).not.toBeNull();
     expect(text(chart)).toContain("months right of the dotted rule are still ahead");
     expect(text(chart)).toContain("dashed rules the 10/40 band edges, the grey dashed line the NY Fed yield-curve method");
+    // The model line spans 3 to 6 and the benchmark 18.7 to 22: the chart pools both, so it draws the 10% rule, and
+    // the key names it (Codex S-04).
+    expect(text(chart.querySelector("[data-role='rule-key']"))).toContain("10%");
   });
 
   it("drops the benchmark everywhere when the API serves none", async () => {
@@ -259,6 +262,41 @@ describe("Recession page against the revised API", () => {
     expect(text(byId("transparency"))).toContain(reason);
     expect(allText()).not.toContain("revises its whole history");
     expect(allText()).not.toContain("excess bond premium's history");
+  });
+
+  it("drops inputs written for another model when the served model switches, and posts the new model's own (Codex S-01)", async () => {
+    const base = revised();
+    const baa = { ...base.model!.features[1], key: "baa_10y", label: "Baa corporate − 10-year Treasury spread", value: 1.62, source: "FRED BAA − GS10", series_ids: ["BAA", "GS10"] };
+    let current = base;
+    const { client } = render(() => current);
+    await awaitHero();
+    const ranges = () => [...byId("sensitivity").querySelectorAll<HTMLInputElement>("input[type='range']")];
+    fireEvent.change(ranges()[1], { target: { value: "0.5" } });
+    await waitFor(() => expect(posted.some((b) => "inputs" in b && b.inputs.ebp === 0.5)).toBe(true));
+    current = revised({ model: { ...base.model!, id: "curve_baa", fallback: true, fallback_reason: "Fallback serving.", features: [base.model!.features[0], baa] }, model_features: ["curve_3m", "baa_10y"], feature_coefficients: { curve_3m: -1.3, baa_10y: 0.9 } });
+    posted.length = 0;
+    await act(async () => {
+      await client.invalidateQueries();
+    });
+    await waitFor(() => expect(text(byId("sensitivity"))).toContain("Baa corporate"));
+    // The invalidation may refetch the old scenario once before the screen moves on; the panel then seeds from the
+    // new model's own inputs, with no slider left undefined.
+    await waitFor(() => expect(posted[posted.length - 1]).toEqual({ inputs: { curve_3m: 0.56, baa_10y: 1.62 } }));
+    expect(text(byId("sensitivity"))).toContain("seeded from the inputs for Jan 2027");
+    expect(text(byId("sensitivity"))).not.toMatch(/undefined|NaN/);
+    expect(ranges()).toHaveLength(2);
+  });
+
+  it("keeps the exact scored input when a number field is focused and left unchanged (Codex S-02)", async () => {
+    render();
+    await awaitHero();
+    const fields = [...byId("sensitivity").querySelectorAll<HTMLInputElement>("input[type='number']")];
+    expect(fields).toHaveLength(2);
+    fireEvent.focus(fields[1]);
+    fireEvent.blur(fields[1]);
+    expect(text(byId("sensitivity"))).toContain("seeded from the inputs for Jan 2027");
+    await waitFor(() => expect(posted.length).toBeGreaterThan(0));
+    for (const b of posted) expect(b).toEqual({ inputs: { curve_3m: 0.56, ebp: -0.265 } });
   });
 
   it("prints none of the older model's claims", async () => {
@@ -302,6 +340,13 @@ describe("revised copy helpers", () => {
       "The headline is the probability for Jan 2027, read from the 10y−3m Treasury spread in Jan 2026 (twelve months before) and the excess bond premium in Oct 2026 (three months before). The Sensitivity sliders start from those same inputs, so untouched they equal the headline.",
     );
     expect(tiles[2].text).toContain("from seven recessions (1973–75, 1980, 1981–82, 1990–91, 2001, 2008–09, 2020)");
+  });
+
+  it("says the scored month is ahead of today only when it is (Codex S-03)", () => {
+    expect(readingTiles(m)[1].more).toContain("is ahead of today");
+    const past = readingTiles(revised({ probability_month: "2026-10" }))[1].more;
+    expect(past).not.toContain("is ahead of today");
+    expect(past).toContain("not ahead of today");
   });
 
   it("aligns the benchmark to the plotted months and finds the first month ahead", () => {

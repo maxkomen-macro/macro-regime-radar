@@ -16,7 +16,7 @@
  * follows the served label word, never the number.
  */
 
-import { useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import { Card, SectionHeader, Tag } from "../../components";
 import { useRecessionScenario } from "../../api/queries";
 import type { RecessionFeature, RecessionMetrics, RecessionScenarioInputsRequest, RecessionScenarioLegacyRequest } from "../../api/types";
@@ -375,7 +375,14 @@ export const SCENARIO_SERVED_UNTOUCHED = "The scored month's own inputs under th
  * from (not rounded to the step, so the untouched result is the headline itself), posting `{ inputs }`. */
 function ServedSensitivity({ m, status, inputs: anyInputs, onInputsChange, features }: SensitivityPanelProps & { m: RecessionMetrics; features: RecessionFeature[] }): JSX.Element {
   const { isNarrow } = useBreakpoint();
-  const inputs: RecessionScenarioInputsRequest | null = anyInputs && "inputs" in anyInputs ? anyInputs : null;
+  // The screen keeps the analyst's inputs across generations. Inputs written for another feature set (the served
+  // model switched, e.g. to its all-FRED fallback) are not this model's: they are dropped, never posted (Codex S-01).
+  const keys = features.map((f) => f.key).sort().join(",");
+  const mine = anyInputs != null && "inputs" in anyInputs && Object.keys(anyInputs.inputs).sort().join(",") === keys;
+  const inputs: RecessionScenarioInputsRequest | null = mine ? (anyInputs as RecessionScenarioInputsRequest) : null;
+  useEffect(() => {
+    if (anyInputs != null && !mine) onInputsChange(null);
+  }, [anyInputs, mine, onInputsChange]);
   const seed = useMemo<RecessionScenarioInputsRequest | null>(() => {
     if (features.some((f) => f.value == null || !Number.isFinite(f.value))) return null;
     return { inputs: Object.fromEntries(features.map((f) => [f.key, f.value as number])) };
@@ -388,6 +395,11 @@ function ServedSensitivity({ m, status, inputs: anyInputs, onInputsChange, featu
 
   const update = (key: string, v: number) => {
     if (!effective) return;
+    // The number field commits its rounded display on blur; focusing and leaving it unchanged must not replace the
+    // exact scored input with that rounding (Codex S-02). A value equal to the current one at the field's two
+    // places is no edit.
+    const cur = effective.inputs[key];
+    if (cur !== v && Number.isFinite(cur) && v.toFixed(2) === cur.toFixed(2)) return;
     const next = { inputs: { ...effective.inputs, [key]: v } };
     const seeded = seed != null && features.every((f) => next.inputs[f.key] === seed.inputs[f.key]);
     onInputsChange(seeded ? null : next);

@@ -74,7 +74,8 @@ export default function ProbabilityHistory({ m }: { m: RecessionMetrics }): JSX.
   // LineChart draws a rule only when it falls inside the plotted range; the
   // key names exactly the rules on the plot. The words sit in this key row,
   // off the svg (Iteration 1 G1: drawn over the plot they overlapped it).
-  const ys = plotted.map((p) => p.value).filter((v) => Number.isFinite(v));
+  // LineChart pools every series into one y range, so the benchmark line counts too (Codex S-04).
+  const ys = [...plotted.map((p) => p.value), ...(bench ?? []).map((p) => p.y)].filter((v) => Number.isFinite(v));
   const drawn = ys.length ? RULES.filter((r) => r.y >= Math.min(...ys) && r.y <= Math.max(...ys)) : [];
 
   return (

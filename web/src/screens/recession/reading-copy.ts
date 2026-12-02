@@ -156,7 +156,9 @@ function revisedMonthsTile(m: RecessionMetrics, features: NonNullable<ReturnType
     id: "months",
     title: "Which months it reads",
     text: `The headline is the probability for ${target ?? "the scored month"}, read from ${list}. The Sensitivity sliders start from those same inputs, so untouched they equal the headline.`,
-    more: "The scored month is ahead of today because each input leads recessions by its own lag: the newest month of the shortest-lag input sets the latest month the model can score.",
+    more: (m.probability_month ?? "") > new Date().toISOString().slice(0, 7)
+      ? "The scored month is ahead of today because each input leads recessions by its own lag: the newest month of the shortest-lag input sets the latest month the model can score."
+      : "Each input leads recessions by its own lag, so the newest month of the shortest-lag input sets the latest month the model can score; with the inputs stored now, that month is not ahead of today.",
   };
 }
 
