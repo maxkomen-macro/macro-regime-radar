@@ -318,7 +318,11 @@
       "note": "",
       "output_artifact": "memo-outcome-daily-2026-12-01-46847900582-1",
       "overrides": [],
-      "paid_generation": null,
+      "paid_generation": {
+        "at": "2026-12-02T09:10:02Z",
+        "run": 46847900582,
+        "run_attempt": 1
+      },
       "run_attempt": 1,
       "source": {
         "db_sha256": "7cb9aa7adc6c4436a6ccfad552dccfa1006d64c2953ca0e54cbe10aab6870a83",
