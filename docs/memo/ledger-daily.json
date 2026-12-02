@@ -312,9 +312,34 @@
       "state": "sent",
       "tries": 1,
       "updated_at": "2026-12-01T00:15:22Z"
+    },
+    "2026-12-01": {
+      "memo_run_id": 46847900582,
+      "note": "2.0.0 OK  1796202615 5a478bee46e88-386992b404bsm99442074eec.1 - gsmtp",
+      "output_artifact": "memo-outcome-daily-2026-12-01-46847900582-1",
+      "overrides": [],
+      "paid_generation": {
+        "at": "2026-12-02T09:10:02Z",
+        "run": 46847900582,
+        "run_attempt": 1
+      },
+      "run_attempt": 1,
+      "source": {
+        "db_sha256": "7cb9aa7adc6c4436a6ccfad552dccfa1006d64c2953ca0e54cbe10aab6870a83",
+        "origin_attempt": 1,
+        "origin_run_id": 46847219072,
+        "pin_session": "2026-12-01",
+        "reason": null,
+        "state": "source",
+        "validated_at": "2026-12-02T09:06:33Z",
+        "validation_sha256": "363c1cc8936eb057ece6543ebcf9960732e5281e9d8279a29d805db782763008"
+      },
+      "state": "sent",
+      "tries": 1,
+      "updated_at": "2026-12-02T09:10:17Z"
     }
   },
   "kind": "daily",
-  "published": "2026-11-30",
+  "published": "2026-12-01",
   "version": 1
 }
