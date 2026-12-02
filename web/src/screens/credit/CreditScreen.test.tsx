@@ -142,9 +142,10 @@ const DEFAULTS: LboDefaults = { fedfunds: 4.33, hy_oas_pct: 2.65, lbo_all_in_rat
 const ERROR_HEADLINE = "Credit metrics unavailable: the data service did not answer. The read resumes when it is back.";
 const LOADING_HEADLINE = "Reading credit spreads…";
 const SUBHEAD = "High yield at 312 bps, the 12th percentile since 1996, with investment grade at 94 bps.";
-const TERCILE_TIGHT = "Lenders are pricing almost no default stress: spreads this tight leave little cushion, so the risk is asymmetric to widening, not to further tightening.";
+// The default fixture widens on the month (HY +6, CCC +29): the softened tight-tercile sentences (site audit #3).
+const TERCILE_TIGHT = "Spreads still sit in the tight third since 1996, but they widened on the month: lenders are pricing more default stress than they were, from a level that leaves little cushion.";
 const LADDER_SENTENCE = "CCC moved +29 bps in the month, BB -3 bps and B +2 bps.";
-const CHART_TERCILE_TIGHT = "Today's readings sit in the tight third of history: credit markets price almost no default stress.";
+const CHART_TERCILE_TIGHT = "Today's readings sit in the tight third since 1996, though spreads widened on the month.";
 // Iteration 1 step 5 (G4): two visible sentences; the IG sentence sits behind Details (CAPTION_C10_MORE).
 const CAPTION_C10 = "Option-adjusted spreads: the extra yield corporate bonds pay over Treasuries. High yield sits at 312 bps (3.12pp), the 12th percentile of history since 1996, tighter than 88% of it.";
 const CAPTION_C10_MORE = "Investment grade holds 94 bps, its 18th percentile.";
@@ -277,7 +278,7 @@ describe("CreditScreen (checklist 06 E.1)", () => {
     // A3: the dot follows the served states (every ICE BofA series "close"), never the month's age.
     expect(hero().querySelector(".mrr-hero-dot")).not.toBeNull();
     expect(css(hero().querySelector(".mrr-hero-glow"))).toMatch(/rgba\(245, ?181, ?46, ?0?\.05\)/);
-    expect(text(hero())).toContain("Monthly spreads through Sep 01, 2026");
+    expect(text(hero())).toContain("Monthly spreads through Sep 2026");
     expect(text(hero())).toContain("Classification Normal for Sep 2026");
     expect(hero().querySelector("[title^='ICE BofA via FRED']")).not.toBeNull();
     // A3: the chip's word is the §5 word of the weakest served series.
@@ -506,7 +507,7 @@ describe("CreditScreen (checklist 06 E.1)", () => {
       const c = cardNamed(name);
       expect(c.querySelector(".mrr-meter"), name).not.toBeNull();
       expect(c).toHaveAttribute("data-meter", "none");
-      expect(text(c)).toContain("No percentile served");
+      expect(text(c)).toContain("Percentile not tracked for this rung");
       expect(text(c)).not.toContain("Percentile since 1996");
     }
     const ccc = cardNamed("CCC");
