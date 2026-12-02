@@ -192,7 +192,8 @@ def _src(**kw) -> dict:
 
 
 @pytest.mark.parametrize("mutate", [
-    lambda r: r.update(version=2),
+    lambda r: r.update(version=1),       # format 1: what memo code before the version fence reads (WK-5)
+    lambda r: r.update(version=3),
     lambda r: r.update(extra=1),
     lambda r: r["daily"].update({"2026-11-26": _src()}),                       # a holiday
     lambda r: r["daily"].update({"2026-11-16": _src(state="maybe")}),
@@ -1318,6 +1319,7 @@ def test_the_committed_records_parse_and_weeks_48_and_49_stay_skipped():
         e = weekly[k]
         assert e["state"] == "skipped" and e["note"].startswith("skipped by the owner (Max, 2026-12-01)"), k
         assert e["tries"] == 0 and e["source"] is None and e["memo_run_id"] is None, k   # no automated try
+        assert e["skip_reason"] == "owner", k          # never reopened, and unreadable to pre-fence code (WK-5)
     # and the code refuses them on every path, an owner resend included (PR 81 review, P1)
     assert {"2026-W48", "2026-W49"} <= REAL_ABANDONED["weekly"] and not REAL_ABANDONED["daily"]
 
@@ -1342,7 +1344,7 @@ OWNER_SKIP = {**mq.new_entry(), "state": "skipped", "note": "skipped by the owne
 
 
 def _hold_skip(**kw) -> dict:
-    return {**mq.new_entry(), "state": "skipped", "note": mq.HOLD_SKIP_NOTE, **kw}
+    return {**mq.new_entry(), "state": "skipped", "note": mq.HOLD_SKIP_NOTE, "skip_reason": "hold-deadline", **kw}
 
 
 @pytestmark_git
@@ -1375,7 +1377,8 @@ def test_an_abandoned_week_without_a_ledger_entry_is_skipped_not_claimed(tmp_pat
     p = mq.run_plan(_ctx(repo, api, utc(2026, 12, 7, 12, 30), kind="weekly"), "w", "")
     led = repo.ledger()["keys"]
     assert led["2026-W48"]["state"] == "skipped" and led["2026-W48"]["note"] == "abandoned by the owner"
-    assert led["2026-W49"]["state"] == "skipped"            # no source, a newer one exists: the hold skip
+    assert led["2026-W48"]["skip_reason"] == led["2026-W49"]["skip_reason"] == "abandoned"   # before any hold rule
+    assert led["2026-W49"]["state"] == "skipped"            # abandoned too, although it has no source
     assert p.go and p.key == "2026-W50"
 
 
@@ -1388,6 +1391,7 @@ def test_a_week_skipped_at_its_hold_deadline_is_claimed_when_its_source_arrives(
     p = mq.run_plan(_ctx(repo, api, utc(2026, 12, 14, 12, 30), kind="weekly"), "w", "")
     w50 = repo.ledger()["keys"]["2026-W50"]
     assert (w50["state"], w50["note"], w50["tries"]) == ("skipped", mq.HOLD_SKIP_NOTE, 0)
+    assert w50["skip_reason"] == "hold-deadline"
     assert p.go and p.key == "2026-W51"
     # W51's claimed run is set aside (its entry removed, as if never claimed); W50's source arrives
     full = repo.ledger()
@@ -1400,6 +1404,7 @@ def test_a_week_skipped_at_its_hold_deadline_is_claimed_when_its_source_arrives(
     e = repo.ledger()["keys"]["2026-W50"]
     assert p.go and p.key == "2026-W50" and p.delayed and p.more         # W51 waits for the chained run
     assert (e["state"], e["tries"], e["memo_run_id"]) == ("attempt", 1, 901) and any("reopened" in x for x in p.log)
+    assert "skip_reason" not in e                                         # a claimed entry is no longer a skip
 
 
 @pytest.mark.parametrize("entry,kind,src_state,expected", [
@@ -1414,7 +1419,13 @@ def test_a_week_skipped_at_its_hold_deadline_is_claimed_when_its_source_arrives(
     ({**OWNER_SKIP}, "weekly", "source", False),                          # an owner skip
     ({**mq.new_entry(), "state": "skipped", "note": "source expired"}, "weekly", "source", False),
     ({**SENT}, "weekly", "source", False),
-    ({"state": "skipped", "note": mq.HOLD_SKIP_NOTE}, "weekly", "source", True),   # hand-written, fields missing
+    # review 2, P2: the planner's own reason decides, never the note's wording
+    ({"state": "skipped", "note": mq.HOLD_SKIP_NOTE}, "weekly", "source", False),   # hand-written, no reason
+    ({**mq.new_entry(), "state": "skipped", "note": mq.HOLD_SKIP_NOTE}, "weekly", "source", False),  # legacy
+    (_hold_skip(skip_reason="owner"), "weekly", "source", False),
+    (_hold_skip(skip_reason="source-expired"), "weekly", "source", False),
+    (_hold_skip(skip_reason="abandoned"), "weekly", "source", False),
+    (_hold_skip(note="whatever the planner said"), "weekly", "source", True),
 ])
 def test_only_an_untouched_weekly_hold_skip_with_a_source_reopens(entry, kind, src_state, expected, abandoned):
     key = "2026-W50" if kind == "weekly" else "2026-12-07"
@@ -1435,3 +1446,162 @@ def test_two_reopenable_weeks_drain_in_chained_runs(tmp_path, abandoned):
     p = mq.run_plan(_ctx(repo, api, utc(2026, 12, 21, 3, 0), kind="weekly"), "w", "")
     assert p.go and p.key == "2026-W50" and p.more
     assert repo.ledger()["keys"]["2026-W51"]["state"] == "skipped"     # untouched until its own run
+
+
+# ── PR 81 review 2: the version fence (WK-5) and the explicit skip reason (WK-6) ──
+
+
+@pytest.mark.parametrize("reason", sorted(mq.SKIP_REASONS))
+def test_a_skip_reason_is_one_of_four_and_only_on_a_skipped_entry(reason):
+    led = mq.empty_ledger("weekly")
+    led["keys"]["2026-W50"] = {**mq.new_entry(), "state": "skipped", "skip_reason": reason}
+    assert mq.parse_ledger("weekly", mq.dumps(led))["keys"]["2026-W50"]["skip_reason"] == reason
+    led["keys"]["2026-W50"] = {**mq.new_entry(), "state": "sent", "skip_reason": reason}
+    with pytest.raises(mq.RecordError, match="skip_reason"):
+        mq.parse_ledger("weekly", mq.dumps(led))
+
+
+@pytest.mark.parametrize("bad", ["hold deadline", "", None, 1, "OWNER"])
+def test_an_unknown_skip_reason_stops(bad):
+    led = mq.empty_ledger("weekly")
+    led["keys"]["2026-W50"] = {**mq.new_entry(), "state": "skipped", "skip_reason": bad}
+    with pytest.raises(mq.RecordError, match="skip_reason"):
+        mq.parse_ledger("weekly", mq.dumps(led))
+
+
+@pytestmark_git
+def test_the_planner_records_why_it_skipped_on_both_kinds(tmp_path):
+    reg = mq.empty_registry()
+    reg["daily"]["2026-11-17"] = _src_at(41, utc(2026, 11, 18, 2, 0), "2026-11-17")
+    repo = Repo(tmp_path / "hold", registry=reg)
+    api = FakeApi()
+    _fresh(api, 41)
+    p = mq.run_plan(_ctx(repo, api, utc(2026, 11, 18, 6, 0)), "w", "")
+    led = repo.ledger()["keys"]
+    assert led["2026-11-16"]["skip_reason"] == "hold-deadline" and led["2026-11-16"]["note"] == mq.HOLD_SKIP_NOTE
+    assert p.go and p.key == "2026-11-17" and "skip_reason" not in led["2026-11-17"]
+    reg = mq.empty_registry()
+    reg["daily"]["2026-11-16"] = _src_at(41, utc(2026, 11, 17, 2, 0), "2026-11-16")
+    repo = Repo(tmp_path / "expired", registry=reg)
+    mq.run_plan(_ctx(repo, api, utc(2026, 11, 20, 2, 0)), "w", "")
+    e = repo.ledger()["keys"]["2026-11-16"]
+    assert (e["state"], e["note"], e["skip_reason"]) == ("skipped", "source expired", "source-expired")
+
+
+@pytestmark_git
+@pytest.mark.parametrize("reason", [None, "owner"])
+def test_an_owner_skip_worded_like_a_hold_skip_is_never_claimed(tmp_path, reason, abandoned):
+    # review 2, P2: the runbook lets the owner write a skipped entry with a note; the reviewer used the
+    # planner's exact wording with a retained source, and the planner claimed it
+    owner = {**mq.new_entry(), "state": "skipped", "note": mq.HOLD_SKIP_NOTE}
+    if reason:
+        owner["skip_reason"] = reason
+    repo, api = _weekly_repo(tmp_path, {"2026-W47": SENT, "2026-W48": OWNER_SKIP, "2026-W49": OWNER_SKIP,
+                                        "2026-W50": owner},
+                             {"2026-W50": _src_at(43, utc(2026, 12, 14, 18, 0), "2026-12-11")})
+    p = mq.run_plan(_ctx(repo, api, utc(2026, 12, 14, 19, 0), kind="weekly"), "w", "")
+    assert not p.go and repo.ledger()["keys"]["2026-W50"] == owner
+    # no reason at all: a skip from before skip_reason existed, or by hand. Not reopened, but loud while
+    # the week is still recoverable, so the owner decides (DR-17); an explicit owner skip stays quiet
+    assert p.alarm is (reason is None)
+    assert any("not reopened automatically" in x for x in p.log) is (reason is None)
+
+
+def test_a_legacy_hold_skip_whose_source_expired_raises_no_alarm(tmp_path, abandoned):
+    led = mq.empty_ledger("weekly")
+    led["keys"].update({"2026-W47": SENT, "2026-W48": OWNER_SKIP, "2026-W49": OWNER_SKIP,
+                        "2026-W50": {**mq.new_entry(), "state": "skipped", "note": mq.HOLD_SKIP_NOTE}})
+    reg = mq.empty_registry()
+    reg["weekly"]["2026-W50"] = _src_at(43, utc(2026, 12, 10, 18, 0), "2026-12-04")
+    api = FakeApi()
+    _fresh(api, 43)
+    ctx = mq.Ctx("weekly", 900, 1, api, None, FakeClock(utc(2026, 12, 14, 19, 0)), {})
+    p, changed = mq.plan_auto(ctx, led, reg, ctx.clock.now())
+    assert not p.go and not p.alarm and not changed
+
+
+def test_the_committed_registry_is_format_2():
+    text = (ROOT / mq.SOURCES).read_text()
+    assert json.loads(text)["version"] == 2 == mq.REGISTRY_VERSION
+    assert mq.empty_registry()["version"] == 2
+
+
+# The memo code main ran before this PR. A GitHub re-run reuses its run's original checkout, and a
+# dispatch on an older ref runs older code, so the committed records must stop it by themselves.
+PRE_FENCE = "2560e6c7"
+
+
+@pytest.fixture()
+def old_mq(monkeypatch, tmp_path):
+    import importlib.util
+    try:
+        src = subprocess.run(["git", "show", f"{PRE_FENCE}:scripts/memo_queue.py"], cwd=ROOT, capture_output=True,
+                             text=True, check=True).stdout
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        pytest.skip(f"commit {PRE_FENCE} is not in this clone")
+    name = "memo_queue_pre_fence"
+    spec = importlib.util.spec_from_loader(name, loader=None)
+    mod = importlib.util.module_from_spec(spec)
+    mod.__file__ = str(ROOT / "scripts" / "memo_queue.py")
+    monkeypatch.setitem(sys.modules, name, mod)
+    exec(compile(src, f"{PRE_FENCE}:scripts/memo_queue.py", "exec"), mod.__dict__)
+    assert not hasattr(mod, "ABANDONED")                     # truly the unguarded code
+    monkeypatch.setattr(mod, "QUEUE_START", QS)
+    for attr, sub in (("BUNDLE", "old-bundle"), ("FINAL", "old-final"), ("OUTCOME_DIR", "old-outcome")):
+        monkeypatch.setattr(mod, attr, tmp_path / sub)
+    return mod
+
+
+def _committed(rel: str) -> str:
+    return (ROOT / rel).read_text()
+
+
+def test_pre_fence_code_cannot_read_the_committed_records(old_mq):
+    with pytest.raises(old_mq.RecordError, match="unknown version 2"):
+        old_mq.parse_registry(_committed(mq.SOURCES))
+    with pytest.raises(old_mq.RecordError, match="not a ledger entry"):
+        old_mq.parse_ledger("weekly", _committed(mq.LEDGER["weekly"]))
+
+
+def _fenced_with_w49(version: int) -> str:
+    reg = json.loads(_committed(mq.SOURCES))
+    reg["weekly"]["2026-W49"] = _src_at(42, utc(2026, 12, 2, 1, 0), "2026-12-01")
+    reg["version"] = version
+    return mq.dumps(reg)
+
+
+@pytestmark_git
+def test_a_pre_fence_resend_of_week_49_stops_at_its_plan(tmp_path, old_mq):
+    # review 2, P1: old code with the updated ledger and a retained W49 source got as far as finalize
+    repo = Repo(tmp_path, kind="weekly")
+    repo.seed({mq.SOURCES: _fenced_with_w49(2), mq.LEDGER["weekly"]: _committed(mq.LEDGER["weekly"])}, "fenced")
+    api = FakeApi()
+    _fresh(api, 42)
+    tip = repo.tip()
+    ctx = old_mq.Ctx("weekly", 950, 1, api, old_mq.Store(repo.root, repo.runner), FakeClock(utc(2026, 12, 2, 3, 0)), {})
+    with pytest.raises(old_mq.RecordError):
+        old_mq.run_plan(ctx, "", "2026-W49")
+    with pytest.raises(old_mq.RecordError):
+        old_mq.run_plan(ctx, "w", "")                    # an automatic old run stops the same way
+    assert repo.tip() == tip
+
+
+@pytestmark_git
+@pytest.mark.parametrize("version,stops", [(2, True), (1, False)])
+def test_a_pre_fence_run_paused_after_publish_cannot_finalize_once_the_fence_is_on_main(tmp_path, old_mq,
+                                                                                        version, stops):
+    # DR-15: an old execution that published before the merge and finalizes after it. Old finalize
+    # fetches main and reads the registry before it writes the message; the send step needs that
+    # step's success. Control (version 1): the same execution on pre-fence data writes the message.
+    repo = Repo(tmp_path, kind="weekly")
+    repo.seed({mq.SOURCES: _fenced_with_w49(version)}, "fence lands" if stops else "no fence")
+    write_bundle(old_mq.BUNDLE, "weekly", "2026-W49")
+    ctx = old_mq.Ctx("weekly", 950, 1, FakeApi(), old_mq.Store(repo.root, repo.runner),
+                     FakeClock(utc(2026, 12, 2, 3, 0)), {})
+    if stops:
+        with pytest.raises(old_mq.RecordError, match="unknown version 2"):
+            old_mq.run_finalize(ctx, "2026-W49")
+        assert not (old_mq.FINAL / "subject.txt").exists() and not (old_mq.FINAL / "email.html").exists()
+    else:
+        old_mq.run_finalize(ctx, "2026-W49")
+        assert (old_mq.FINAL / "email.html").exists() and (old_mq.FINAL / "subject.txt").exists()
