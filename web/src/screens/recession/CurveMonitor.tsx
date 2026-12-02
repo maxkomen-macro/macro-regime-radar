@@ -23,7 +23,7 @@ import Jargon from "../shared/Jargon";
 import { Caption, MISSING, StateNote, capStyle, eyebrowStyle, mono } from "../shared/screen-ui";
 import { useFreshReport } from "../shared/useFreshReport";
 import { MetaWithStamp, Metric, SRC, Stamp } from "../shared/Stamp";
-import { TENOR_ORDER, lastYears, usrecBands } from "./recession-copy";
+import { TENOR_ORDER, lastYears, servedFeatures, usrecBands } from "./recession-copy";
 import type { CurveMonitorProps, CurveWindow } from "./panel-props";
 
 /** The null-value glyph the captions print (U+2014), never an em-dash aside. */
@@ -135,7 +135,10 @@ function ShapeTile({ m }: { m: RecessionMetrics }): JSX.Element {
         {/* The honesty note (RecessionScreen.tsx:393-398 before Phase 7), verbatim. */}
         {missing.length ? (
           <div style={{ fontFamily: "var(--font-ui)", fontSize: "var(--fs-caption)", color: "var(--text-3)", lineHeight: 1.5, marginTop: 4 }}>
-            Not stored: {missing.join(" · ")}. The model reads the daily FRED 2Y and 10Y series only; other tenors are outside its inputs by design.
+            Not stored: {missing.join(" · ")}.{" "}
+            {servedFeatures(m)
+              ? "This monitor reads the daily FRED 2Y and 10Y series; the model's own curve input is the monthly 10y−3m spread on its input card."
+              : "The model reads the daily FRED 2Y and 10Y series only; other tenors are outside its inputs by design."}
           </div>
         ) : null}
       </div>

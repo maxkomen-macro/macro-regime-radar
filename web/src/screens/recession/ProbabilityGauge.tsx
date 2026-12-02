@@ -37,6 +37,8 @@ const R_WORD = 105;
 /** Visual breathing room after each band edge (mockup: the next arc starts
  * 0.4 points past the edge); decoration, not a fourth edge. */
 const BAND_GAP = 0.4;
+/** The narrowest band, in points, that prints its word on the arc. */
+const MIN_WORD_SPAN = 15;
 
 /** Angle mapping (RecessionScreen.tsx arcPoint, generalised to a centre and
  * radius): p in 0..100 → π(1 − p/100); x = cx + r cos, y = cy − r sin. */
@@ -89,6 +91,9 @@ export default function ProbabilityGauge({ prob, label, tone, scoredMonth, maxWi
       })}
       {BANDS.map((b, bi) => {
         const lo = bi === 0 ? 0 : BANDS[bi - 1].to;
+        // A band narrower than MIN_WORD_SPAN points has no room for its word (it would sit under the needle's hub);
+        // its colour, its tick labels and the pill carry it.
+        if (b.to - lo < MIN_WORD_SPAN) return null;
         const [x, y] = arcPoint((lo + b.to) / 2, R_WORD);
         return (
           <text
