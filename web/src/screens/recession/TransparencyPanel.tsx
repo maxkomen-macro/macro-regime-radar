@@ -149,7 +149,7 @@ function DivergenceTile({ m }: { m: RecessionMetrics }): JSX.Element {
         {/* X11 caption (RecessionScreen.tsx:313-318 before Phase 7), verbatim. */}
         <Caption>
           <Jargon term="divergence">{m.divergence_label}</Jargon>: credit-market pricing (HY
-          percentile) minus the regime model&apos;s recession odds, on a −100 to +100 scale.
+          percentile) minus the regime classifier&apos;s Recession Risk odds (not this page&apos;s recession probability), on a −100 to +100 scale.
           Beyond ±20 the divergence is material and requires judgment.
         </Caption>
         <Disclosure variant="quiet" title="Details">
@@ -222,7 +222,8 @@ function ServedModelCard({
     ["Features", features.map((f) => `${f.label} (${monthsWord(f.lag_months)} before)`).join(" · ")],
     ["Sources", [...new Set(features.map((f) => f.source))].join(" · ")],
   ];
-  if (info.heldout) rows.push(["Held out", `AUC ${info.heldout.auc.toFixed(2)} · Brier ${info.heldout.brier.toFixed(3)}`]);
+  // Outside review (2026-12-04): a retrospective cross-validation on today's stored data, not a real-time record.
+  if (info.heldout) rows.push(["Cross-validation (retrospective)", `AUC ${info.heldout.auc.toFixed(2)} · Brier ${info.heldout.brier.toFixed(3)}`]);
   rows.push(["Latest data", through]);
   const ebp = servedFeature(m, "ebp");
   return (

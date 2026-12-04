@@ -15,6 +15,7 @@ import { renderWithProviders, stubFetch } from "../../test/utils";
 import { bandEdges, bandRange, featureLabel, fmtFeatureValue, heroCopy, inputMonthWords } from "./recession-copy";
 import { readingTiles } from "./reading-copy";
 import { benchmarkOn, firstAhead } from "./ProbabilityHistory";
+import { currentInputs, sameFit, scenarioFit } from "./SensitivityPanel";
 import { RecessionBandLegend, revisedRecessionWords, trainingWords } from "../methodology/MethodologyScreen";
 
 const NOW = new Date("2026-12-02T15:00:00Z");
@@ -228,7 +229,7 @@ describe("Recession page against the revised API", () => {
     const reading = byId("reading");
     expect(reading.querySelector(".mrr-rec-reading")?.getAttribute("data-tiles")).toBe("4");
     expect(text(reading.querySelector("[data-reading='benchmark']"))).toContain(
-      "18.7% for Jan 2027, against this model's 4.2%. Both read the same Treasury spread for the same month; this model adds the excess bond premium, which is why they differ.",
+      "18.7% for Jan 2027, against this model's 4.2%. Both read the same Treasury spread for the same month. The gap reflects three differences together: this model adds the excess bond premium; it is a logistic regression fitted here on months since Apr 1973; and the NY Fed's is a probit with its own published coefficients, fitted on its own sample.",
     );
     // Two plotted lines (model and benchmark) and the dotted rule where the months ahead begin (Dec 2026).
     const chart = byId("recession-hero").querySelector(".mrr-rec-history") as HTMLElement;
@@ -411,6 +412,56 @@ describe("Recession page against the revised API", () => {
     expect(figure()).not.toMatch(/Nothing on file|not available/);
   });
 
+  it("shows a scenario only when it carries the headline's fit id (outside review, 2026-12-04)", async () => {
+    let fit = "fit-other";
+    stubFetch({
+      "/api/recession/probability": () => revised({ model: { ...revised().model!, fit_id: "fit-served" } }),
+      // The same baseline as the headline: only the fit id tells the two fits apart.
+      "/api/recession/scenario": () => ({ probability: 6.1, label: "Low Risk", color: "#2ecc71", baseline_prob: 4.2, delta_pp: 1.9, fit_id: fit }),
+      "/api/regime/latest": () => REGIME,
+      "/api/freshness": () => freshness(),
+    });
+    const { client } = renderWithProviders(
+      <main id="main-content">
+        <RecessionScreen />
+      </main>,
+      { route: ROUTE },
+    );
+    await awaitHero();
+    const figure = () => text(document.querySelector("[data-figure='scenario']"));
+    await waitFor(() => expect(document.querySelector("[data-figure='scenario']")).not.toBeNull());
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    expect(figure()).not.toContain("6.1%");
+    fit = "fit-served";
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["recession", "scenario"] });
+    });
+    await waitFor(() => expect(figure()).toContain("6.1%"));
+  });
+
+  it("never shows a scenario without a baseline from an API that predates fit ids (outside review, 2026-12-04)", async () => {
+    stubFetch({
+      "/api/recession/probability": () => revised(),
+      "/api/recession/scenario": () => ({ probability: 6.1, label: "Low Risk", color: "#2ecc71", baseline_prob: null, delta_pp: null }),
+      "/api/regime/latest": () => REGIME,
+      "/api/freshness": () => freshness(),
+    });
+    renderWithProviders(
+      <main id="main-content">
+        <RecessionScreen />
+      </main>,
+      { route: ROUTE },
+    );
+    await awaitHero();
+    await waitFor(() => expect(document.querySelector("[data-figure='scenario']")).not.toBeNull());
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    expect(text(document.querySelector("[data-figure='scenario']"))).not.toContain("6.1%");
+  });
+
   it("prints none of the older model's claims", async () => {
     render();
     await awaitHero();
@@ -448,6 +499,9 @@ describe("revised copy helpers", () => {
     expect(tiles.map((t) => t.id)).toEqual(["score", "months", "sample", "benchmark"]);
     expect(tiles[0].title).toBe("A probability, fit to recessions since 1973");
     expect(tiles[0].more).toContain("an AUC of 0.90");
+    // Outside review (2026-12-04): a retrospective cross-validation, never called a real-time record.
+    expect(tiles[0].more).toContain("retrospective cross-validation on today's stored data");
+    expect(tiles[0].more).toContain("not a real-time track record");
     expect(tiles[1].text).toBe(
       "The headline is the probability for Jan 2027, read from the 10y−3m Treasury spread in Jan 2026 (twelve months before) and the excess bond premium in Oct 2026 (three months before). The Sensitivity sliders start from those same inputs, so untouched they equal the headline.",
     );
@@ -467,5 +521,31 @@ describe("revised copy helpers", () => {
     expect(benchmarkOn(plotted, { benchmark: { ...m.benchmark!, series: benchSeries().slice(1) } })).toBeNull();
     expect(firstAhead(plotted, "2026-12")).toBe("2027-01-31");
     expect(firstAhead(plotted, "2027-01")).toBeNull();
+  });
+});
+
+describe("which fit a scenario belongs to (outside review, 2026-12-04)", () => {
+  const served = { recession_prob: 4.2, model: { ...revised().model!, fit_id: "abc" } };
+  it("matches on the fit id when the API serves one, whatever the baseline", () => {
+    expect(sameFit({ baseline_prob: 4.2, fit_id: "abc" }, served)).toBe(true);
+    expect(sameFit({ baseline_prob: 4.2, fit_id: "xyz" }, served)).toBe(false);
+    expect(sameFit({ baseline_prob: 4.2 }, served)).toBe(false);                     // one side without an id
+    expect(sameFit({ baseline_prob: 4.2, fit_id: "abc" }, { recession_prob: 4.2, model: revised().model })).toBe(false);
+  });
+  it("needs a baseline equal to the headline from an API without fit ids", () => {
+    const old = { recession_prob: 4.2, model: revised().model };
+    expect(sameFit({ baseline_prob: 4.2 }, old)).toBe(true);
+    expect(sameFit({ baseline_prob: 7.8 }, old)).toBe(false);
+    expect(sameFit({ baseline_prob: null }, old)).toBe(false);
+    expect(sameFit(undefined, old)).toBe(false);
+  });
+  it("keys the scenario query on the fit id when served", () => {
+    expect(scenarioFit(revised({ model: { ...revised().model!, fit_id: "abc" } }))).toBe("fit:abc");
+    expect(scenarioFit(revised())).toBe("2027-01|4.2");
+  });
+  it("drops inputs written for another feature set, even while a debounce still holds them", () => {
+    expect(currentInputs({ inputs: { curve_3m: 0.5, ebp: 0.1 } }, "curve_3m,ebp")).toEqual({ inputs: { curve_3m: 0.5, ebp: 0.1 } });
+    expect(currentInputs({ inputs: { curve_3m: 0.5, ebp: 0.1 } }, "baa_10y,curve_3m")).toBeNull();
+    expect(currentInputs(null, "curve_3m,ebp")).toBeNull();
   });
 });

@@ -317,7 +317,9 @@ export default function RecessionScreen() {
       : []),
     {
       id: "divergence",
-      label: "Model vs market",
+      // Outside review (2026-12-04): the served divergence is the HY spread's percentile minus the regime
+      // classifier's Recession Risk odds; it never reads this page's recession probability.
+      label: "Credit vs regime odds",
       value: val((x) => `${x.divergence_label}${x.divergence_score != null ? ` · ${fmtSigned(x.divergence_score, 0)} on ±100` : ""}`),
       tone: m?.divergence_score != null && Math.abs(m.divergence_score) > 20 ? "var(--amber)" : undefined,
     },

@@ -380,7 +380,7 @@ const LEDE_TAIL = " This is the recession model's own score, not the classifier'
 function divergenceParts(m: RecessionMetrics): { head: string; more: string | null } {
   const material = m.divergence_score != null && Math.abs(m.divergence_score) > 20;
   return {
-    head: `${m.divergence_label}: credit pricing and the model ${material ? "disagree" : "tell one story"}.`,
+    head: `${m.divergence_label}: credit pricing and the regime classifier's Recession Risk odds ${material ? "disagree" : "tell one story"}.`,
     more: material ? "The divergence is material and requires judgment." : null,
   };
 }
