@@ -55,7 +55,8 @@ from . import cases, controls_p3 as C, greek_reference as GR, regions_p3 as RG, 
 
 DEV_SEED = 20261026
 # every seed registered for a bench run so far; a held-out seed must be none of them (design 8.5, PHASE3-READINESS)
-USED_SEEDS = (20261026, 20261029, 20261102, 20261111, 20261117)
+USED_SEEDS = (20261026, 20261029, 20261102, 20261111, 20261117,
+              1861184458)   # P3-AM9: the Phase 3 held-out seed (frozen 73133a3), spent
 FD_AGREE, FD_SHARE = 0.1, 0.99        # section 10: within 0.1·tol in at least 99% of resolved contexts
 CAPS = {"G6-long": 3500}              # decision D4 (P3-A17): G6-long up to 3,500; every other group RG.N_CAP
 CROSS = "cross-check"

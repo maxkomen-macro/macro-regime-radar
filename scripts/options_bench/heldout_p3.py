@@ -111,7 +111,10 @@ def population(freeze: dict) -> tuple[list[dict], dict]:
         base = cs[:plan["base"]]
         if len(base) < plan["base"]:
             short[f"c2|{g}|base"] = {"needed": plan["base"], "available": len(base)}
-        div = [c for c in cs if c.divs][:plan["dividend"]] if plan["dividend"] else []
+        # P3-AM9 change 4: the dividend list continues past the population into the group's own extension draws
+        # cases.case(seed, g, i), size_g <= i < size_g + ext (controls only, never population cases)
+        ext = [cases.case(seed, g, i) for i in range(sizes[g], sizes[g] + int(plan.get("ext", 0)))]
+        div = [c for c in cs + ext if c.divs][:plan["dividend"]] if plan["dividend"] else []
         if len(div) < plan["dividend"]:
             short[f"c2|{g}|dividend"] = {"needed": plan["dividend"], "available": len(div)}
         ids = {c.id for c in base}
@@ -349,6 +352,11 @@ def guard(freeze: dict) -> dict:
     seed = freeze["held_out"]["seed"]
     if seed in freeze["used_seeds"] or seed in F.USED_SEEDS or seed == F.DEV_SEED:
         raise SystemExit(f"seed {seed} is a registered seed, not a fresh held-out seed")
+    if "phase3b" in freeze:                  # P3-AM9 section G: the sizes must be the formulas' on the dev counts
+        from . import freeze_p3b
+        bad3b = freeze_p3b.check(freeze)
+        if bad3b:
+            raise SystemExit("the Phase 3b freeze is refused: " + "; ".join(bad3b))
     gs = git_state()
     if gs["tracked_changes"]:
         raise SystemExit("the checkout has tracked changes: run from an immutable checkout of the freeze")
