@@ -143,13 +143,18 @@ export function fullState(runs, slot, jobsByRun = {}, starts = 0) {
 }
 
 /**
- * True while a run this Worker dispatched (`last` = { workflow, at } in ms) is
- * not listed yet: no run of that workflow created at or after it (less a minute of
- * clock skew), within LISTING_GRACE_MINUTES. Every dispatch waits for it.
+ * True while a run this Worker dispatched (`last` = { workflow, at, runId }, times in
+ * ms) is not listed yet, within LISTING_GRACE_MINUTES. GitHub names the new run's id
+ * in its answer (return_run_details); the hold ends when a listing shows that id.
+ * Without an id (an answer lost, a 5xx, or no run details) nothing can tell the
+ * Worker's run from another, so the hold lasts the whole grace period (reviewer P1:
+ * a feature-branch run created just before the dispatch cleared a hold matched by
+ * workflow and time). Every dispatch waits for it.
  */
 export function ownRunUnlisted(runs, last, nowMs) {
   if (!last || nowMs - last.at >= LISTING_GRACE_MINUTES * MINUTE) return false;
-  return !runs.some((r) => workflowFile(r) === last.workflow && new Date(r.created_at).getTime() >= last.at - MINUTE);
+  if (!Number.isInteger(last.runId)) return true;
+  return !runs.some((r) => r.id === last.runId);
 }
 
 /**

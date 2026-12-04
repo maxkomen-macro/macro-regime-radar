@@ -3,7 +3,7 @@
 //
 // Every tick runs inside one Durable Object (DispatchGate, SQLite-backed, on the
 // Workers Free plan), which keeps the little state the rules need between ticks:
-// a lease so two invocations never decide off the same snapshot, the tick and
+// a lease so two invocations never decide off the same snapshot, the ticks and
 // time of the last dispatch, how often this slot's full refresh was started, the
 // mode of finished runs, and GitHub's cooldown after a rate limit.
 //
@@ -38,14 +38,22 @@ function headers(env) {
   };
 }
 
-/** GitHub asked the Worker to slow down; `waitMs` is how long, from its headers or our backoff. */
+/**
+ * GitHub asked the Worker to slow down. `until` is when it may call again, counted
+ * from the moment the answer arrived (reviewer P2: from tick entry, a POST could go
+ * out before Retry-After had passed).
+ */
 export class RateLimited extends Error {
-  constructor(what, status, waitMs) {
+  constructor(what, status, waitMs, atMs) {
     super(`${what} answered HTTP ${status} (rate limited); waiting ${Math.ceil(waitMs / 1000)} s`);
     this.status = status; // GitHub answered: a refused dispatch started nothing
     this.waitMs = waitMs;
+    this.until = atMs + waitMs;
   }
 }
+
+/** A definite refusal: GitHub answered 4xx, so the dispatch started nothing. A 5xx, a timeout or a lost answer may have started a run. */
+export const refused = (err) => Number.isInteger(err.status) && err.status >= 400 && err.status < 500;
 
 /** The wait a rate-limited response asks for, or null when it is not one (GitHub's REST guidance). */
 export function rateLimitWait(res, nowMs, strikes) {
@@ -62,12 +70,33 @@ export function rateLimitWait(res, nowMs, strikes) {
   return Math.min(Math.max(wait, COOLDOWN_FLOOR_MS), COOLDOWN_HEADER_CAP_MS);
 }
 
-function client(env, nowMs, strikes) {
+/**
+ * GitHub's REST API as this tick uses it. The first rate-limited answer halts the
+ * client: requests still in flight are aborted and every later call fails at once
+ * without reaching GitHub (reviewer P2: the status reads went on after a 429).
+ */
+function client(env, clock, strikes) {
+  const stop = new AbortController();
+  let halted = null;
   async function call(what, url, init = {}) {
-    const res = await fetch(url, { ...init, headers: { ...headers(env), ...(init.headers || {}) }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    if (halted) throw halted;
+    let res;
+    try {
+      res = await fetch(url, { ...init, headers: { ...headers(env), ...(init.headers || {}) },
+        signal: AbortSignal.any([AbortSignal.timeout(REQUEST_TIMEOUT_MS), stop.signal]) });
+    } catch (err) {
+      if (halted) throw halted;
+      throw err;
+    }
+    if (halted) throw halted;
     if (res.ok) return res;
-    const wait = rateLimitWait(res, nowMs, strikes);
-    if (wait !== null) throw new RateLimited(what, res.status, wait);
+    const at = clock();
+    const wait = rateLimitWait(res, at, strikes);
+    if (wait !== null) {
+      halted = new RateLimited(what, res.status, wait, at);
+      stop.abort(halted);
+      throw halted;
+    }
     const err = new Error(`${what} answered HTTP ${res.status}`);
     err.status = res.status;
     throw err;
@@ -76,10 +105,15 @@ function client(env, nowMs, strikes) {
     async get(path) {
       return (await call(`GET ${path.split("?")[0]}`, `${API}/repos/${env.GITHUB_REPO}${path}`)).json();
     },
+    /** Starts the run; returns its id when GitHub names it (return_run_details), else null. */
     async dispatch(workflow, inputs) {
-      await call(`dispatch of ${workflow}`, `${API}/repos/${env.GITHUB_REPO}/actions/workflows/${workflow}/dispatches`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref: "main", inputs }),
+      const res = await call(`dispatch of ${workflow}`, `${API}/repos/${env.GITHUB_REPO}/actions/workflows/${workflow}/dispatches`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ref: "main", inputs, return_run_details: true }),
       });
+      if (res.status !== 200) return null;
+      const body = await res.json().catch(() => null);
+      return Number.isInteger(body?.workflow_run_id) ? body.workflow_run_id : null;
     },
   };
 }
@@ -194,47 +228,55 @@ function skipAll(tick, due, reason) {
   return { tick: tick.toISOString(), dispatch: null, skipped: jobs.map((job) => ({ job, reason })) };
 }
 
+/** How many dispatched ticks are remembered against replays (a day of five-minute ticks). */
+const DISPATCHED_TICKS_KEPT = 300;
+
 /**
- * One tick. `now` is the event's scheduled time and picks what is due; `clockMs`
- * is when the tick really runs (Date.now() in the Durable Object) and times the
- * lease, the cooldown and the dispatch record, so an event delivered late never
- * takes a lease that has already expired (Codex S-10). `store` keeps state between
- * ticks (get/put, synchronous); inside the Durable Object no other tick runs
- * between its lease check and lease write.
+ * One tick. `now` is the event's scheduled time and picks what is due; `clock`
+ * (a function, or a fixed time in ms) is when the tick really runs (Date.now in the
+ * Durable Object) and times the lease, the cooldown and the dispatch record, so an
+ * event delivered late never takes a lease that has already expired (Codex S-10).
+ * `store` keeps state between ticks (get/put, synchronous); inside the Durable
+ * Object no other tick runs between a check of the store and the write after it.
  * Returns the decision; throws (so the Worker logs a failure) when GitHub cannot
  * be read or refuses.
  */
-export async function tick(now, env, store = memoryStore(), clockMs = now.getTime()) {
+export async function tick(now, env, store = memoryStore(), clock = now.getTime()) {
   if (!env.GITHUB_TOKEN) throw new Error("the GITHUB_TOKEN secret is not set; nothing started");
   if (!REPO.test(env.GITHUB_REPO || "")) throw new Error("GITHUB_REPO must be owner/name; nothing started");
-  const nowMs = clockMs;
+  const clockNow = typeof clock === "function" ? clock : () => clock;
+  const nowMs = clockNow();
   const t = tickOf(now);
+  const tickKey = t.toISOString();
   const due = dueAt(t);
-  if (!due.slot && !due.news && !due.intraday) return finish({ tick: t.toISOString(), dispatch: null, skipped: [] }, env, { reads: 0 });
+  if (!due.slot && !due.news && !due.intraday) return finish({ tick: tickKey, dispatch: null, skipped: [] }, env, { reads: 0 });
 
   const cooldown = store.get("cooldown") || { until: 0, strikes: 0 };
   if (cooldown.until > nowMs) {
     return finish(skipAll(t, due, `GitHub asked to wait until ${iso(cooldown.until)}`), env, { reads: 0 });
   }
-  const lease = store.get("lease") || 0;
-  if (lease > nowMs) return finish(skipAll(t, due, "another tick is still running"), env, { reads: 0 });
-  if (store.get("lastDispatchTick") === t.toISOString()) {
+  const lease = store.get("lease");
+  if (lease && lease.until > nowMs) return finish(skipAll(t, due, "another tick is still running"), env, { reads: 0 });
+  // Every tick that dispatched is remembered, so a replayed event never starts a second
+  // run even after a later tick dispatched (reviewer P2: only the last tick was kept).
+  if ((store.get("dispatchedTicks") || []).includes(tickKey)) {
     return finish(skipAll(t, due, "a run was already started at this tick"), env, { reads: 0 });
   }
-  store.put("lease", nowMs + LEASE_MS); // no await between the check and this write
+  const owner = `${tickKey}/${nowMs}/${Math.random().toString(36).slice(2)}`;
+  store.put("lease", { owner, until: nowMs + LEASE_MS }); // no await between the check and this write
 
   let reads = 0;
-  const gh = client(env, nowMs, cooldown.strikes);
+  const gh = client(env, clockNow, cooldown.strikes);
   const counted = { get: async (p) => { reads += 1; return gh.get(p); }, dispatch: gh.dispatch };
   try {
     const slotKey = due.slot ? due.slot.toISOString() : null;
-    const own = store.get("fullSlot");
-    const starts = own && own.slot === slotKey ? own.starts : 0;
     // The listings are read together, last before the dispatch apart from the
     // candidates' jobs (one more round trip, only the first time a finished run is seen).
     const [[refreshRuns, intradayRuns], active] = await Promise.all([
       Promise.all(DATA_WRITE.map((wf) => recentRuns(counted, wf, Math.min(now.getTime(), nowMs)))), activeRuns(counted)]);
     const runs = [...refreshRuns, ...intradayRuns, ...active];
+    const own = store.get("fullSlot");
+    const starts = own && own.slot === slotKey ? own.starts : 0;
     let full = null;
     if (due.slot) {
       const cands = fullCandidates(refreshRuns, due.slot);
@@ -243,34 +285,49 @@ export async function tick(now, env, store = memoryStore(), clockMs = now.getTim
     const state = {
       waiting: dataWriteWaiting(runs),
       refreshRunning: refreshRunning(runs),
-      unlisted: ownRunUnlisted(runs, store.get("lastDispatch"), nowMs),
+      unlisted: ownRunUnlisted(runs, store.get("lastDispatch"), clockNow()),
       full,
     };
-    const plan = decide(now, state);
+    let plan = decide(now, state);
     if (plan.dispatch && env.DRY_RUN !== "true") {
       const { workflow, inputs, job } = plan.dispatch;
+      // The lease is checked again and renewed right before the request, with no await
+      // in between: a tick whose reads outlasted its lease, so another tick may have
+      // taken over, starts nothing (reviewer P1).
+      const at = clockNow();
+      const held = store.get("lease");
+      if (!held || held.owner !== owner || held.until <= at) {
+        plan = { ...plan, dispatch: null, skipped: [...plan.skipped, { job, reason: "this tick's lease ran out before its dispatch; nothing started" }] };
+        return finish(plan, env, { full, reads });
+      }
+      store.put("lease", { owner, until: at + LEASE_MS });
       // Recorded before the request: if its answer is lost, the run may exist, so this
       // tick never sends it twice and the next ones wait until it is listed.
-      store.put("lastDispatchTick", t.toISOString());
-      store.put("lastDispatch", { workflow, at: nowMs });
+      store.put("dispatchedTicks", [...(store.get("dispatchedTicks") || []), tickKey].slice(-DISPATCHED_TICKS_KEPT));
+      store.put("lastDispatch", { workflow, at, runId: null });
       if (job === "full") store.put("fullSlot", { slot: slotKey, starts: starts + 1 });
+      let runId;
       try {
-        await counted.dispatch(workflow, inputs);
+        runId = await counted.dispatch(workflow, inputs);
       } catch (err) {
-        if (err.status) { // GitHub answered and refused: nothing was started
+        // Only a 4xx is a definite refusal. A 5xx or a lost answer may have started a
+        // run, so the reservation stands and the next ticks hold (reviewer P1: a 502).
+        if (refused(err)) {
           store.put("lastDispatch", null);
           if (job === "full") store.put("fullSlot", { slot: slotKey, starts });
         }
         throw err;
       }
+      store.put("lastDispatch", { workflow, at, runId });
     }
     store.put("cooldown", { until: 0, strikes: 0 });
     return finish(plan, env, { full, reads });
   } catch (err) {
-    if (err instanceof RateLimited) store.put("cooldown", { until: nowMs + err.waitMs, strikes: cooldown.strikes + 1 });
+    if (err instanceof RateLimited) store.put("cooldown", { until: err.until, strikes: cooldown.strikes + 1 });
     throw err;
   } finally {
-    store.put("lease", 0);
+    // Released only by its holder: a tick that outlived its lease never clears its successor's.
+    if (store.get("lease")?.owner === owner) store.put("lease", null);
   }
 }
 
@@ -284,7 +341,7 @@ export class DispatchGate {
   async fetch(request) {
     const { now } = await request.json();
     try {
-      return Response.json(await tick(new Date(now), this.env, this.store, Date.now()));
+      return Response.json(await tick(new Date(now), this.env, this.store, Date.now));
     } catch (err) {
       return Response.json({ error: String(err.message || err) }, { status: 500 });
     }

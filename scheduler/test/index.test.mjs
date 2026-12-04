@@ -9,7 +9,7 @@ let calls, logs, realFetch, realLog, answers, store;
 // workflow created at or after its `created` filter, whatever their status.
 beforeEach(() => {
   calls = []; logs = []; store = memoryStore();
-  answers = { runs: [], jobs: {}, listStatus: 200, listHeaders: {}, dispatchStatus: 204, dispatchHeaders: {}, onDispatch: null, onList: null };
+  answers = { runs: [], jobs: {}, listStatus: 200, listHeaders: {}, dispatchStatus: 200, dispatchHeaders: {}, onDispatch: null, onList: null, nextRunId: 9001 };
   realFetch = globalThis.fetch; realLog = console.log;
   console.log = (line) => logs.push(line);
   globalThis.fetch = async (url, init = {}) => {
@@ -17,9 +17,17 @@ beforeEach(() => {
     const u = new URL(url);
     if (u.pathname.endsWith("/dispatches")) {
       if (answers.onDispatch) return answers.onDispatch(JSON.parse(init.body));
+      if (answers.dispatchStatus === 200) { // GitHub with return_run_details: the new run's id
+        const id = answers.nextRunId++;
+        return Response.json({ workflow_run_id: id, run_url: `https://api.github.com/repos/owner/repo/actions/runs/${id}` });
+      }
       return new Response(null, { status: answers.dispatchStatus, headers: answers.dispatchHeaders });
     }
     if (answers.listStatus !== 200) return new Response("{}", { status: answers.listStatus, headers: answers.listHeaders });
+    if (answers.workflowListStatus && u.pathname.includes("/actions/workflows/")) {
+      return new Response("{}", { status: answers.workflowListStatus, headers: answers.listHeaders });
+    }
+    if (answers.onStatusRead && u.pathname.endsWith("/actions/runs")) await answers.onStatusRead(init.signal);
     const jobsPath = u.pathname.match(/\/actions\/runs\/(\d+)\/attempts\/(\d+)\/jobs$/);
     if (jobsPath) return Response.json({ jobs: answers.jobs[`${jobsPath[1]}:${jobsPath[2]}`] ?? answers.jobs[jobsPath[1]] ?? [] });
     const view = (r) => ({ id: r.id ?? 1, head_branch: r.branch ?? "main", path: `.github/workflows/${r.wf}`, event: r.event ?? "schedule",
@@ -52,7 +60,7 @@ test("a due run is started through workflow_dispatch on main with its mode", asy
   assert.equal(plan.dispatch.job, "full");
   const [post] = posts();
   assert.equal(post.url, "https://api.github.com/repos/owner/repo/actions/workflows/refresh-data.yml/dispatches");
-  assert.deepEqual(JSON.parse(post.body), { ref: "main", inputs: { mode: "full" } });
+  assert.deepEqual(JSON.parse(post.body), { ref: "main", inputs: { mode: "full" }, return_run_details: true });
   assert.equal(post.headers.Authorization, "Bearer test-token-value");
   assert.ok(calls.every((c) => c.url.startsWith("https://api.github.com/repos/owner/repo/actions/")));
   assert.ok(logs.every((l) => !l.includes("test-token-value")));
@@ -217,8 +225,95 @@ test("the next tick waits while the run it started is not listed yet", async () 
   const next = await run("2026-12-01T14:10:00Z");
   assert.equal(next.dispatch, null);
   assert.ok(next.skipped.some((s) => /not listed yet/.test(s.reason)));
-  answers.runs = [{ wf: "intraday-refresh.yml", status: "completed", conclusion: "success", created: "2026-12-01T14:05:02Z" }];
-  assert.equal((await run("2026-12-01T14:15:00Z")).dispatch.job, "intraday");
+  answers.runs = [{ id: 9001, wf: "intraday-refresh.yml", status: "completed", conclusion: "success", created: "2026-12-01T14:05:02Z" }];
+  assert.equal((await run("2026-12-01T14:10:30Z")).dispatch.job, "intraday"); // listed by its id: the hold ends
+});
+
+test("an unrelated run does not end the hold on the Worker's own run", async () => {
+  // Reviewer P1: a completed feature-branch run created 30 s before the POST cleared the hold
+  answers.runs = [{ id: 77, wf: "intraday-refresh.yml", branch: "feature/x", event: "workflow_dispatch", status: "completed",
+    conclusion: "success", created: "2026-12-01T14:04:30Z" }];
+  await run("2026-12-01T14:05:00Z");
+  const next = await run("2026-12-01T14:10:00Z");
+  assert.equal(next.dispatch, null);
+  assert.ok(next.skipped.some((s) => /not listed yet/.test(s.reason)));
+  assert.equal(posts().length, 1);
+});
+
+test("a 5xx answer to a dispatch keeps the reservation, since the run may exist", async () => {
+  // Reviewer P1: a 502 released the reservation and the next tick posted again
+  answers.dispatchStatus = 502;
+  await assert.rejects(run("2026-12-01T11:15:00Z"), /HTTP 502/);
+  assert.deepEqual(store.get("fullSlot"), { slot: "2026-12-01T11:15:00.000Z", starts: 1 });
+  assert.equal(store.get("lastDispatch").runId, null);
+  answers.dispatchStatus = 200;
+  const next = await run("2026-12-01T11:20:00Z");
+  assert.equal(next.dispatch, null);
+  assert.ok(next.skipped.some((s) => /not listed yet/.test(s.reason)));
+  assert.equal(posts().length, 1);
+});
+
+test("a replayed event starts nothing even after a later tick dispatched", async () => {
+  // Reviewer P2: 14:05, then 14:10, then a replay of 14:05 made three POSTs
+  await run("2026-12-01T14:05:00Z");
+  answers.runs = [{ id: 9001, wf: "intraday-refresh.yml", status: "completed", conclusion: "success", created: "2026-12-01T14:05:02Z" }];
+  await run("2026-12-01T14:10:00Z");
+  answers.runs.push({ id: 9002, wf: "intraday-refresh.yml", status: "completed", conclusion: "success", created: "2026-12-01T14:10:02Z" });
+  const replay = await tick(at("2026-12-01T14:05:00Z"), ENV, store, Date.parse("2026-12-01T14:11:00Z"));
+  assert.ok(replay.skipped.some((s) => /already started at this tick/.test(s.reason)), JSON.stringify(replay));
+  assert.equal(posts().length, 2);
+});
+
+test("a tick whose lease ran out starts nothing and leaves its successor's lease alone", async () => {
+  // Reviewer P1: an expired holder still dispatched, then cleared the next tick's lease
+  let clock = Date.parse("2026-12-01T14:05:00Z");
+  const now = () => clock;
+  const gates = [];
+  let gate = null;
+  answers.onList = () => gate;
+  const open = () => { let release; const p = new Promise((r) => { release = r; }); gates.push(release); return p; };
+  gate = open();
+  const a = tick(at("2026-12-01T14:05:00Z"), ENV, store, now);
+  await new Promise((r) => setTimeout(r, 5)); // A is waiting on its listings
+  clock = Date.parse("2026-12-01T14:10:00Z"); // past A's four-minute lease
+  gate = open();
+  const b = tick(at("2026-12-01T14:10:00Z"), ENV, store, now);
+  await new Promise((r) => setTimeout(r, 5)); // B took the lease and is reading
+  gates[0]();
+  const planA = await a;
+  assert.equal(planA.dispatch, null);
+  assert.ok(planA.skipped.some((s) => /lease ran out/.test(s.reason)), JSON.stringify(planA));
+  assert.ok(store.get("lease").owner.startsWith("2026-12-01T14:10:00.000Z"), JSON.stringify(store.get("lease")));
+  gates[1]();
+  assert.equal((await b).dispatch.job, "intraday");
+  assert.equal(posts().length, 1);
+  assert.equal(store.get("lease"), null);
+});
+
+test("a cooldown runs from GitHub's answer, not from the tick's start", async () => {
+  // Reviewer P2: the deadline started at tick entry, so a POST could precede Retry-After's end
+  let clock = Date.parse("2026-12-01T14:05:00Z");
+  answers.onList = () => { clock += 90 * 1000; }; // the reads take a minute and a half
+  answers.dispatchStatus = 429; answers.dispatchHeaders = { "retry-after": "120" };
+  await assert.rejects(tick(at("2026-12-01T14:05:00Z"), ENV, store, () => clock), /rate limited/);
+  assert.equal(store.get("cooldown").until, clock + 120 * 1000);
+  const early = await tick(at("2026-12-01T14:10:00Z"), ENV, store, clock + 119 * 1000);
+  assert.equal(early.reads, 0);
+  assert.equal(posts().length, 1);
+});
+
+test("no request goes out after a rate-limited answer", async () => {
+  // Reviewer P2: the status reads went on after a workflow listing answered 429
+  answers.workflowListStatus = 429; answers.listHeaders = { "retry-after": "60" };
+  answers.onStatusRead = (signal) => new Promise((resolve, reject) => {
+    const t = setTimeout(resolve, 20);
+    signal?.addEventListener("abort", () => { clearTimeout(t); reject(signal.reason); });
+  });
+  await assert.rejects(run("2026-12-01T14:05:00Z"), /rate limited/);
+  await new Promise((r) => setTimeout(r, 200)); // anything still queued would have gone out by now
+  const statusReads = gets().filter((c) => new URL(c.url).pathname.endsWith("/actions/runs"));
+  assert.equal(gets().length, 3, gets().map((c) => c.url).join("\n")); // the two listings and the one status read in flight
+  assert.equal(statusReads.length, 1);
 });
 
 test("a lost dispatch answer counts as started; a refused one does not", async () => {
@@ -227,7 +322,7 @@ test("a lost dispatch answer counts as started; a refused one does not", async (
   assert.equal((await run("2026-12-01T14:10:00Z")).dispatch, null); // it may exist: wait for it to be listed
   store = memoryStore(); answers.onDispatch = null; answers.dispatchStatus = 403; calls = [];
   await assert.rejects(run("2026-12-01T14:05:00Z"), /dispatch of intraday-refresh.yml answered HTTP 403/);
-  answers.dispatchStatus = 204;
+  answers.dispatchStatus = 200;
   assert.equal((await run("2026-12-01T14:10:00Z")).dispatch.job, "intraday"); // nothing was started: try again
 });
 

@@ -208,11 +208,9 @@ test("the Worker starts a slot's full refresh at most MAX_FULL_STARTS times", ()
 test("every dispatch waits while a run this Worker started is not listed yet", () => {
   // Reviewer P1: a second invocation reading a snapshot taken before GitHub listed the first's run
   const now = at("2026-12-01T14:10:00Z").getTime();
-  const last = { workflow: "intraday-refresh.yml", at: at("2026-12-01T14:05:10Z").getTime() };
+  const last = { workflow: "intraday-refresh.yml", at: at("2026-12-01T14:05:10Z").getTime(), runId: 9001 };
   assert.equal(ownRunUnlisted([], last, now), true);
-  assert.equal(ownRunUnlisted([run({ wf: "intraday-refresh.yml", created: "2026-12-01T14:05:12Z" })], last, now), false);
-  assert.equal(ownRunUnlisted([run({ wf: "refresh-data.yml", created: "2026-12-01T14:05:12Z" })], last, now), true);
-  assert.equal(ownRunUnlisted([run({ wf: "intraday-refresh.yml", created: "2026-12-01T13:50:00Z" })], last, now), true);
+  assert.equal(ownRunUnlisted([run({ id: 9001, wf: "intraday-refresh.yml", created: "2026-12-01T14:05:12Z" })], last, now), false);
   assert.equal(ownRunUnlisted([], last, last.at + 10 * 60 * 1000), false); // gives up after the grace period
   assert.equal(ownRunUnlisted([], null, now), false);
   for (const iso of ["2026-12-01T11:15:00Z", "2026-12-01T14:40:00Z", "2026-12-01T15:05:00Z"]) {
@@ -220,6 +218,21 @@ test("every dispatch waits while a run this Worker started is not listed yet", (
     assert.equal(p.dispatch, null, iso);
     assert.ok(p.skipped.some((s) => /not listed yet/.test(s.reason)), iso);
   }
+});
+
+test("only the Worker's own run, by id, ends the hold", () => {
+  // Reviewer P1: a completed feature-branch run created 30 s before the POST matched by workflow and time
+  const now = at("2026-12-01T14:10:00Z").getTime();
+  const last = { workflow: "intraday-refresh.yml", at: at("2026-12-01T14:05:10Z").getTime(), runId: 9001 };
+  const others = [
+    run({ id: 77, wf: "intraday-refresh.yml", branch: "feature/x", event: "workflow_dispatch", created: "2026-12-01T14:04:40Z" }),
+    run({ id: 78, wf: "intraday-refresh.yml", event: "workflow_dispatch", created: "2026-12-01T14:05:11Z" }),
+  ];
+  assert.equal(ownRunUnlisted(others, last, now), true);
+  // without an id (answer lost, 5xx, no run details) the hold lasts the whole grace period
+  const unknown = { ...last, runId: null };
+  assert.equal(ownRunUnlisted([...others, run({ id: 9001, wf: "intraday-refresh.yml", created: "2026-12-01T14:05:12Z" })], unknown, now), true);
+  assert.equal(ownRunUnlisted([], unknown, unknown.at + 10 * 60 * 1000), false);
 });
 
 test("what is due is known from the time alone", () => {
