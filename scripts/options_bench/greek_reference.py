@@ -10,7 +10,9 @@ corroborated"). The Tier 2 lattice price is scored against reference.py's FD pri
 
 Uncertainty budgets (DR-09), in units of tol_G: FD refinement u_FD,ref ≤ 0.07 and bump u_FD,bump ≤ 0.03; lattice
 sequence u_L,seq ≤ 0.07 and bump u_L,bump ≤ 0.03 (zero for node gamma, the price and theta). Every refinement
-estimate is floored at REF_FLOOR = 0.02·tol_G (the production floor 0.1·tol_G never applies here). Resolved:
+estimate is floored at REF_FLOOR = 0.02·tol_G (the production floor 0.1·tol_G never applies here); P3-AM9 floors the
+lattice's sequence estimate for the dividend sensitivity and vega at LATTICE_FLOOR = 0.05·tol_G and states its bump
+uncertainty as 4/3 of the raw half-bump difference, which is what meets the 0.03 budget. Resolved:
 both sides within budget, no study flagged, |R_FD − G_L| ≤ 0.1·tol_G; then R = R_FD and u = max(u_FD, |R_FD − G_L|).
 
 Amendment P3-AM2 (design-P3-AM2-approved.md): a second corroborator Q, the same model solved by QuantLib's own
@@ -49,6 +51,12 @@ U_BUMP_MAX = 0.03     # bump budget, both sides
 AGREE = 0.1           # |R_FD − G_L| and the resolved u, at most this of tol_G
 NODE_ZONE = 5.0       # price tolerances: a step-2 node this close to its exercise value is "near"
 LATTICE_F = 3.0       # the Phase 2 envelope estimator's factor (phase2-freeze-2.json, F)
+# design amendment P3-AM9 change 2 (dev seed 20261026 only): the lattice's sequence floor, of tol_G, for the
+# dividend sensitivity and vega; every other lattice quantity keeps REF_FLOOR. The FD side and Q are unchanged.
+LATTICE_FLOOR = {G.DIVIDEND: 0.05, G.VEGA: 0.05}
+# P3-AM9 change 3: the lattice's stated bump uncertainty is F_h·|y(h) − y(h/2)|, F_h = 4/3 (the asymptotic
+# second-order factor production uses, P3-A11 D2); the raw difference is kept as u_bump_raw, a diagnostic
+LATTICE_BUMP_F = 4.0 / 3.0
 LATTICE_SCHEDULE = "multiples"   # the Phase 2 schedule (phase2-freeze-2.json): N_k = steps_for(days)·k, k ≤ 6
 MIN_LEVELS = oa.MIN_LEVELS
 REF_WORK_CAP = 2e10   # placeholder: FD cells plus lattice units per context, set from the dev pilot's costs
@@ -399,7 +407,10 @@ def extension_eligible(f: dict) -> bool:
 
 def lattice_seq(r: Runner, c: om.Context, sp: Spec, tol: float) -> dict:
     """G_L and u_L,seq from the quantity formed at each lattice level (never the states' estimates added),
-    u_L,bump at the finest level run, and the flags. Raises CapHit when the budget runs out."""
+    u_L,bump at the finest level run, u_L = u_L,seq + u_L,bump, and the flags. Raises CapHit when the budget runs
+    out. P3-AM9: u_L,seq is floored at LATTICE_FLOOR (dividend, vega) or REF_FLOOR; u_L,bump is the stated
+    4/3·|y(h) − y(h/2)| (u_bump_raw keeps the raw difference). Every consumer reads u_L from here."""
+    none = {"G": None, "u_seq": None, "u_bump": None, "u_bump_raw": None, "u_L": None}
     ms_all = oa.multipliers(LATTICE_SCHEDULE, om.steps_for(c.days))
     ms, ys, flags = [], [], []
     for mult in ms_all:
@@ -407,21 +418,22 @@ def lattice_seq(r: Runner, c: om.Context, sp: Spec, tol: float) -> dict:
             break
         y = _lat_q(r, c, sp, mult)
         if isinstance(y, str):
-            return {"G": None, "u_seq": None, "u_bump": None, "flags": [y], "levels": ms + [mult], "values": ys}
+            return {**none, "flags": [y], "levels": ms + [mult], "values": ys}
         ms.append(mult)
         ys.append(y)
     if len(ms) < MIN_LEVELS:
-        return {"G": None, "u_seq": None, "u_bump": None, "flags": [R_LATTICE_SHORT], "levels": ms, "values": ys}
+        return {**none, "flags": [R_LATTICE_SHORT], "levels": ms, "values": ys}
     g, e, bs = oa.envelope(ms, ys)
     if sp.name == PRICE:   # Tier 2's own reading: the continuation extrapolated, then the exercise value's floor
         sgn = 1.0 if c.is_call else -1.0
         g = max(sgn * (c.spot - c.strike), g)
-    u_seq = max(LATTICE_F * e, REF_FLOOR * tol)
-    u_bump = 0.0
+    u_seq = max(LATTICE_F * e, LATTICE_FLOOR.get(sp.name, REF_FLOOR) * tol)
+    raw = 0.0
     if sp.h is not None:
-        u_bump = abs(ys[-1] - _lat_q(r, c, sp, ms[-1], half=True))
-    return {"G": g, "u_seq": u_seq, "u_bump": u_bump, "E": e, "flags": flags, "levels": ms, "values": ys,
-            "extrapolations": bs}
+        raw = abs(ys[-1] - _lat_q(r, c, sp, ms[-1], half=True))
+    u_bump = LATTICE_BUMP_F * raw
+    return {"G": g, "u_seq": u_seq, "u_bump": u_bump, "u_bump_raw": raw, "u_L": u_seq + u_bump, "E": e,
+            "flags": flags, "levels": ms, "values": ys, "extrapolations": bs}
 
 
 # ── combining the two sides (pure) ─────────────────────────────────────────
@@ -462,7 +474,7 @@ def resolve(tol: float, f: dict, lat: dict | None, q: dict | None = None) -> dic
         sides[name] = {"qualified": qualified, "agrees": qualified and diff <= AGREE * tol, "diff": diff,
                        "why": why}
     if lat is not None and lat.get("G") is not None:
-        out.update(G_L=lat["G"], u_L=lat["u_seq"] + lat["u_bump"], diff=sides["lattice"]["diff"])
+        out.update(G_L=lat["G"], u_L=lat["u_L"], diff=sides["lattice"]["diff"])
     if q.get("G") is not None:
         out.update(G_Q=q["G"], u_Q=None if q["u_ref"] is None else q["u_ref"] + q["u_bump"],
                    diff_Q=sides["Q"]["diff"])
@@ -502,7 +514,7 @@ def _resolve_lattice_only(tol: float, f: dict, lat: dict | None) -> dict:
         if lat["u_bump"] > U_BUMP_MAX * tol:
             why.append("lattice bump term above 0.03 tolerances")
         diff = abs(f["R"] - lat["G"])
-        out.update(G_L=lat["G"], u_L=lat["u_seq"] + lat["u_bump"], diff=diff)
+        out.update(G_L=lat["G"], u_L=lat["u_L"], diff=diff)
         if diff > AGREE * tol:
             why.append("FD and lattice differ by more than 0.1 tolerances")
     if why:

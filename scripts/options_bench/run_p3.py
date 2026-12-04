@@ -159,7 +159,10 @@ def one(args) -> dict:
                            # P3-AM7: pass 3 (gamma's Part F and Q++), its fine-grid time term and space time level
                            "deep3": v.get("deep3"),
                            "u_T": (v.get("fd") or {}).get("u_T"),
-                           "space_time_level": ((v.get("fd") or {}).get("grid") or {}).get("space_time_level")}
+                           "space_time_level": ((v.get("fd") or {}).get("grid") or {}).get("space_time_level"),
+                           # P3-AM9 E.1: the lattice's parts (u_L = u_seq + u_bump, u_bump = 4/3·u_bump_raw)
+                           "lattice": {kk: (v.get("lattice") or {}).get(kk) for kk in ("u_seq", "u_bump", "u_bump_raw")}
+                           if v.get("lattice") is not None else None}
                        for k, v in refs.items()}
         t0 = time.time()
         pr = reference.reference(case)

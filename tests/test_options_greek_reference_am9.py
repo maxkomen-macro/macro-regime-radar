@@ -1,0 +1,96 @@
+"""Design amendment P3-AM9 changes 2 and 3 (scripts/options_bench/greek_reference.py, controls_p3.c2_lattice):
+the lattice's sequence floor 0.05·tol_G for the dividend sensitivity and vega, and its stated bump uncertainty
+4/3·|y(h) − y(h/2)|, which is what meets the unchanged 0.03·tol_G budget (design-P3-AM9-5.md D, E; tests I-6, I-7)."""
+
+from __future__ import annotations
+
+import pytest
+
+from scripts.options_bench import controls_p3 as C
+from scripts.options_bench import greek_reference as GR
+from scripts.options_bench import ql_escrowed as qe
+from src.desk import options_greeks as G
+from src.desk import options_math as om
+from tests.fixtures import options_pre_am9 as frozen
+
+OLD = frozen.load(frozen.REFERENCE)
+
+
+def ctx(is_call=False, spot=100.0, strike=105.0, days=90, rho=0.05, q=0.0, sigma=0.3, divs=((30, 1.0),)):
+    return om.Context(is_call, spot, strike, days, rho, q, sigma, tuple(divs))
+
+
+def _seq(monkeypatch, name, c=None, y=0.5, d=0.0):
+    """lattice_seq on identical levels (e = 0, so the floor binds) with |y(h) − y(h/2)| = half."""
+    c = c or ctx()
+    monkeypatch.setattr(GR, "_lat_q", lambda r, cc, sp, mult, half=False: y + (d if half else 0.0))
+    sp = GR.spec(c, name, G.GreekConfig())
+    return GR.lattice_seq(GR.Runner(GR.RefBudget()), c, sp, tol=0.01)
+
+
+# ── I-6: the floors ──────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_the_lattice_floor_is_005_for_vega_and_the_dividend_and_002_elsewhere(monkeypatch):
+    assert GR.LATTICE_FLOOR == {G.DIVIDEND: 0.05, G.VEGA: 0.05}
+    assert GR.REF_FLOOR == OLD.REF_FLOOR == 0.02 and qe.FLOOR == 0.02            # FD side, Q (and pilot) unchanged
+    for name, floor in ((G.VEGA, 0.05), (G.DIVIDEND, 0.05), (G.RHO, 0.02), (G.GAMMA, 0.02), (GR.PRICE, 0.02),
+                        (G.THETA, 0.02)):
+        got = _seq(monkeypatch, name)
+        assert got["u_seq"] == pytest.approx(floor * 0.01), name
+    assert 0.05 < GR.U_REF_MAX                                                     # the floor alone never disqualifies
+
+
+# ── I-7: the stated bump uncertainty and its budget ──────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("name", [G.VEGA, G.RHO, G.DIVIDEND])
+def test_the_lattice_states_four_thirds_of_the_raw_half_bump_difference(monkeypatch, name):
+    got = _seq(monkeypatch, name, d=3e-4)
+    assert got["u_bump_raw"] == pytest.approx(3e-4)
+    assert got["u_bump"] == pytest.approx(4.0 / 3.0 * 3e-4)
+    assert got["u_L"] == pytest.approx(got["u_seq"] + got["u_bump"])
+
+
+def test_gamma_has_no_bump_term(monkeypatch):
+    got = _seq(monkeypatch, G.GAMMA)
+    assert got["u_bump_raw"] == 0.0 and got["u_bump"] == 0.0 and got["u_L"] == got["u_seq"]
+
+
+def _f(R=0.0):
+    return {"R": R, "u_ref": 0.02, "u_bump": 0.0, "flags": []}
+
+
+def _lat(raw, tol=1.0):
+    u_bump = GR.LATTICE_BUMP_F * raw
+    return {"G": 0.0, "u_seq": 0.02 * tol, "u_bump": u_bump, "u_bump_raw": raw, "u_L": 0.02 * tol + u_bump,
+            "flags": []}
+
+
+def test_a_raw_bump_of_0029_tolerances_states_00387_and_is_not_qualified_in_either_resolver():
+    lat = _lat(0.029)
+    assert lat["u_bump"] == pytest.approx(0.0386667, rel=1e-5)
+    alone = GR.resolve(1.0, _f(), lat)                                             # lattice-only branch
+    assert alone["R"] is None and "lattice bump term above 0.03 tolerances" in alone["status"]
+    q = {"G": 0.0, "u_ref": 0.02, "u_bump": 0.0, "flags": []}
+    both = GR.resolve(1.0, _f(), lat, q)                                           # with Q (P3-AM2)
+    assert both["corroborators"]["lattice"]["qualified"] is False
+    assert both["corroborated_by"] == ["Q"]
+    assert both["u_L"] == pytest.approx(lat["u_L"]) and both["R"] == 0.0 and both["u"] == 0.02
+    ok = GR.resolve(1.0, _f(), _lat(0.0225))                                       # stated 0.03: inside
+    assert ok["status"] == GR.RESOLVED and ok["u_L"] == pytest.approx(0.02 + 0.03)
+
+
+def test_the_resolved_u_never_contains_u_l():
+    got = GR.resolve(1.0, _f(R=0.05), _lat(0.02), {"G": 0.0, "u_ref": 0.02, "u_bump": 0.0, "flags": []})
+    assert got["status"] == GR.RESOLVED and got["R"] == 0.05 and got["u"] == pytest.approx(0.05)
+
+
+def test_the_c2_lattice_control_reads_u_l_and_judges_the_stated_bump_against_its_budget(monkeypatch):
+    c = ctx(is_call=True, q=0.0, divs=())                    # an American call without dividends: exempt
+    assert C.stencil_exempt(c, G.VEGA)
+    ex = C.exact(c, G.VEGA)
+    tol = GR._tol(G.VEGA, ex, c.spot)
+    monkeypatch.setattr(GR, "_lat_q", lambda r, cc, sp, mult, half=False: ex + (0.029 * tol if half else 0.0))
+    got = C.c2_lattice(c, quantities=(G.VEGA,))[G.VEGA]
+    assert got["status"] == "scored" and got["u_bump_raw"] == pytest.approx(0.029 * tol)
+    assert got["u_L"] == pytest.approx(0.05 * tol + 4.0 / 3.0 * 0.029 * tol)
+    assert got["within_budget"] is False and got["covered"] is True

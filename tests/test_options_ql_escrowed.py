@@ -168,7 +168,7 @@ def fd(R=1.0, u_ref=0.01, u_bump=0.0, flags=()):
 
 
 def lat(Gv=1.0, u=0.01, ub=0.0, flags=()):
-    return {"G": Gv, "u_seq": u, "u_bump": ub, "flags": list(flags)}
+    return {"G": Gv, "u_seq": u, "u_bump": ub, "u_L": u + ub, "flags": list(flags)}
 
 
 def qq(Gv=1.0, u=0.01, ub=0.0, flags=()):

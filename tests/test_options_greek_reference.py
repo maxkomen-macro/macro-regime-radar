@@ -70,7 +70,7 @@ def test_the_gate_is_feasible_at_the_floors():
     # DR-16: identical lattice levels, an exact FD study and zero bump difference resolve, u = 0.02·tol_G each side
     tol = 0.01
     f = {"R": 2.0, "u_ref": GR.REF_FLOOR * tol, "u_bump": 0.0, "flags": []}
-    lat = {"G": 2.0, "u_seq": GR.REF_FLOOR * tol, "u_bump": 0.0, "flags": []}
+    lat = {"G": 2.0, "u_seq": GR.REF_FLOOR * tol, "u_bump": 0.0, "u_L": GR.REF_FLOOR * tol + 0.0, "flags": []}
     got = GR.resolve(tol, f, lat)
     assert got["status"] == GR.RESOLVED and got["R"] == 2.0 and got["u"] == pytest.approx(GR.REF_FLOOR * tol)
 
@@ -88,7 +88,7 @@ def test_the_lattice_estimate_is_floored_at_the_reference_floor(monkeypatch):
 def test_each_budget_and_the_agreement_are_named_when_they_fail(field, value, needle):
     tol = 1.0
     f = {"R": 0.0, "u_ref": 0.02, "u_bump": 0.0, "flags": []}
-    lat = {"G": 0.0, "u_seq": 0.02, "u_bump": 0.0, "flags": []}
+    lat = {"G": 0.0, "u_seq": 0.02, "u_bump": 0.0, "u_L": 0.02 + 0.0, "flags": []}
     if field in ("u_ref", "u_bump"):
         f[field] = value
     elif field == "u_seq":
@@ -101,14 +101,14 @@ def test_each_budget_and_the_agreement_are_named_when_they_fail(field, value, ne
     assert got["R"] is None and needle in got["status"]
     # just inside: resolved
     ok_f = {"R": 0.0, "u_ref": 0.07, "u_bump": 0.03, "flags": []}
-    ok_l = {"G": 0.1, "u_seq": 0.07, "u_bump": 0.03, "flags": []}
+    ok_l = {"G": 0.1, "u_seq": 0.07, "u_bump": 0.03, "u_L": 0.07 + 0.03, "flags": []}
     assert GR.resolve(tol, ok_f, ok_l)["status"] == GR.RESOLVED
     assert GR.resolve(tol, ok_f, ok_l)["u"] == pytest.approx(0.1)
 
 
 def test_a_flag_on_either_side_leaves_the_reference_unresolved():
     f = {"R": 0.0, "u_ref": 0.02, "u_bump": 0.0, "flags": ["gamma low-order in time"]}
-    lat = {"G": 0.0, "u_seq": 0.02, "u_bump": 0.0, "flags": []}
+    lat = {"G": 0.0, "u_seq": 0.02, "u_bump": 0.0, "u_L": 0.02 + 0.0, "flags": []}
     assert "low-order" in GR.resolve(1.0, f, lat)["status"]
     got = GR.resolve(1.0, {**f, "flags": []}, {"G": None, "flags": [GR.R_NODE_NEAR]})
     assert got["R"] is None and GR.R_NODE_NEAR in got["status"]
@@ -458,7 +458,7 @@ def _two_pass_fakes(monkeypatch, deep):
         if extend is None:
             return _f(u_ref=0.08, tol=1.0)
         return deep(sp.name, r)
-    lat = {"G": 1.0, "u_seq": 0.01, "u_bump": 0.0, "flags": []}
+    lat = {"G": 1.0, "u_seq": 0.01, "u_bump": 0.0, "u_L": 0.01 + 0.0, "flags": []}
     monkeypatch.setattr(GR, "fd_study", fake_fd)
     monkeypatch.setattr(GR, "lattice_seq", lambda r, c, sp, tol: dict(lat))
     monkeypatch.setattr(GR, "_tol", lambda name, value, spot: 1.0)
@@ -530,7 +530,7 @@ def test_a_base_grid_read_outside_the_grid_is_refused_never_extrapolated(monkeyp
 @pytest.mark.parametrize("g_plus,want", [(1.05, "agree"), (1.2, "disagree")])
 def test_q_plus_runs_on_a_lattice_resolved_reference_and_a_disagreeing_q_plus_blocks(monkeypatch, g_plus, want):
     from scripts.options_bench import ql_escrowed as qe
-    lat = {"G": 1.0, "u_seq": 0.01, "u_bump": 0.0, "flags": []}
+    lat = {"G": 1.0, "u_seq": 0.01, "u_bump": 0.0, "u_L": 0.01 + 0.0, "flags": []}
     monkeypatch.setattr(GR, "fd_study", lambda r, c, sp, escalate=True, extend=None: _f(u_ref=0.01, esc=(0, 0)))
     monkeypatch.setattr(GR, "lattice_seq", lambda r, c, sp, tol: dict(lat))
     monkeypatch.setattr(GR, "_tol", lambda name, value, spot: 1.0)
@@ -607,7 +607,7 @@ def test_a_shared_unconverged_solve_flags_both_quantities_whatever_the_order(mon
         r.fd(c, shared)                                            # price and gamma read the same solve
         return _f(u_ref=0.01, esc=(0, 0))
     monkeypatch.setattr(GR, "fd_study", fake_fd)
-    monkeypatch.setattr(GR, "lattice_seq", lambda r, c, sp, tol: {"G": 1.0, "u_seq": 0.01, "u_bump": 0.0, "flags": []})
+    monkeypatch.setattr(GR, "lattice_seq", lambda r, c, sp, tol: {"G": 1.0, "u_seq": 0.01, "u_bump": 0.0, "u_L": 0.01 + 0.0, "flags": []})
     monkeypatch.setattr(GR, "_tol", lambda name, value, spot: 1.0)
     out = GR.references(ctx(), quantities=order, corroborate_q=False)
     for k in order:
@@ -626,7 +626,7 @@ def test_a_solve_cached_by_an_extension_that_hit_the_cap_still_flags_its_next_re
             raise GR.CapHit("after the deep solve")
         return _f(u_ref=0.01)
     monkeypatch.setattr(GR, "fd_study", fake_fd)
-    monkeypatch.setattr(GR, "lattice_seq", lambda r, c, sp, tol: {"G": 1.0, "u_seq": 0.01, "u_bump": 0.0, "flags": []})
+    monkeypatch.setattr(GR, "lattice_seq", lambda r, c, sp, tol: {"G": 1.0, "u_seq": 0.01, "u_bump": 0.0, "u_L": 0.01 + 0.0, "flags": []})
     monkeypatch.setattr(GR, "_tol", lambda name, value, spot: 1.0)
     # pass3=False (P3-AM7): this test is about pass 2; gamma's pass 3 would replace its pass-2 entry (see
     # test_a_solve_cached_in_pass_2_flags_gamma_s_part_f below for the same check through pass 3)
@@ -652,7 +652,7 @@ def test_a_solve_cached_in_pass_2_flags_gamma_s_part_f(monkeypatch):
             raise GR.CapHit("after the deep solve")
         return _f(u_ref=0.09)
     monkeypatch.setattr(GR, "fd_study", fake_fd)
-    monkeypatch.setattr(GR, "lattice_seq", lambda r, c, sp, tol: {"G": 1.0, "u_seq": 0.01, "u_bump": 0.0, "flags": []})
+    monkeypatch.setattr(GR, "lattice_seq", lambda r, c, sp, tol: {"G": 1.0, "u_seq": 0.01, "u_bump": 0.0, "u_L": 0.01 + 0.0, "flags": []})
     monkeypatch.setattr(GR, "_tol", lambda name, value, spot: 1.0)
     out = GR.references(ctx(), quantities=(GR.PRICE, G.GAMMA), corroborate_q=False)
     assert out["_work"]["fd_solves"] == 1
@@ -753,7 +753,7 @@ def _p3_fakes(monkeypatch, units=lambda name, kind: 0.0, fine=None):
             return {**_f(u_ref=0.09), "tag": "deep"}
         return fine(r) if fine else {**_f(u_ref=0.01), "u_T": 0.001}
     monkeypatch.setattr(GR, "fd_study", fake_fd)
-    monkeypatch.setattr(GR, "lattice_seq", lambda r, c, sp, tol: {"G": 1.0, "u_seq": 0.01, "u_bump": 0.0, "flags": []})
+    monkeypatch.setattr(GR, "lattice_seq", lambda r, c, sp, tol: {"G": 1.0, "u_seq": 0.01, "u_bump": 0.0, "u_L": 0.01 + 0.0, "flags": []})
     monkeypatch.setattr(GR, "_tol", lambda name, value, spot: 1.0)
     return calls
 
@@ -844,7 +844,7 @@ def test_q_plus_plus_runs_for_gamma_only_after_q_plus_and_a_disagreeing_q_plus_p
                                                                                           want):
     from scripts.options_bench import ql_escrowed as qe
     monkeypatch.setattr(GR, "fd_study", lambda r, c, sp, escalate=True, extend=None, **kw: _f(u_ref=0.01, esc=(0, 0)))
-    monkeypatch.setattr(GR, "lattice_seq", lambda r, c, sp, tol: {"G": 1.0, "u_seq": 0.01, "u_bump": 0.0, "flags": []})
+    monkeypatch.setattr(GR, "lattice_seq", lambda r, c, sp, tol: {"G": 1.0, "u_seq": 0.01, "u_bump": 0.0, "u_L": 0.01 + 0.0, "flags": []})
     monkeypatch.setattr(GR, "_tol", lambda name, value, spot: 1.0)
     seen = _q_fakes(monkeypatch, g_pp)
     out = GR.references(ctx(), quantities=(G.GAMMA, G.VEGA))
@@ -933,7 +933,7 @@ def _am8_fakes(monkeypatch, gamma_seq, uc, unit=1.0, fd=None):
         monkeypatch.setattr(GR, "fd_study", lambda r, c, sp, escalate=True, extend=None, **kw:
                             _f(u_ref=0.01, esc=(0, 0)))
         monkeypatch.setattr(GR, "lattice_seq", lambda r, c, sp, tol: {"G": 1.0, "u_seq": 0.01, "u_bump": 0.0,
-                                                                       "flags": []})
+                                                                       "u_L": 0.01, "flags": []})
         monkeypatch.setattr(GR, "_tol", lambda name, value, spot: 1.0)
     return solves
 

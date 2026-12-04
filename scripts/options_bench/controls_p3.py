@@ -202,9 +202,10 @@ def c2_lattice(c: om.Context, cfg: G.GreekConfig = G.GreekConfig(), quantities=G
         if lat["G"] is None:
             out[k] = {"status": "unresolved: " + "; ".join(lat["flags"])}
             continue
-        u = lat["u_seq"] + lat["u_bump"]
+        u = lat["u_L"]                       # P3-AM9 E.1: u_L,seq + the stated (4/3) bump uncertainty
         err = abs(lat["G"] - ex)
         out[k] = {"status": "scored", "G_L": lat["G"], "u_L": u, "exact": ex, "err": err, "covered": err <= u,
+                  "u_bump_raw": lat["u_bump_raw"],
                   "within_budget": lat["u_seq"] <= GR.U_REF_MAX * tol and lat["u_bump"] <= GR.U_BUMP_MAX * tol}
     out["_work"] = {"used": budget.used, "lattice_calls": budget.lattice_calls}
     return out
