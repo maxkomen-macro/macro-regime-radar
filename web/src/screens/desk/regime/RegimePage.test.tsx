@@ -216,6 +216,20 @@ describe("Regime tab", () => {
     expect([...gauge.querySelectorAll(".dk-gauge-track > span[data-tone]")].map((x) => Number(parseFloat((x as HTMLElement).style.width).toFixed(6)))).toEqual([10, 30, 60]);
     expect(card.textContent).not.toMatch(/five|lagged three months|three-month lag/);
   });
+  it("names the all-FRED version and prints its served reason when it serves (outside review, 2026-12-04)", async () => {
+    const reason = "The Board's excess bond premium file last covered Jun 2026, more than 3 months before Oct 2026, so the all-FRED version (the Baa−10y spread in its place) is serving.";
+    const fallback = { ...regime.recession, fallback: true, fallback_reason: reason, feature_months: { curve_3m: "2025-08", baa_10y: "2026-05" } };
+    stubDesk({ "/api/desk/regime": () => served({ recession: fallback }) });
+    renderTab();
+    const card = await screen.findByRole("region", { name: /Recession score/ });
+    await waitFor(() => expect(card.querySelector("[data-fallback]")?.textContent).toBe(reason));
+  });
+  it("prints no fallback line while the premium model serves", async () => {
+    renderTab();
+    const card = await screen.findByRole("region", { name: /Recession score/ });
+    await waitFor(() => expect(card.querySelector(".rg-rec-line")?.textContent).toBe("11.6%Elevated."));
+    expect(card.querySelector("[data-fallback]")).toBeNull();
+  });
   it("the fixture's revised block: the served band on the 10 / 40 edges, inputs through the newest served month (plan v2)", async () => {
     renderTab();
     const card = await screen.findByRole("region", { name: /Recession score/ });

@@ -92,6 +92,8 @@ describe("Overview words", () => {
     const revised = { ...rec, probability_month: "2027-01", inputs_through: "2026-10", feature_months: { curve_3m: "2026-01", ebp: "2026-10" } };
     expect(recessionLag(revised)).toBe("The recession model reads each input at its own lag, three and twelve months earlier, so January's score uses readings up to October.");
     expect(recessionWords(revised)).toBe("Low · scored for Jan\u00a02027 · inputs through Oct\u00a02026");
+    // Outside review (2026-12-04): the tile names the all-FRED version when it serves.
+    expect(recessionWords({ ...revised, fallback: true, fallback_reason: "Why." })).toBe("Low · scored for Jan\u00a02027 · inputs through Oct\u00a02026 · all-FRED version");
     // The older model's five months are one month: its sentence is unchanged.
     expect(recessionLag({ ...rec, feature_months: { yield_curve: "2026-05", hy_spread: "2026-05" } })).toBe("The recession model reads data from three months earlier, so August's score uses May's readings.");
     // D6: the served half of the vintage; the band alone with neither month.
