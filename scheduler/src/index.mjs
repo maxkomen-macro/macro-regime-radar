@@ -100,16 +100,25 @@ function client(env, clock, strikes, onLimited = () => {}, waitUntil = () => 0) 
       if (halted) throw halted;
       throw err;
     }
-    if (halted) throw halted;
-    if (res.ok) return res;
+    if (res.ok) {
+      if (halted) throw halted;
+      return res;
+    }
+    // Every rate-limited answer is recorded, even one that lands after the first: two
+    // answers in flight together can ask for different waits, and the longer one must
+    // hold (Codex S-18). The store keeps the later deadline.
     const at = clock();
     const wait = rateLimitWait(res, at, strikes);
     if (wait !== null) {
-      halted = new RateLimited(what, res.status, wait, at);
-      onLimited(halted);
-      stop.abort(halted);
+      const limit = new RateLimited(what, res.status, wait, at);
+      onLimited(limit);
+      if (!halted) {
+        halted = limit;
+        stop.abort(halted);
+      }
       throw halted;
     }
+    if (halted) throw halted;
     const err = new Error(`${what} answered HTTP ${res.status}`);
     err.status = res.status;
     throw err;
@@ -297,10 +306,11 @@ export async function tick(now, env, store = memoryStore(), clock = now.getTime(
 
   let reads = 0;
   // A rate limit is recorded when its answer arrives, and never shortens a wait already
-  // recorded, whoever wrote it.
+  // recorded, whoever wrote it. One tick adds one strike however many limited answers
+  // it gets.
   const gh = client(env, clockNow, cooldown.strikes, (limit) => {
     const prev = store.get("cooldown") || { until: 0, strikes: 0 };
-    store.put("cooldown", { until: Math.max(prev.until, limit.until), strikes: Math.max(prev.strikes, cooldown.strikes) + 1 });
+    store.put("cooldown", { until: Math.max(prev.until, limit.until), strikes: Math.max(prev.strikes, cooldown.strikes + 1) });
   }, () => (store.get("cooldown") || { until: 0 }).until);
   const counted = { get: async (p) => { reads += 1; return gh.get(p); }, dispatch: gh.dispatch };
   try {
