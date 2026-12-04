@@ -52,6 +52,14 @@ export class RateLimited extends Error {
   }
 }
 
+/** A wait recorded by another tick, seen before a request was sent: the request is not made (Codex S-16). */
+export class CoolingDown extends Error {
+  constructor(until) {
+    super(`GitHub asked to wait until ${new Date(until).toISOString()}`);
+    this.until = until;
+  }
+}
+
 /** A definite refusal: GitHub answered 4xx, so the dispatch started nothing. A 5xx, a timeout or a lost answer may have started a run. */
 export const refused = (err) => Number.isInteger(err.status) && err.status >= 400 && err.status < 500;
 
@@ -78,7 +86,7 @@ export function rateLimitWait(res, nowMs, strikes) {
  * failure no new request is sent, and `settle()` waits for those in flight, so a
  * 429 that arrives after a 502 still sets the cooldown (Codex S-15).
  */
-function client(env, clock, strikes, onLimited = () => {}) {
+function client(env, clock, strikes, onLimited = () => {}, waitUntil = () => 0) {
   const stop = new AbortController();
   const pending = new Set();
   let halted = null;
@@ -109,6 +117,10 @@ function client(env, clock, strikes, onLimited = () => {}) {
   function call(what, url, init = {}) {
     if (halted) return Promise.reject(halted);
     if (closed) return Promise.reject(closed);
+    // The shared cooldown is read before every request, the dispatch included: another
+    // tick may have been rate-limited since this one started.
+    const until = waitUntil();
+    if (until > clock()) { closed = new CoolingDown(until); return Promise.reject(closed); }
     const p = send(what, url, init).catch((err) => { closed = closed || err; throw err; });
     pending.add(p);
     p.then(() => pending.delete(p), () => pending.delete(p));
@@ -289,7 +301,7 @@ export async function tick(now, env, store = memoryStore(), clock = now.getTime(
   const gh = client(env, clockNow, cooldown.strikes, (limit) => {
     const prev = store.get("cooldown") || { until: 0, strikes: 0 };
     store.put("cooldown", { until: Math.max(prev.until, limit.until), strikes: Math.max(prev.strikes, cooldown.strikes) + 1 });
-  });
+  }, () => (store.get("cooldown") || { until: 0 }).until);
   const counted = { get: async (p) => { reads += 1; return gh.get(p); }, dispatch: gh.dispatch };
   try {
     const slotKey = due.slot ? due.slot.toISOString() : null;
@@ -345,10 +357,14 @@ export async function tick(now, env, store = memoryStore(), clock = now.getTime(
     }
     // Only the lease holder clears the cooldown: a tick that outlived its lease must not
     // erase a wait its successor was given (Codex S-14).
-    if (store.get("lease")?.owner === owner && !gh.halted()) store.put("cooldown", { until: 0, strikes: 0 });
+    // Nor one that another tick recorded while this one ran (Codex S-16).
+    const cur = store.get("cooldown") || { until: 0, strikes: 0 };
+    const unchanged = cur.until === cooldown.until && cur.strikes === cooldown.strikes;
+    if (store.get("lease")?.owner === owner && !gh.halted() && unchanged) store.put("cooldown", { until: 0, strikes: 0 });
     return finish(plan, env, { full, reads });
   } catch (err) {
     await gh.settle(); // a rate limit still in flight is recorded before the tick ends
+    if (err instanceof CoolingDown) return finish(skipAll(t, due, err.message), env, { reads });
     throw err;
   } finally {
     // Released only by its holder: a tick that outlived its lease never clears its successor's.

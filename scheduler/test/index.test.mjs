@@ -43,7 +43,8 @@ beforeEach(() => {
       return Response.json({ total_count: runs.length, workflow_runs: runs });
     }
     const wf = u.pathname.split("/").at(-2);
-    if (answers.onList) await answers.onList(wf);
+    const override = answers.onList ? await answers.onList(wf) : undefined;
+    if (override instanceof Response) return override.clone();
     const since = new Date(u.searchParams.get("created").replace(/^>=/, "")).getTime();
     const runs = answers.runs.filter((r) => r.wf === wf && new Date(r.created ?? "2026-12-01T11:16:00Z").getTime() >= since).map(view);
     return Response.json({ total_count: runs.length, workflow_runs: runs });
@@ -318,6 +319,33 @@ test("a tick that outlived its lease never erases its successor's cooldown", asy
   assert.deepEqual(store.get("cooldown"), wait);
   const later = await tick(at("2026-12-01T14:15:00Z"), ENV, store, Date.parse("2026-12-01T14:15:00Z"));
   assert.equal(later.reads, 0);
+});
+
+test("a tick sends nothing once an earlier tick has been told to wait, and keeps that wait", async () => {
+  // Codex S-16: A outlived its lease and got a 429 while B was reading; B then posted and reset the cooldown
+  let clock = Date.parse("2026-12-01T14:05:00Z");
+  const now = () => clock;
+  let releaseA, releaseB;
+  const gateA = new Promise((r) => { releaseA = r; });
+  const gateB = new Promise((r) => { releaseB = r; });
+  let gate = gateA;
+  answers.onList = () => gate;
+  const a = tick(at("2026-12-01T14:05:00Z"), ENV, store, now);
+  await new Promise((r) => setTimeout(r, 5));
+  clock = Date.parse("2026-12-01T14:10:00Z"); // A's lease has run out
+  gate = gateB;
+  const b = tick(at("2026-12-01T14:10:00Z"), ENV, store, now);
+  await new Promise((r) => setTimeout(r, 5));
+  releaseA(new Response("{}", { status: 429, headers: { "retry-after": "600" } }));
+  await assert.rejects(a, /rate limited/);
+  const wait = store.get("cooldown");
+  assert.equal(wait.until, Date.parse("2026-12-01T14:20:00Z"));
+  releaseB(undefined);
+  const planB = await b;
+  assert.equal(planB.dispatch, null);
+  assert.ok(planB.skipped.every((x) => /wait until 2026-12-01T14:20:00/.test(x.reason)), JSON.stringify(planB));
+  assert.equal(posts().length, 0);
+  assert.deepEqual(store.get("cooldown"), wait);
 });
 
 test("a cooldown runs from GitHub's answer, not from the tick's start", async () => {
