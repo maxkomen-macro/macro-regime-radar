@@ -927,3 +927,37 @@ def test_review3_a_split_check_that_cannot_get_budget_stops_the_whole_pass(monke
     h._store_rest_quote(_row("SYN", TUE_CLOSE, BAD_PREV, CLOSE), delayed=True, now=WED_PRE)
     asyncio.run(h._backfill_anchors(now=WED_PRE))
     assert bar_calls == [] and h.stats["us_anchor_budget_waits"] == 1
+
+
+# ── independent review, round 4 (on 77ed3ec2) ───────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "bad_day",
+    [
+        "2026-12-01T00:00:00.123456\x00junk",  # an embedded NUL hid the junk from datetime.fromisoformat
+        "2026-12-01\x00",
+        "2026-12-01T00:00:00\n",
+        "２０２６-12-01",  # non-ASCII digits
+        "2026-12-01T00:00:00.1234567",
+        "2026-12-01T00:00:00+0000",
+        "2026-12-01T00:00:00 +00:00",
+    ],
+)
+def test_review4_a_split_date_matches_one_strict_pattern_on_the_whole_string(upstream, bad_day):
+    """Review 4, P2: Python 3.13's fromisoformat accepted a NUL followed by
+    junk, so a bogus 2-for-1 printed +105%. A split date is now checked against
+    one allowlist pattern over the whole string (ASCII only) before any parse."""
+    script, _calls = upstream
+    script["/api/real-time/SYN.US"] = (200, _row("SYN", TUE_CLOSE, BAD_PREV, CLOSE))
+    script["/api/eod/SYN.US"] = (200, _bars(("2026-11-30", 200.0)))
+    script["/api/splits/SYN.US"] = (200, [{"date": bad_day, "split": "2.000000/1.000000"}])
+    p = market.profile("SYN")
+    assert p["prev_close"] is None and p["day_change_pct"] is None
+    with pytest.raises(market.ProviderError):
+        market.split_factor("SYN.US", TUE)
+    assert len(market._split_factor_cache._data) == 0 and len(market._prev_close_cache._data) == 0
+    script["/api/splits/SYN.US"] = (200, [{"date": "2026-12-01", "split": "2.000000/1.000000"}])
+    market._profile_cache.clear()
+    p = market.profile("SYN")
+    assert p["prev_close"] == pytest.approx(MON_CLOSE) and p["day_change_pct"] == pytest.approx(2.5)

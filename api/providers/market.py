@@ -633,25 +633,36 @@ def _split_ratio(text: Any) -> float | None:
 
 
 _split_factor_cache = KeyedTTLCache(12 * 3600.0, 512)
-_ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+# Review 4: the one shape a split date may take, matched against the whole
+# string (ASCII digits only) before anything parses it. A plain date, or a
+# timestamp on it: "T" or a space, HH:MM[:SS[.ffffff]], then optionally "Z"
+# or ±HH:MM. datetime.fromisoformat alone is no validator: Python 3.13 took
+# "…\x00junk" and printed a bogus split's +105%.
+_SPLIT_DATE = re.compile(
+    r"(\d{4}-\d{2}-\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})?)?",
+    re.ASCII,
+)
 
 
 def _split_day(value: object) -> date | None:
-    """A split entry's date as a real calendar date: a plain YYYY-MM-DD, or a
-    whole, valid ISO timestamp on that date ("T" or a space before the time).
-    None for anything else: an impossible date (review 2: "2026-11-31"
-    compared as text read as in window) or anything after the date that is not
-    a valid time (review 3: "2026-12-01Tjunk" applied a bogus split)."""
-    if not isinstance(value, str) or not _ISO_DAY.fullmatch(value[:10]):
+    """A split entry's date as a real calendar date, or None. The whole string
+    must match _SPLIT_DATE, and the date (and any time) must be real: an
+    impossible date (review 2: "2026-11-31" compared as text read as in
+    window), junk after the date (review 3) or a hidden NUL (review 4) all
+    read as malformed, never as a split or as none."""
+    if not isinstance(value, str):
+        return None
+    m = _SPLIT_DATE.fullmatch(value)
+    if m is None:
         return None
     try:
-        if len(value) == 10:
-            return date.fromisoformat(value)
-        if value[10] not in ("T", " "):
-            return None
-        return datetime.fromisoformat(value).date()  # the whole string must parse
+        day = date.fromisoformat(m.group(1))
+        if len(value) > 10:
+            datetime.fromisoformat(value.replace("Z", "+00:00"))  # the time must be real too
     except ValueError:
         return None
+    return day
 
 
 def split_factor(eodhd_code: str, session: date) -> float | None:
