@@ -28,13 +28,16 @@ def test_the_outcome_table_of_c4():
     assert A.outcome([W, None, None, G.R_BUMP_DOMAIN, {}]) == f"other: {G.R_BUMP_DOMAIN}"
 
 
-# ── code review CR2-AM9-3/5: incomplete runs fail, and G-5's candidates cannot miss a flip ─────────────────────────
+# ── code review CR2-AM9-3/5 and CR3-AM9-1..3: incomplete runs fail; G-5 compares every reference both ways ────────
 
 from pathlib import Path                                               # noqa: E402
+from types import SimpleNamespace                                      # noqa: E402
 
 import pytest                                                          # noqa: E402
 
 from scripts.options_bench import cases                                # noqa: E402
+from scripts.options_bench import greek_reference as GR                 # noqa: E402
+from tests.fixtures import options_pre_am9 as frozen                    # noqa: E402
 
 
 def test_an_empty_or_partial_run_passes_no_gate(tmp_path):
@@ -42,60 +45,123 @@ def test_an_empty_or_partial_run_passes_no_gate(tmp_path):
     assert rep["pass"] is False and rep["complete"]["pass"] is False
     assert all(rep[g]["pass"] is False for g in ("G-1", "G-2", "G-3", "G-4", "G-5"))
     assert len(rep["complete"]["stage_A_missing"]) == len(A.dev_set())
+    assert rep["complete"]["stage_C_missing"] == A.sample_ids()
     (tmp_path / "gates.jsonl").write_text("")
     assert A.main(["report", "--out", str(tmp_path)]) == 1                 # a failed or incomplete report exits 1
 
 
-def _rec(case, scan):
-    return {"id": case.id, "case": case.to_json(), "scan": scan}
+def test_stage_b_and_c_records_must_be_whole():
+    full = {q: {"status": "resolved"} for q in GR.QUANTITIES}
+    fulls = [{"id": "a", "quantities": full, "old": full}, {"id": "a", "quantities": full, "old": full},
+             {"id": "b", "error": "boom"}, {"id": "c", "quantities": full, "old": {}},
+             {"id": "d", "quantities": {**full, G.VEGA: {}}, "old": full}]
+    refs = [{"id": "e", "quantities": {GR.PRICE: {"status": "resolved"}}}, {"id": "f", "error": "boom"}]
+    comp = A.report([], fulls, refs, None)["complete"]
+    assert comp["stage_B_duplicates"] == ["a"] and comp["stage_B_errors"] == ["b"]
+    assert comp["stage_B_incomplete"] == ["c", "d"] and "a" in comp["stage_B_unexpected"]
+    assert comp["stage_C_incomplete"] == ["e"] and comp["stage_C_errors"] == ["f"] and comp["pass"] is False
 
 
-def test_a_flip_hidden_by_a_disagreeing_lattice_is_a_candidate():
-    """The review's counterexample: vega R_FD = 100 (tol 1), G_L = 110, spot 100, raw .023: the scan's ratio at
-    G_L's tolerance (.0209) is outside any window read from G_L, but the lowest tolerance (1e-3) catches it."""
-    case = cases.case(20261026, "G1-nodiv", 0)
-    spot = case.spot
-    raw = 0.023 * max(0.01 * 100.0, 1e-5 * spot)
-    got = A.flip_candidates([_rec(case, {G.VEGA: {"raw": raw}})], {})
-    assert case.id in got and got[case.id][0][0] == G.VEGA
-    # with the stage B study's own tolerance the window decides exactly
-    full = {case.id: {"quantities": {G.VEGA: {"tol": 1.0, "lattice": {"u_bump_raw": 0.023}}}}}
-    assert A.flip_candidates([_rec(case, {G.VEGA: {"raw": raw}})], full)[case.id][0][2] == "stage B reference"
-    full[case.id]["quantities"][G.VEGA]["tol"] = 2.0                        # .0115: no flip possible
-    assert A.flip_candidates([_rec(case, {G.VEGA: {"raw": raw}})], full) == {}
+def test_the_sample_is_fixed_and_outcome_blind():
+    ids = A.sample_ids()
+    assert ids == A.sample_ids() and 30 <= len(ids) <= 40 and len(set(ids)) == len(ids)
+    assert ids[0] == next(c.id for c in cases.suite(A.DEV_SEED, 120, named=False) if A.refs_run(C.to_ctx(c)))
 
 
-@pytest.mark.parametrize("x,flag", [(0.0224, False), (0.02251, True), (0.03, True), (0.0301, False)])
-def test_the_dividend_window_is_exact_since_its_tolerance_is_fixed(x, flag):
-    case = cases.case(20261026, "G2-dividends", 4)
-    got = A.flip_candidates([_rec(case, {G.DIVIDEND: {"raw": x * 2.5e-3}})], {})
-    assert (case.id in got) is flag
+from scripts.options_bench import controls_p3 as C                     # noqa: E402
 
 
-def _diff(old_q, new_q, raw_over_tol, why=("lattice bump term above 0.03 tolerances",)):
+def _new_lattice(tol_given: float, E: float = 1e-7, raw: float = 0.0, G_: float = 1.0, name=G.VEGA) -> dict:
+    u_seq = max(GR.LATTICE_F * E, GR.LATTICE_FLOOR.get(name, GR.REF_FLOOR) * tol_given)
+    return {"G": G_, "u_seq": u_seq, "u_bump": GR.LATTICE_BUMP_F * raw, "u_bump_raw": raw,
+            "u_L": u_seq + GR.LATTICE_BUMP_F * raw, "E": E, "flags": [], "levels": [1, 2, 4], "values": [G_] * 3,
+            "extrapolations": []}
+
+
+def test_the_frozen_lattice_is_rebuilt_from_the_new_one(monkeypatch):
+    monkeypatch.setattr(A, "_W", {"old_gr": frozen.load(frozen.REFERENCE)})
+    old = A._old_lattice(_new_lattice(2.0, raw=0.03), 2.0)
+    assert old["u_seq"] == pytest.approx(0.02 * 2.0) and old["u_bump"] == 0.03
+    assert "u_L" not in old and "u_bump_raw" not in old and old["E"] == 1e-7
+    gone = {"G": None, "u_seq": None, "u_bump": None, "u_bump_raw": None, "u_L": None, "flags": ["short"],
+            "levels": [1], "values": [0.5]}
+    assert A._old_lattice(gone, 1.0) == {"G": None, "u_seq": None, "u_bump": None, "flags": ["short"],
+                                         "levels": [1], "values": [0.5]}
+
+
+def _fake_study(tol_given: float, raw: float = 0.0):
+    """A stand-in for references(): vega's lattice run at pass 1's tolerance `tol_given`, resolved at tolerance 1
+    with an unqualified Q; every other quantity unresolved without a lattice."""
+    f = {"R": 1.0, "u_ref": 0.01, "u_bump": 0.0, "flags": []}
+    q = {"G": None, "u_ref": None, "u_bump": None, "flags": ["Q not run"]}
+
+    def refs(c, cfg, quantities=GR.QUANTITIES, smooth_divs=False, **_):
+        out = {n: {"status": "unresolved: not studied"} for n in quantities}
+        lat = GR.lattice_seq(None, c, SimpleNamespace(name=G.VEGA), tol_given)
+        out[G.VEGA] = {**GR.resolve(1.0, f, lat, q), "lattice": lat}
+        out["_work"] = 0
+        return out
+    return refs, (lambda r, c, sp, tol: _new_lattice(tol, raw=raw, name=sp.name))
+
+
+@pytest.mark.parametrize("tol_given,raw,why", [
+    (2.0, 0.0, "lattice sequence uncertainty above 0.07 tolerances"),     # CR3-AM9-1: pass 1's larger tolerance
+    (1.0, 0.025, "lattice bump term above 0.03 tolerances"),              # the stated bump crosses 0.03
+])
+def test_stage_b_rebuilds_the_frozen_reference_and_g5_explains_the_flip(monkeypatch, tol_given, raw, why):
+    monkeypatch.setattr(A, "_W", {"old_gr": frozen.load(frozen.REFERENCE), "cfg": G.GreekConfig(), "smooth": False})
+    refs, ls = _fake_study(tol_given, raw)
+    monkeypatch.setattr(GR, "references", refs)
+    monkeypatch.setattr(GR, "lattice_seq", ls)
+    rec = A.fulljob(cases.case(A.DEV_SEED, "G1-nodiv", 0).to_json())
+    assert "error" not in rec, rec.get("traceback")
+    assert rec["old"][G.VEGA]["status"] == "resolved" and rec["quantities"][G.VEGA]["status"].startswith("unresolved")
+    assert rec["quantities"][G.VEGA]["lattice_tol"] == tol_given
+    assert rec["old"][GR.PRICE] == rec["quantities"][GR.PRICE]                 # no lattice: nothing to rebuild
+    assert GR.lattice_seq is ls and GR.resolve.__module__ == GR.__name__     # hooks removed
+    g5 = A.report([], [rec], [], None)["G-5"]
+    assert g5["unexplained"] == [] and [d["cause"] for d in g5["differences"]] == [f"lattice qualification flip: {why}"]
+    # stage C: the frozen code run whole must give the rebuilt reference; any difference fails G-5
+    same = {"id": rec["id"], "quantities": rec["old"]}
+    assert A.report([], [rec], [same], None)["G-5"]["reconstruction_mismatch"] == []
+    other = {"id": rec["id"], "quantities": {**rec["old"], G.VEGA: {**rec["old"][G.VEGA], "R": 1.5}}}
+    assert len(A.report([], [rec], [other], None)["G-5"]["reconstruction_mismatch"]) == 1
+
+
+def _pair(old_q, new_q, why=("lattice bump term above 0.03 tolerances",), new_status="unresolved"):
     cor = lambda q: {"lattice": {"qualified": q, "agrees": q, "why": [] if q else list(why)}}
-    return {"id": "x", "quantities": {G.VEGA: {
-        "same": False, "tol": 1.0, "lattice_new": {"u_bump_raw": raw_over_tol},
-        "old": {"status": "resolved", "R": 1.0, "u": 0.1, "corroborated_by": ["lattice"], "corroborators": cor(old_q)},
-        "new": {"status": "unresolved", "R": None, "u": None, "corroborated_by": [], "corroborators": cor(new_q)}}}}
+    return {"id": "x", "quantities": {G.VEGA: {"status": new_status, "R": None, "u": None, "corroborated_by": [],
+                                               "corroborators": cor(new_q), "tol": 1.0, "lattice": {}}},
+            "old": {G.VEGA: {"status": "resolved", "R": 1.0, "u": 0.1, "corroborated_by": ["lattice"],
+                             "corroborators": cor(old_q)}}}
 
 
-def test_g5_explains_only_a_lattice_bump_flip_inside_the_window():
-    def g5(refs):
-        return A.report([], [], refs, None)["G-5"]
-    assert g5([_diff(True, False, 0.025)])["unexplained"] == []
-    assert len(g5([_diff(True, False, 0.04)])["unexplained"]) == 1          # outside the flip window
-    assert len(g5([_diff(True, True, 0.025)])["unexplained"]) == 1          # no qualification change
-    assert len(g5([_diff(True, False, 0.025, why=("lattice sequence uncertainty above 0.07 tolerances",))])
-               ["unexplained"]) == 1
+def test_g5_explains_only_a_lost_lattice_qualification():
+    def g5(*fulls):
+        return A.report([], list(fulls), [], None)["G-5"]
+    assert g5(_pair(True, False))["unexplained"] == []
+    assert g5(_pair(True, False, why=("lattice sequence uncertainty above 0.07 tolerances",)))["unexplained"] == []
+    assert len(g5(_pair(True, True))["unexplained"]) == 1                   # no qualification change
+    assert len(g5(_pair(False, False))["unexplained"]) == 1                 # unqualified under the frozen code too
+    assert len(g5(_pair(True, False, why=("lattice levels short",)))["unexplained"]) == 1
 
 
-def test_g4_needs_a_passing_test_log(tmp_path):
+def test_g4_needs_a_passing_test_log_at_this_commit(tmp_path):
+    head = "a" * 40
     log = tmp_path / "g4.log"
-    assert A.g4_evidence(None)["pass"] is False
-    log.write_text("commit abc123\n...\n===== 55 passed, 1 warning in 99.52s =====\n")
-    assert A.g4_evidence(log)["pass"] is True
-    log.write_text("commit abc123\n===== 1 failed, 54 passed in 99.52s =====\n")
-    assert A.g4_evidence(log)["pass"] is False
-    log.write_text("===== 55 passed in 99.52s =====\n")
-    assert A.g4_evidence(log)["pass"] is False                              # no commit named
+    ok = (f"commit {head}\ncollected 55 items\n\n{A.G4_FILE} ........ [100%]\n"
+          "===== 55 passed, 1 warning in 99.52s (0:01:39) =====\n")
+    assert A.g4_evidence(None, head)["pass"] is False
+    log.write_text(ok)
+    assert A.g4_evidence(log, head)["pass"] is True
+    assert A.g4_evidence(log, "b" * 40)["pass"] is False                   # another commit's log
+    log.write_text(ok.replace("collected 55", "collected 56"))
+    assert A.g4_evidence(log, head)["pass"] is False                       # a test not run
+    log.write_text(ok.replace("55 passed, 1 warning", "54 passed, 1 skipped"))
+    assert A.g4_evidence(log, head)["pass"] is False
+    log.write_text(ok.replace("55 passed, 1 warning", "1 failed, 54 passed"))
+    assert A.g4_evidence(log, head)["pass"] is False
+    log.write_text(ok.replace(f"commit {head}\n", ""))
+    assert A.g4_evidence(log, head)["pass"] is False                       # no commit named
+    log.write_text(ok.replace(A.G4_FILE, "tests/test_other.py"))
+    assert A.g4_evidence(log, head)["pass"] is False                       # another file
