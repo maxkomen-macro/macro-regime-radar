@@ -284,3 +284,120 @@ def test_run_p3_one_and_the_held_out_record_carry_the_finer_grid_audit():
     a = rec["greeks"][G.DIVIDEND]
     assert rec["versions"]["greeks"] == "greeks-p3.1"
     assert a["status"] == G.RETURNED and set(a["audit"]) == FULL and a["value"] == a["audit"]["L2s"]
+
+
+# ── code review CR-AM9-4: the exact routes taken unconditionally, European mode and C1 ─────────────────────────────
+
+EXEMPT_CASE = cases.Case("syn-exempt/1", "G2-dividends", "random", True, 100.0, 110.0, 120, 0.04, 0.0, 0.3, ((60, 0.01),))
+EXERCISED = ("G3-carry-itm", 7)                               # a dev context whose dividend is exercised now
+
+
+@pytest.mark.parametrize("which,status,route", [("exempt", G.EXACT_EXEMPT, "exempt"),
+                                                ("exercised", G.EXACT_EXERCISED, "exercised now")])
+def test_the_exact_routes_are_taken_and_unchanged(which, status, route):
+    c = C.to_ctx(EXEMPT_CASE) if which == "exempt" else _dev(*EXERCISED)
+    new, old = G.greeks(c, CFG)[G.DIVIDEND], OLD.greeks(c, CFG)[G.DIVIDEND]
+    assert new.status == status and new.audit == {"route": route}          # never regressed to withheld
+    assert _view(new) == _view(old)
+
+
+@pytest.mark.parametrize("group,i", DEV)
+def test_in_european_mode_everything_but_the_dividend_fd_route_is_bit_identical(group, i):
+    c = _dev(group, i)
+    new, old = G.greeks(c, CFG, american=False), OLD.greeks(c, CFG, american=False)
+    for g in (G.GAMMA, G.VEGA, G.RHO, G.THETA):
+        assert _view(new[g]) == _view(old[g]), g
+    assert new["_fd"] == old["_fd"] and new["_base"].keys() == old["_base"].keys()
+    for k in new["_base"]:
+        _same_solve(new["_base"][k], old["_base"][k])
+
+
+@pytest.mark.parametrize("group,i", DEV[:3])
+def test_c1_rows_other_than_the_dividend_are_identical(monkeypatch, group, i):
+    c = _dev(group, i)
+    new = C.c1(c, CFG)
+    monkeypatch.setattr(G, "greeks", OLD.greeks)
+    old = C.c1(c, CFG)
+    for g in (G.GAMMA, G.VEGA, G.RHO, G.THETA):
+        assert new[g] == old[g], g
+
+
+# ── code review CR-AM9-3/4: every C.4 outcome, from the producer through both persisted records ─────────────────
+
+from scripts.options_bench import heldout_p3 as H                    # noqa: E402
+
+CASE = cases.case(20261026, "G2-dividends", 4)
+NODIV = cases.Case("syn-nodiv/1", "G2-dividends", "random", False, 100.0, 110.0, 120, 0.04, 0.0, 0.3, ())
+OUTSIDE = cases.case(20261026, "X1-outside", 2)                     # dividend-bearing, outside the sampled region
+
+
+def _outcome(monkeypatch, name):
+    """(case, config overrides, the C.4 audit keys) with the producer set up to end in outcome `name`."""
+    h = G.bump_size(C.to_ctx(CASE), G.DIVIDEND, CFG)
+    if name == "no dividend owed":
+        return NODIV, {}, None                                             # as today: compared with the producer
+    if name == "outside a region":
+        return OUTSIDE, {}, None
+    if name == "exempt":
+        return EXEMPT_CASE, {}, {"route"}
+    if name == "exercised now":
+        return cases.case(20261026, *EXERCISED), {}, {"route"}
+    if name == "bump domain":
+        real = G._stencil_states
+        monkeypatch.setattr(G, "_stencil_states", lambda c, g, cfg: None if g == G.DIVIDEND else real(c, g, cfg))
+        return CASE, {}, set()
+    if name.startswith("base L"):
+        return CASE, {"work_cap": 1}, {"level"}
+    if name.startswith("refusal at "):
+        k = {"L2": 1, "L2s": 2, "L2st": 3}[name.split()[-1]]
+        stub(monkeypatch, SENS, hook=lambda kk, x: G._ReadRefused("price at or below", "why", shifted=True)
+             if kk == k and math.isclose(abs(x), h) else None)
+        return CASE, {}, {"bump_level", "h", "detail", "shifted_state"}
+    if name.startswith("rule 2 at "):
+        k = {"L2": 1, "L2s": 2}[name.split()[-1]]                       # up exercised, down not: rule 2
+        stub(monkeypatch, SENS, hook=lambda kk, x: G._Read(SENS(1, 1) * x, x > 0, FAR) if kk == k else None)
+        return CASE, {}, {"rule", "bump_level", "h"}
+    if name == "rule 3":
+        stub(monkeypatch, SENS, q=1e6)
+        return CASE, {}, {"rule", "L2s", "L2s_half", "h", "tol"}
+    if name == "estimate above tolerance":
+        stub(monkeypatch, lambda a, b: -0.4 + 4e-3 * 2.0 ** -a)
+        return CASE, {}, FULL
+    stub(monkeypatch, SENS)
+    return CASE, {}, FULL
+
+
+OUTCOMES = ["no dividend owed", "outside a region", "exempt", "exercised now", "bump domain", "base L1",
+            "refusal at L2", "refusal at L2s", "refusal at L2st", "rule 2 at L2", "rule 2 at L2s", "rule 3",
+            "estimate above tolerance", "returned"]
+
+
+def _held_out_record(monkeypatch, case, over):
+    """The held-out runner's case record (heldout_p3.case_job), its references replaced by cheap stand-ins: only
+    the stored Greek records are under test here."""
+    monkeypatch.setattr(run_p3.GR, "references", lambda *a, **k: {"_work": 0})
+    monkeypatch.setattr(run_p3.reference, "reference", lambda case: {
+        "value": {"status": "x", "ref": 0.0, "u": 0.0, "tol": 0.0}, "delta": {}})
+    from tests.fixtures import options_pre_phase3 as p3frozen
+    monkeypatch.setattr(H, "_W", {"over": over, "cfg": run_p3.greek_config(over), "xcfg": run_p3.x_config(over),
+                                  "regions": FREEZE["regions"], "repeat_every": 10 ** 9,
+                                  "regions_obj": run_p3.Regions.from_json(FREEZE["regions"]),
+                                  "p21": p3frozen.load(H.P21_FILE, H.P21_BLOB)})
+    return H.case_job({"case": case.to_json()})
+
+
+@pytest.mark.parametrize("name", OUTCOMES)
+def test_every_dividend_outcome_keeps_its_audit_in_run_p3_one_and_the_held_out_record(monkeypatch, name):
+    case, extra, keys = _outcome(monkeypatch, name)
+    over = {**FREEZE["config"], **extra}
+    cfg = run_p3.greek_config(over)
+    reg = run_p3.Regions.from_json(FREEZE["regions"])
+    a = oa.phase3(C.to_ctx(case), gcfg=cfg, xcfg=run_p3.x_config(over), x_region=reg.fd_role_region,
+                  g_region=reg.greek_region).greeks[G.DIVIDEND]                 # the producer's answer
+    if keys is not None:
+        assert set(a.audit) == keys, a.audit                                    # absent keys stay absent
+    want = {"status": a.status, "value": a.value, "estimate": a.estimate, "reason": a.reason, "audit": a.audit}
+    rec = run_p3.one((case.to_json(), FREEZE["regions"], False, False, over))
+    assert rec["greeks"][G.DIVIDEND] == want
+    held = _held_out_record(monkeypatch, case, over)
+    assert held["greeks"][G.DIVIDEND] == want

@@ -65,9 +65,13 @@ def test_a_short_extension_is_reported_and_never_topped_up():
 
 # ── I-10: the Phase 3b freeze ────────────────────────────────────────────────────────────────────────────────────
 
+# the dev counts of section G's fixed plan (DR-AM9-19): E-vol and G6-long's base and dividend prefix are filled,
+# and the distinct dividend-bearing controls run are the longer of the two prefixes of one ordered list
 DEV = {"G5": {"draws": 500, "dividend_bearing": 231, "scored": 200},
-       "E-vol": {"base_run": 388, "scored_vega": 380, "dividend_run": 400, "scored_dividend": 390},
-       "G6": {"draws": 2000, "dividend_bearing": 1357, "dividend_run": 498, "scored_fd": 480, "scored_q": 470}}
+       "E-vol": {"proposals": 20000, "kept": 3572, "kept_with_dividends": 546, "base_run": 388, "base_dividend": 60,
+                 "prefix_run": 375, "dividend_run": 375, "scored_vega": 380, "scored_dividend": 370},
+       "G6": {"draws": 2000, "dividend_bearing": 1357, "base_run": 375, "base_dividend": 250, "prefix_run": 375,
+              "dividend_run": 375, "scored_fd": 360, "scored_q": 352}}
 
 
 def test_the_sizes_are_section_g_s_integer_formulas():
@@ -76,18 +80,19 @@ def test_the_sizes_are_section_g_s_integer_formulas():
     need5 = -(-650 * 231 // 200)                                        # ceil(M / s5), exact integers
     assert got["G5-extreme-vol"] == max(900, -(-need5 * 5 * 500 // (4 * 231)))
     base = max(388, math.ceil(650 * 388 / 380))
-    div = max(375, math.ceil(650 * 400 / 390))
+    div = max(375, math.ceil(650 * 375 / 370))
     assert got["E-vol"] == {"base": base, "dividend": div,
                             "proposals": max(27473, math.ceil(base * 1.25 * 20000 / 3572), math.ceil(div * 1.25 * 20000 / 546))}
-    d6 = max(375, math.ceil(650 * 498 / 470))
+    d6 = max(375, math.ceil(650 * 375 / 352))
     draws = math.ceil(d6 * 1.25 * 2000 / 1357)
     assert got["G6-long"] == {"dividend": d6, "draws_needed": draws, "ext": draws - 570}
 
 
 def test_no_size_falls_below_phase_3_s():
-    rich = {"G5": {"draws": 500, "dividend_bearing": 500, "scored": 500},
-            "E-vol": {"base_run": 388, "scored_vega": 388, "dividend_run": 400, "scored_dividend": 400},
-            "G6": {"draws": 2000, "dividend_bearing": 2000, "dividend_run": 498, "scored_fd": 498, "scored_q": 498}}
+    rich = json.loads(json.dumps(DEV))
+    rich["G5"].update(dividend_bearing=500, scored=500)
+    rich["E-vol"].update(scored_vega=388, scored_dividend=375)
+    rich["G6"].update(dividend_bearing=2000, scored_fd=375, scored_q=375)
     got = B.sizes(rich)
     assert got["G5-extreme-vol"] >= 900 and got["E-vol"]["proposals"] >= 27473
     assert got["E-vol"]["base"] >= 388 and got["E-vol"]["dividend"] >= 375 and got["G6-long"]["dividend"] >= 375
@@ -145,5 +150,115 @@ def test_the_runner_s_guard_refuses_a_phase_3b_freeze_that_fails_its_check(monke
     monkeypatch.setattr(H, "git_state", lambda: {"head": "x", "tracked_changes": ""})
     H.guard(fr)                                                       # passes
     fr["held_out"]["sizes"]["G5-extreme-vol"] += 1
+    with pytest.raises(SystemExit, match="Phase 3b freeze is refused"):
+        H.guard(fr)
+
+
+# ── code review CR-AM9-1: the fixed plan must have been filled, and the counts must be the plan's ───────────────
+
+def _dev(**edits):
+    dev = json.loads(json.dumps(DEV))
+    for path, v in edits.items():
+        where, key = path.split(".")
+        if v is None:
+            dev[where].pop(key)
+        else:
+            dev[where][key] = v
+    return dev
+
+
+@pytest.mark.parametrize("edits", [
+    # rates from a single control (the review's reproduction): base and prefix not filled
+    {"E-vol.base_run": 1, "E-vol.scored_vega": 1, "E-vol.base_dividend": 1, "E-vol.prefix_run": 1,
+     "E-vol.dividend_run": 1, "E-vol.scored_dividend": 1},
+    {"G6.base_run": 1, "G6.base_dividend": 1, "G6.prefix_run": 1, "G6.dividend_run": 1, "G6.scored_fd": 1,
+     "G6.scored_q": 1},
+    {"E-vol.base_run": 387, "E-vol.scored_vega": 380},                    # base short of 388
+    {"E-vol.prefix_run": 374, "E-vol.base_dividend": 374, "E-vol.dividend_run": 374, "E-vol.scored_dividend": 370},
+    {"G6.base_run": 374},
+    {"G6.prefix_run": 374, "G6.dividend_run": 374},
+    {"G6.dividend_bearing": 374},                                         # fewer dividend draws than the plan
+    {"E-vol.proposals": 10000},                                           # another proposal population
+    {"E-vol.kept": 3571},                                                 # not the frozen dev acceptance
+    {"E-vol.kept_with_dividends": 547},
+    {"E-vol.dividend_run": 376, "E-vol.scored_dividend": 370},            # not the union of the two prefixes
+    {"G6.dividend_run": 498, "G6.scored_fd": 480, "G6.scored_q": 470},
+    {"E-vol.base_dividend": 389},                                         # more dividend-bearing than were run
+    {"G6.base_dividend": 376},
+    {"E-vol.base_dividend": -1},
+    {"G6.prefix_run": True},                                              # not an integer count
+    {"E-vol.prefix_run": None},                                           # a count missing
+])
+def test_a_plan_that_was_not_filled_or_counts_that_do_not_fit_it_refuse(edits):
+    with pytest.raises(B.Refused):
+        B.sizes(_dev(**edits))
+    fr = B.build(PHASE3, DEV, 777, 200.0)
+    fr["phase3b"]["dev"] = _dev(**edits)
+    assert B.check(fr)
+
+
+# ── code review CR-AM9-2: every setting outside section G's amendment is Phase 3's ──────────────────────────────
+
+def _set(d, path, v):
+    *head, last = path
+    for k in head:
+        d = d[k]
+    d[last] = v
+
+
+@pytest.mark.parametrize("path,value", [
+    (("held_out", "sizes", "G2-dividends"), 1),                           # the review's reproduction
+    (("held_out", "sizes", "G6-long"), 571),
+    (("held_out", "named"), False),
+    (("controls", "c2", "G2-dividends", "base"), 10),
+    (("controls", "c2", "G5-extreme-vol", "ext"), 5),
+    (("controls", "e_strata", "E-div", "proposals"), 100),
+    (("controls", "e_strata", "E-vol", "dev_acceptance", "kept"), 3000),
+    (("config", "factors"), [["gamma", 1.0]]),
+    (("config", "h_d_frac"), 0.005),
+    (("regions", "fd_carves"), []),
+    (("targeted", "dividend"), []),
+    (("cross_check_required",), []),
+    (("repeat_every",), 100),
+    (("cpu", "stop_margin_hours"), 1.0),
+    (("workers",), 8),
+    (("plan_sha256",), "0" * 64),
+    (("new_setting",), 1),
+    (("used_seeds",), [20261026]),
+    (("amendments",), []),
+])
+def test_any_setting_outside_the_amendment_is_refused(path, value):
+    fr = B.build(PHASE3, DEV, 777, 200.0)
+    assert B.check(fr) == []
+    _set(fr, path, value)
+    assert B.check(fr)
+
+
+def test_the_amendment_s_own_fields_may_differ():
+    fr = B.build(PHASE3, DEV, 777, 180.0, seed_note="drawn after the freeze review")
+    assert B.check(fr) == [] and fr["cpu"]["cap_hours"] == 180.0
+    assert fr["held_out"]["seed_note"] == "drawn after the freeze review"
+    assert fr["files_sha256"] == F.file_hashes() and "amendments" not in fr
+
+
+def test_the_canonical_phase_3_settings_are_pinned_to_the_73133a3_freeze():
+    import subprocess
+    old = json.loads(subprocess.run(["git", "show", "73133a3:scripts/options_bench/calibration/phase3-freeze.json"],
+                                    capture_output=True, text=True, check=True).stdout)
+    assert B.settings_sha256(old) == B.PHASE3_SETTINGS_SHA256 == B.settings_sha256(PHASE3)
+    tampered = json.loads(json.dumps(PHASE3))
+    tampered["held_out"]["sizes"]["G2-dividends"] = 1
+    with pytest.raises(B.Refused):
+        B.build(tampered, DEV, 777, 200.0)
+    fr = B.build(PHASE3, DEV, 777, 200.0)
+    _set(fr, ("held_out", "sizes", "G2-dividends"), 1)
+    assert B.check(fr, base=tampered)                                     # a tampered base never vouches
+
+
+def test_the_runner_s_guard_refuses_a_changed_population_size(monkeypatch):
+    fr = B.build(PHASE3, DEV, 777, 200.0)
+    monkeypatch.setattr(H, "git_state", lambda: {"head": "x", "tracked_changes": ""})
+    H.guard(fr)
+    fr["held_out"]["sizes"]["G2-dividends"] = 1
     with pytest.raises(SystemExit, match="Phase 3b freeze is refused"):
         H.guard(fr)

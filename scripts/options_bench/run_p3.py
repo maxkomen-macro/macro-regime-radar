@@ -90,10 +90,11 @@ def x_config(over: dict | None) -> oa.XConfig:
 
 # L1 and L2 (and the h/2 value of a bumped Greek) let the calibration re-derive E_G for any candidate F_G
 AUDIT_KEYS = ("L1", "L2", "tol", "h", "L2_half", "rule")
-# design P3-AM9 C.4: the dividend sensitivity's record keeps every key of its outcome table as well (the base
-# refusal's integer level; a refusal at a dividend level; rules 2 and 3 at L2s; the finer grid's values and terms)
-DIVIDEND_AUDIT_KEYS = AUDIT_KEYS + ("level", "bump_level", "detail", "shifted_state", "L2s", "L2st", "L2s_half",
-                                    "space", "time", "bump")
+# design P3-AM9 C.4: the dividend sensitivity's record keeps every key of its outcome table as well (the exact
+# routes' route, code review CR-AM9-3; the base refusal's integer level; a refusal at a dividend level; rules 2 and
+# 3 at L2s; the finer grid's values and terms). Other Greeks keep AUDIT_KEYS unchanged.
+DIVIDEND_AUDIT_KEYS = AUDIT_KEYS + ("route", "level", "bump_level", "detail", "shifted_state", "L2s", "L2st",
+                                    "L2s_half", "space", "time", "bump")
 
 
 def greek_record(g: str, a) -> dict:
