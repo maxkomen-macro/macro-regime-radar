@@ -290,6 +290,31 @@ test("a tick whose lease ran out starts nothing and leaves its successor's lease
   assert.equal(store.get("lease"), null);
 });
 
+test("a tick that outlived its lease never erases its successor's cooldown", async () => {
+  // Codex S-14: A paused in its reads, B got a 429 with Retry-After 600, then A reset the cooldown to 0
+  let clock = Date.parse("2026-12-01T14:05:00Z");
+  const now = () => clock;
+  let release;
+  const paused = new Promise((r) => { release = r; });
+  let pauseA = true;
+  answers.onList = () => (pauseA ? paused : undefined);
+  answers.runs = [{ id: 60, wf: "refresh-data.yml", status: "queued", created: "2026-12-01T14:00:00Z" }]; // A will start nothing
+  const a = tick(at("2026-12-01T14:05:00Z"), ENV, store, now);
+  await new Promise((r) => setTimeout(r, 5));
+  pauseA = false;
+  clock = Date.parse("2026-12-01T14:10:00Z");
+  answers.listStatus = 429; answers.listHeaders = { "retry-after": "600" };
+  await assert.rejects(tick(at("2026-12-01T14:10:00Z"), ENV, store, now), /rate limited/);
+  const wait = store.get("cooldown");
+  assert.equal(wait.until, clock + 600 * 1000);
+  answers.listStatus = 200; answers.listHeaders = {};
+  release();
+  await a;
+  assert.deepEqual(store.get("cooldown"), wait);
+  const later = await tick(at("2026-12-01T14:15:00Z"), ENV, store, Date.parse("2026-12-01T14:15:00Z"));
+  assert.equal(later.reads, 0);
+});
+
 test("a cooldown runs from GitHub's answer, not from the tick's start", async () => {
   // Reviewer P2: the deadline started at tick entry, so a POST could precede Retry-After's end
   let clock = Date.parse("2026-12-01T14:05:00Z");

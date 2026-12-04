@@ -320,10 +320,15 @@ export async function tick(now, env, store = memoryStore(), clock = now.getTime(
       }
       store.put("lastDispatch", { workflow, at, runId });
     }
-    store.put("cooldown", { until: 0, strikes: 0 });
+    // Only the lease holder clears the cooldown: a tick that outlived its lease must not
+    // erase a wait its successor was given (Codex S-14).
+    if (store.get("lease")?.owner === owner) store.put("cooldown", { until: 0, strikes: 0 });
     return finish(plan, env, { full, reads });
   } catch (err) {
-    if (err instanceof RateLimited) store.put("cooldown", { until: err.until, strikes: cooldown.strikes + 1 });
+    if (err instanceof RateLimited) { // never shortens a wait already recorded, whoever wrote it
+      const prev = store.get("cooldown") || { until: 0, strikes: 0 };
+      store.put("cooldown", { until: Math.max(prev.until, err.until), strikes: Math.max(prev.strikes, cooldown.strikes) + 1 });
+    }
     throw err;
   } finally {
     // Released only by its holder: a tick that outlived its lease never clears its successor's.
