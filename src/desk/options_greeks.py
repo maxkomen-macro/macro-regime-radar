@@ -18,6 +18,9 @@ L1 and L2 (options_fd), served at L2 without extrapolation, with the estimate E_
 0.1·tol_G. E_G is an empirical estimate, never a bound. Pure functions of numbers: no I/O, no clock.
 A bump state whose PV_0 differs from the base's (the dividend sensitivity; rho when a later dividend is owed) is
 solved on the base context's grid and read at its own spot (design change P3-P1, `_bump_state`).
+Amendment P3-AM9 (change 1): the dividend sensitivity's FD route is served one space level finer, at
+L2s = (2·m2, p2), with an estimate whose space and time changes are measured separately (`_dividend`). It is still
+an empirical estimate, never a bound.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ from src.desk import options_adaptive as oa
 from src.desk import options_fd as fd
 from src.desk import options_math as om
 
-VERSION = "greeks-p3.0"
+VERSION = "greeks-p3.1"
 
 GAMMA, VEGA, RHO, THETA, DIVIDEND = "gamma", "vega", "rho", "theta", "dividend"
 GREEKS = (GAMMA, VEGA, RHO, THETA, DIVIDEND)
@@ -366,7 +369,7 @@ def _fd_route(run: _Ctx, rest: list, out: dict, decision_unresolved: bool) -> No
             est, tol = _estimate(g, v1, v2, c, cfg)
             out[g] = _answer(g, v1, v2, est, tol)
             continue
-        out[g] = _bumped(run, g, ex_now, ptol)
+        out[g] = _dividend(run, ex_now, ptol) if g == DIVIDEND else _bumped(run, g, ex_now, ptol)
 
 
 def _answer(g: str, v1: float, v2: float, est: float, tol: float, **audit) -> GreekAnswer:
@@ -496,3 +499,79 @@ def _theta(run: _Ctx, ex_now: float, ptol: float) -> GreekAnswer:
             return _withheld(THETA, R_NEAR, rule=2)
     est, tol = _estimate(THETA, vals[0], vals[1], c, cfg)
     return _answer(THETA, vals[0], vals[1], est, tol)
+
+
+# ── amendment P3-AM9 change 1: the dividend sensitivity on the finer grid ─────────────────────────────────────────
+
+def _refused(g: str, s, bump_level: str, hh: float) -> GreekAnswer:
+    """A refused bump state at one of the dividend's levels (design P3-AM9 C.4): today's reason text, the level
+    named under its own key (`bump_level`), never the base solves' integer `level`."""
+    audit = {"bump_level": bump_level, "h": hh}
+    if s.detail:
+        audit["detail"] = s.detail
+    if isinstance(s, _ReadRefused) and s.reason == R_READ:
+        return _withheld(g, R_READ, **audit)
+    if isinstance(s, _ReadRefused) and s.shifted:
+        audit["shifted_state"] = True
+    return _withheld(g, R_WORK if s.reason == fd.R_WORK else f"{R_FD}: {s.reason}", **audit)
+
+
+def _dividend(run: _Ctx, ex_now: float, ptol: float) -> GreekAnswer:
+    """Design P3-AM9 C.1–C.4. With L2 = (m2, p2), L2s = (2·m2, p2) and L2st = (2·m2, 2·p2), all at L2's half-width:
+    served G_L2s(h); E = max(F·(|G_L2s(h) − G_L2(h)| + |G_L2st(h) − G_L2s(h)|), FLOOR·tol) + F_h·|G_L2s(h) − G_L2s(h/2)|.
+    Space and time are measured separately, so an error in one cannot cancel an opposite error in the other (the
+    Phase 3 G5-extreme-vol/227 miss). Steps in order, the first withholding ends it: the stencil's domain; the L2
+    pair and rule 2 on it; the L2s pair and rule 2 on it; the L2s half-bump pair and rule 3; the L2st pair; the
+    estimate against the tolerance. Every state is read with `_bump_state` on the level it is solved at."""
+    g = DIVIDEND
+    c, cfg = run.c, run.cfg
+    if _stencil_states(c, g, cfg) is None:
+        return _withheld(g, R_BUMP_DOMAIN)
+    l2 = run.levels[1]
+    run.levels = run.levels[:2] + (fd.Level(2 * l2.m, l2.per_day, l2.width),
+                                   fd.Level(2 * l2.m, 2 * l2.per_day, l2.width))
+    h = bump_size(c, g, cfg)
+
+    def pair(k: int, name: str, hh: float):
+        got = []
+        for sgn_h in (1.0, -1.0):
+            s = _bump_state(run, bumped(c, g, sgn_h * hh), k)
+            if isinstance(s, (fd.Refused, _ReadRefused)):
+                return _refused(g, s, name, hh)
+            got.append(s)
+        return got
+
+    def near(p) -> bool:
+        up, dn = p
+        return (up.exercised != dn.exercised or _zone_hit(up.free, ex_now, ptol, cfg.zone)
+                or _zone_hit(dn.free, ex_now, ptol, cfg.zone))
+
+    def diff(p, hh) -> float:
+        return UNIT[g] * (p[0].value - p[1].value) / (2.0 * hh)
+
+    vals = {}
+    for k, name in ((1, "L2"), (2, "L2s")):
+        p = pair(k, name, h)
+        if isinstance(p, GreekAnswer):
+            return p
+        if near(p):
+            return _withheld(g, R_NEAR, rule=2, bump_level=name, h=h)
+        vals[name] = diff(p, h)
+    p = pair(2, "L2s", h / 2.0)
+    if isinstance(p, GreekAnswer):
+        return p
+    g_l2, g_l2s, g_half = vals["L2"], vals["L2s"], diff(p, h / 2.0)
+    tol = tolerance(g, g_l2s, c.spot)
+    bump = abs(g_l2s - g_half)
+    if bump > tol:
+        return _withheld(g, R_UNSTABLE, rule=3, L2s=g_l2s, L2s_half=g_half, h=h, tol=tol)
+    p = pair(3, "L2st", h)
+    if isinstance(p, GreekAnswer):
+        return p
+    g_l2st = diff(p, h)
+    space, time_ = abs(g_l2s - g_l2), abs(g_l2st - g_l2s)
+    est = max(cfg.factor(g) * (space + time_), FLOOR * tol) + cfg.bump_factor(g) * bump
+    audit = dict(L2=g_l2, L2s=g_l2s, L2st=g_l2st, L2s_half=g_half, h=h, tol=tol, space=space, time=time_, bump=bump)
+    if est > tol:
+        return GreekAnswer(g, WITHHELD, None, est, R_ESTIMATE, audit)
+    return GreekAnswer(g, RETURNED, g_l2s, est, None, audit)

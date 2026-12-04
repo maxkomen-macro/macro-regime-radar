@@ -88,6 +88,21 @@ def x_config(over: dict | None) -> oa.XConfig:
     return oa.XConfig(**{k: float(v) for k, v in (over or {}).items() if k in XC_KEYS})
 
 
+# L1 and L2 (and the h/2 value of a bumped Greek) let the calibration re-derive E_G for any candidate F_G
+AUDIT_KEYS = ("L1", "L2", "tol", "h", "L2_half", "rule")
+# design P3-AM9 C.4: the dividend sensitivity's record keeps every key of its outcome table as well (the base
+# refusal's integer level; a refusal at a dividend level; rules 2 and 3 at L2s; the finer grid's values and terms)
+DIVIDEND_AUDIT_KEYS = AUDIT_KEYS + ("level", "bump_level", "detail", "shifted_state", "L2s", "L2st", "L2s_half",
+                                    "space", "time", "bump")
+
+
+def greek_record(g: str, a) -> dict:
+    """One Greek's persisted record (this runner's and the held-out runner's, which stores run_p3.one's record)."""
+    keys = DIVIDEND_AUDIT_KEYS if g == G.DIVIDEND else AUDIT_KEYS
+    return {"status": a.status, "value": a.value, "estimate": a.estimate, "reason": a.reason,
+            "audit": {k: v for k, v in a.audit.items() if k in keys}}
+
+
 def one(args) -> dict:
     case_json, regions_json, with_refs, diagnostics, *more = args
     over = more[0] if more else None
@@ -109,10 +124,7 @@ def one(args) -> dict:
                           "diff": xc.diff, "tol": xc.tol, "L1": xc.audit.get("L1"), "L2": xc.audit.get("L2"),
                           "basis": xc.audit.get("basis"), "L": xc.audit.get("L"), "U": xc.audit.get("U")}
     rec["price_status_p3"] = p3.price_status
-    # L1 and L2 (and the h/2 value of a bumped Greek) let the calibration re-derive E_G for any candidate F_G
-    rec["greeks"] = {g: {"status": a.status, "value": a.value, "estimate": a.estimate, "reason": a.reason,
-                         "audit": {k: v for k, v in a.audit.items() if k in ("L1", "L2", "tol", "h", "L2_half", "rule")}}
-                     for g, a in p3.greeks.items()}
+    rec["greeks"] = {g: greek_record(g, a) for g, a in p3.greeks.items()}
     rec["units_phase3"] = p3.units
     rec["regions"] = {g: (None if regions is None else regions.greek_region(c, g)) for g in G.GREEKS}
     rec["fd_role"] = None if regions is None else regions.fd_role_region(c)
