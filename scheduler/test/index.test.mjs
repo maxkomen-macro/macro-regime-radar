@@ -24,6 +24,11 @@ beforeEach(() => {
       return new Response(null, { status: answers.dispatchStatus, headers: answers.dispatchHeaders });
     }
     if (answers.listStatus !== 200) return new Response("{}", { status: answers.listStatus, headers: answers.listHeaders });
+    const perWf = answers.listByWorkflow?.[u.pathname.split("/").at(-2)];
+    if (perWf && u.pathname.includes("/actions/workflows/")) {
+      if (perWf.delay) await new Promise((r) => setTimeout(r, perWf.delay));
+      return new Response("{}", { status: perWf.status, headers: perWf.headers || {} });
+    }
     if (answers.workflowListStatus && u.pathname.includes("/actions/workflows/")) {
       return new Response("{}", { status: answers.workflowListStatus, headers: answers.listHeaders });
     }
@@ -325,6 +330,22 @@ test("a cooldown runs from GitHub's answer, not from the tick's start", async ()
   const early = await tick(at("2026-12-01T14:10:00Z"), ENV, store, clock + 119 * 1000);
   assert.equal(early.reads, 0);
   assert.equal(posts().length, 1);
+});
+
+test("a rate limit arriving after another failure still sets the cooldown", async () => {
+  // Codex S-15: a 502 won Promise.all, so the 429 that came 20 ms later was never recorded
+  answers.listByWorkflow = {
+    "refresh-data.yml": { status: 502 },
+    "intraday-refresh.yml": { status: 429, headers: { "retry-after": "600" }, delay: 20 },
+  };
+  await assert.rejects(run("2026-12-01T14:05:00Z"), /HTTP 502/);
+  assert.equal(store.get("cooldown").until, Date.parse("2026-12-01T14:15:00Z"));
+  answers.listByWorkflow = null;
+  const next = await run("2026-12-01T14:10:00Z");
+  assert.equal(next.reads, 0);
+  assert.equal(posts().length, 0);
+  const afterFailure = gets().length;
+  assert.ok(afterFailure <= 3, gets().map((c) => c.url).join("\n")); // no read started after the 502
 });
 
 test("no request goes out after a rate-limited answer", async () => {

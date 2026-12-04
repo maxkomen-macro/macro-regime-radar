@@ -73,13 +73,17 @@ export function rateLimitWait(res, nowMs, strikes) {
 /**
  * GitHub's REST API as this tick uses it. The first rate-limited answer halts the
  * client: requests still in flight are aborted and every later call fails at once
- * without reaching GitHub (reviewer P2: the status reads went on after a 429).
+ * without reaching GitHub (reviewer P2: the status reads went on after a 429), and
+ * `onLimited` records the wait the moment the answer arrives. After any other
+ * failure no new request is sent, and `settle()` waits for those in flight, so a
+ * 429 that arrives after a 502 still sets the cooldown (Codex S-15).
  */
-function client(env, clock, strikes) {
+function client(env, clock, strikes, onLimited = () => {}) {
   const stop = new AbortController();
+  const pending = new Set();
   let halted = null;
-  async function call(what, url, init = {}) {
-    if (halted) throw halted;
+  let closed = null;
+  async function send(what, url, init) {
     let res;
     try {
       res = await fetch(url, { ...init, headers: { ...headers(env), ...(init.headers || {}) },
@@ -94,6 +98,7 @@ function client(env, clock, strikes) {
     const wait = rateLimitWait(res, at, strikes);
     if (wait !== null) {
       halted = new RateLimited(what, res.status, wait, at);
+      onLimited(halted);
       stop.abort(halted);
       throw halted;
     }
@@ -101,7 +106,20 @@ function client(env, clock, strikes) {
     err.status = res.status;
     throw err;
   }
+  function call(what, url, init = {}) {
+    if (halted) return Promise.reject(halted);
+    if (closed) return Promise.reject(closed);
+    const p = send(what, url, init).catch((err) => { closed = closed || err; throw err; });
+    pending.add(p);
+    p.then(() => pending.delete(p), () => pending.delete(p));
+    return p;
+  }
   return {
+    halted: () => halted,
+    /** Waits until no request of this tick is in flight (each is bounded by its timeout). */
+    async settle() {
+      while (pending.size) await Promise.allSettled([...pending]);
+    },
     async get(path) {
       return (await call(`GET ${path.split("?")[0]}`, `${API}/repos/${env.GITHUB_REPO}${path}`)).json();
     },
@@ -266,7 +284,12 @@ export async function tick(now, env, store = memoryStore(), clock = now.getTime(
   store.put("lease", { owner, until: nowMs + LEASE_MS }); // no await between the check and this write
 
   let reads = 0;
-  const gh = client(env, clockNow, cooldown.strikes);
+  // A rate limit is recorded when its answer arrives, and never shortens a wait already
+  // recorded, whoever wrote it.
+  const gh = client(env, clockNow, cooldown.strikes, (limit) => {
+    const prev = store.get("cooldown") || { until: 0, strikes: 0 };
+    store.put("cooldown", { until: Math.max(prev.until, limit.until), strikes: Math.max(prev.strikes, cooldown.strikes) + 1 });
+  });
   const counted = { get: async (p) => { reads += 1; return gh.get(p); }, dispatch: gh.dispatch };
   try {
     const slotKey = due.slot ? due.slot.toISOString() : null;
@@ -322,13 +345,10 @@ export async function tick(now, env, store = memoryStore(), clock = now.getTime(
     }
     // Only the lease holder clears the cooldown: a tick that outlived its lease must not
     // erase a wait its successor was given (Codex S-14).
-    if (store.get("lease")?.owner === owner) store.put("cooldown", { until: 0, strikes: 0 });
+    if (store.get("lease")?.owner === owner && !gh.halted()) store.put("cooldown", { until: 0, strikes: 0 });
     return finish(plan, env, { full, reads });
   } catch (err) {
-    if (err instanceof RateLimited) { // never shortens a wait already recorded, whoever wrote it
-      const prev = store.get("cooldown") || { until: 0, strikes: 0 };
-      store.put("cooldown", { until: Math.max(prev.until, err.until), strikes: Math.max(prev.strikes, cooldown.strikes) + 1 });
-    }
+    await gh.settle(); // a rate limit still in flight is recorded before the tick ends
     throw err;
   } finally {
     // Released only by its holder: a tick that outlived its lease never clears its successor's.
