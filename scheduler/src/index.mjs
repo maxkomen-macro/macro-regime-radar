@@ -83,15 +83,17 @@ export function rateLimitWait(res, nowMs, strikes) {
  * client: requests still in flight are aborted and every later call fails at once
  * without reaching GitHub (reviewer P2: the status reads went on after a 429), and
  * `onLimited` records the wait the moment the answer arrives. After any other
- * failure no new request is sent, and `settle()` waits for those in flight, so a
- * 429 that arrives after a 502 still sets the cooldown (Codex S-15).
+ * failure (a body that fails to arrive or parse included, or the tick's own error
+ * through `close`) no new request is sent, and `settle()` waits for those in flight,
+ * bodies included, so a 429 that arrives after a 502 still sets the cooldown (Codex
+ * S-15) and no read outlives the tick (S-19).
  */
 function client(env, clock, strikes, onLimited = () => {}, waitUntil = () => 0) {
   const stop = new AbortController();
   const pending = new Set();
   let halted = null;
   let closed = null;
-  async function send(what, url, init) {
+  async function send(what, url, init, read) {
     let res;
     try {
       res = await fetch(url, { ...init, headers: { ...headers(env), ...(init.headers || {}) },
@@ -102,7 +104,15 @@ function client(env, clock, strikes, onLimited = () => {}, waitUntil = () => 0) 
     }
     if (res.ok) {
       if (halted) throw halted;
-      return res;
+      // The body is read inside the request, so a body that fails to arrive or parse
+      // closes the client like any other failure, and settle() waits for the whole read
+      // (Codex S-19: a parse failure ended the tick while another body was still coming).
+      try {
+        return await read(res);
+      } catch (err) {
+        if (halted) throw halted;
+        throw err;
+      }
     }
     // Every rate-limited answer is recorded, even one that lands after the first: two
     // answers in flight together can ask for different waits, and the longer one must
@@ -123,35 +133,36 @@ function client(env, clock, strikes, onLimited = () => {}, waitUntil = () => 0) 
     err.status = res.status;
     throw err;
   }
-  function call(what, url, init = {}) {
+  function call(what, url, init = {}, read = (res) => res) {
     if (halted) return Promise.reject(halted);
     if (closed) return Promise.reject(closed);
     // The shared cooldown is read before every request, the dispatch included: another
     // tick may have been rate-limited since this one started.
     const until = waitUntil();
     if (until > clock()) { closed = new CoolingDown(until); return Promise.reject(closed); }
-    const p = send(what, url, init).catch((err) => { closed = closed || err; throw err; });
+    const p = send(what, url, init, read).catch((err) => { closed = closed || err; throw err; });
     pending.add(p);
     p.then(() => pending.delete(p), () => pending.delete(p));
     return p;
   }
   return {
     halted: () => halted,
+    /** No request is sent after this; one in flight still finishes and is recorded. */
+    close(err) { closed = closed || err; },
     /** Waits until no request of this tick is in flight (each is bounded by its timeout). */
     async settle() {
       while (pending.size) await Promise.allSettled([...pending]);
     },
     async get(path) {
-      return (await call(`GET ${path.split("?")[0]}`, `${API}/repos/${env.GITHUB_REPO}${path}`)).json();
+      return call(`GET ${path.split("?")[0]}`, `${API}/repos/${env.GITHUB_REPO}${path}`, {}, (res) => res.json());
     },
     /** Starts the run; returns its id when GitHub names it (return_run_details), else null. */
     async dispatch(workflow, inputs) {
-      const res = await call(`dispatch of ${workflow}`, `${API}/repos/${env.GITHUB_REPO}/actions/workflows/${workflow}/dispatches`, {
+      // An unreadable answer to an accepted dispatch still means the run started: its id is unknown.
+      const body = await call(`dispatch of ${workflow}`, `${API}/repos/${env.GITHUB_REPO}/actions/workflows/${workflow}/dispatches`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ref: "main", inputs, return_run_details: true }),
-      });
-      if (res.status !== 200) return null;
-      const body = await res.json().catch(() => null);
+      }, (res) => (res.status === 200 ? res.json().catch(() => null) : null));
       return Number.isInteger(body?.workflow_run_id) ? body.workflow_run_id : null;
     },
   };
@@ -377,6 +388,7 @@ export async function tick(now, env, store = memoryStore(), clock = now.getTime(
     if (store.get("lease")?.owner === owner && !gh.halted() && unchanged) store.put("cooldown", { until: 0, strikes: 0 });
     return finish(plan, env, { full, reads });
   } catch (err) {
+    gh.close(err); // whatever failed, this tick sends nothing more
     await gh.settle(); // a rate limit still in flight is recorded before the tick ends
     if (err instanceof CoolingDown) return finish(skipAll(t, due, err.message), env, { reads });
     throw err;

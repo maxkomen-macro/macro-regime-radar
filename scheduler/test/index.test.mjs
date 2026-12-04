@@ -33,6 +33,10 @@ beforeEach(() => {
       return new Response("{}", { status: answers.workflowListStatus, headers: answers.listHeaders });
     }
     if (answers.onStatusRead && u.pathname.endsWith("/actions/runs")) await answers.onStatusRead(init.signal);
+    if (answers.onStatusResponse && u.pathname.endsWith("/actions/runs")) {
+      const r = answers.onStatusResponse(u.searchParams.get("status"));
+      if (r) return r;
+    }
     const jobsPath = u.pathname.match(/\/actions\/runs\/(\d+)\/attempts\/(\d+)\/jobs$/);
     if (jobsPath) return Response.json({ jobs: answers.jobs[`${jobsPath[1]}:${jobsPath[2]}`] ?? answers.jobs[jobsPath[1]] ?? [] });
     const view = (r) => ({ id: r.id ?? 1, head_branch: r.branch ?? "main", path: `.github/workflows/${r.wf}`, event: r.event ?? "schedule",
@@ -431,6 +435,32 @@ test("the longest wait wins when several rate-limited answers arrive together", 
   assert.equal(next.reads, 0);
   assert.equal(gets().length, before);
   assert.equal(posts().length, 0);
+});
+
+test("a body that fails to parse ends the tick only after every read in flight, and nothing is sent after", async () => {
+  // Codex S-19: the tick released its lease while a status read's body was still coming,
+  // and the scan went on sending requests after the tick had ended
+  answers.onList = (wf) => (wf === "refresh-data.yml" ? new Response("not json", { status: 200 }) : undefined);
+  let release;
+  answers.onStatusResponse = (status) => {
+    if (status !== "requested") return null;
+    const body = new ReadableStream({ start(c) {
+      release = () => { c.enqueue(new TextEncoder().encode('{"total_count":0,"workflow_runs":[]}')); c.close(); };
+    } });
+    return new Response(body, { status: 200, headers: { "content-type": "application/json" } });
+  };
+  let done = false;
+  const ticking = run("2026-12-01T14:05:00Z").then(() => { done = true; }, (err) => { done = true; return err; });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(done, false); // still waiting for the status read's body
+  assert.ok(store.get("lease")); // and still holding its lease
+  release();
+  const err = await ticking;
+  assert.match(String(err), /JSON|Unexpected/);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(gets().length, 3, gets().map((c) => c.url).join("\n")); // two listings and the one status read
+  assert.equal(posts().length, 0);
+  assert.equal(store.get("lease"), null);
 });
 
 test("no request goes out after a rate-limited answer", async () => {
