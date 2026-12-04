@@ -272,6 +272,8 @@
    "curve_3m": "2025-08",
    "ebp": "2026-05"
   },
+  "fallback": false,
+  "fallback_reason": null,
   "band": "elevated",
   "band_edges": [
    0.1,

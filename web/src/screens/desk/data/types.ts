@@ -225,6 +225,9 @@ export interface RecessionScore {
   score: number | null;
   probability_month?: string;
   inputs_through?: string;
+  /** Whether the all-FRED version serves (the premium missing, broken or late), and why; an older API omits both. */
+  fallback?: boolean | null;
+  fallback_reason?: string | null;
   band?: RecessionBand;
   band_edges?: [number, number] | null;
   freq?: string;

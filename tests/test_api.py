@@ -561,6 +561,8 @@ def test_api_recession_scenario_reproduces_baseline():
     assert body["label"] in {"Low Risk", "Elevated", "High Risk"}
     assert abs(body["probability"] - metrics["recession_prob"]) <= 0.05 + 1e-9  # rounded to one place
     assert body["delta_pp"] is not None and abs(body["delta_pp"]) <= 0.1 and body["ignored_fields"] is None
+    # outside review (2026-12-04): the answer names the fit that scored it, the headline's own
+    assert body["fit_id"] and body["fit_id"] == metrics["model"]["fit_id"]
     # moving the curve changes the answer
     steep = client.post("/api/recession/scenario", json={"inputs": {**inputs, "curve_3m": inputs["curve_3m"] + 2.0}}).json()
     assert steep["probability"] != body["probability"]
@@ -575,6 +577,7 @@ def test_api_recession_scenario_reproduces_baseline():
     assert old.status_code == 200
     ob = old.json()
     assert ob["ignored_fields"] == list(legacy) and ob["delta_pp"] == 0.0
+    assert ob["fit_id"] == metrics["model"]["fit_id"]
     assert abs(ob["probability"] - metrics["recession_prob"]) <= 0.05 + 1e-9
     assert client.post("/api/recession/scenario", json={**legacy, "unemployment": 55}).status_code == 422
 

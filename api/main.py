@@ -1038,6 +1038,9 @@ class RecessionScenarioResult(BaseModel):
     delta_pp: float | None  # probability − baseline, percentage points
     # Fields of the body the served model does not read (the older five-field body); None otherwise.
     ignored_fields: list[str] | None = None
+    # The fit that scored it, the same id /api/recession/probability's model block carries (outside review,
+    # 2026-12-04): a client keeps a scenario answer only for the fit its headline came from.
+    fit_id: str | None = None
 
 
 # ── Response models: LBO ─────────────────────────────────────────────────────
@@ -1569,18 +1572,20 @@ def api_recession_scenario(req: RecessionScenarioRequest) -> RecessionScenarioRe
     /api/recession/probability. `inputs` must name exactly the served model's
     feature keys (422 otherwise); the older five-field body scores the
     baseline and lists its fields as ignored."""
-    from api.recession_cache import peek_baseline_prob, score_recession_scenario, served_feature_keys
+    from api.recession_cache import peek_baseline_prob, score_recession_scenario, served_feature_keys, served_fit_id
 
     keys = _guarded(served_feature_keys)
     if keys is None:
         raise HTTPException(status_code=404, detail="Recession model has no data.")
     # Peek, never retrain: the baseline comes from the same generation as the
     # model (the request is pinned to one), so the delta never straddles two.
+    # Both come from the one fit the generation's `recession` item made, so a
+    # model without a headline never answers (outside review, 2026-12-04).
     baseline = peek_baseline_prob()
+    if baseline is None:
+        raise HTTPException(status_code=404, detail="Recession model has no data.")
     ignored: list[str] | None = None
     if req.inputs is None:
-        if baseline is None:
-            raise HTTPException(status_code=404, detail="Recession model has no data.")
         prob, ignored = float(baseline), list(LEGACY_SCENARIO_FIELDS)
     else:
         missing = [k for k in keys if k not in req.inputs]
@@ -1599,8 +1604,9 @@ def api_recession_scenario(req: RecessionScenarioRequest) -> RecessionScenarioRe
         label=label,
         color=color,
         baseline_prob=baseline,
-        delta_pp=round(prob - baseline, 1) if baseline is not None else None,
+        delta_pp=round(prob - baseline, 1),
         ignored_fields=ignored,
+        fit_id=_guarded(served_fit_id),
     )
 
 

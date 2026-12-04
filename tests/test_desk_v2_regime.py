@@ -149,7 +149,7 @@ def test_a_recession_block_that_fails_leaves_the_rows_served(tmp_path, install_w
     block and /overview's recession tile both read awaiting (S-27)."""
     from src.analytics import recession
 
-    def broken():
+    def broken(*_args):
         raise RuntimeError("the provenance could not be built")
 
     monkeypatch.setattr(recession, "recession_provenance", broken)

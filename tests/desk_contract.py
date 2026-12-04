@@ -143,6 +143,8 @@ LEDGER_ROW = obj(
 # §12.6 recession.data; /overview's tile is the same object minus five fields.
 RECESSION_TILE_FIELDS = dict(
     score=FRAC, probability_month=MONTH, inputs_through=MONTH,
+    # outside review (2026-12-04): whether the all-FRED version serves, and the served reason when it does
+    fallback=BOOL, fallback_reason=null(STR),
     band=E("low", "elevated", "high_risk"), band_edges=BAND_EDGES_RECESSION,
     freq=Const("monthly"), source=RECESSION_SOURCE,
 )

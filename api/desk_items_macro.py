@@ -382,7 +382,9 @@ def recession_block(ctx: dict) -> dict:
         raise absent()
     from src.analytics.recession import recession_provenance
 
-    prov = recession_provenance()
+    # The generation's own fit (the `recession` item's), so the tile's months and model are the
+    # headline's; a context without one (a direct call) selects for itself.
+    prov = recession_provenance(ctx["recession_fit"]) if "recession_fit" in ctx else recession_provenance()
     if prov is None or prov["training"] is None:
         raise absent()
     points = rec.get("recession_prob_series") or []
@@ -406,6 +408,10 @@ def recession_block(ctx: dict) -> dict:
         "probability_month": month,
         "inputs_through": prov["inputs_through"],
         "feature_months": prov["feature_months"],
+        # Which version serves (outside review, 2026-12-04): the all-FRED version, when the premium is
+        # missing, broken or late, and why, as /api/recession/probability's model block says.
+        "fallback": bool(prov.get("fallback", False)),
+        "fallback_reason": prov.get("fallback_reason"),
         "band": recession_band(score),
         "band_edges": list(RECESSION_BAND_EDGES),
         "year_ago": year_ago,

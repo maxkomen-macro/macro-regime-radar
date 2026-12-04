@@ -5,7 +5,8 @@ in-process on every call (there is no model artifact on disk). Since
 fix/prelaunch-1 the background worker (api/worker.py) does that once per
 database generation, off the request path: the "recession" item holds the
 metrics converted here to JSON-serializable point lists, and the
-"recession_model" item the fitted model the sensitivity POST scores against.
+"recession_model" item the fitted model the sensitivity POST scores against:
+the same fit the metrics were scored with (one selection, one month).
 Both are rebuilt whenever the database file key moves (B-H1), replacing the
 15-minute TTL caches that outlived a swap.
 
@@ -87,6 +88,13 @@ def score_recession_scenario(inputs: dict[str, float]) -> float | None:
     if fitted is None:
         return None
     return score_inputs(fitted, inputs)
+
+
+def served_fit_id() -> str | None:
+    """The id of the generation's fit (FittedModel.fit_id), the one
+    /api/recession/probability's model block carries; None without a model."""
+    fitted = _get_cached_model()
+    return None if fitted is None else fitted.fit_id
 
 
 def served_feature_keys() -> list[str] | None:

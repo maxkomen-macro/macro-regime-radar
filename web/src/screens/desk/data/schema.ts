@@ -230,7 +230,7 @@ const regimeTrend = o({ label: "s!", print: "s", growth: "s", inflation: "s", mo
 const BANDS = ["low", "elevated", "high_risk"] as const;
 const TREND_STATES = ["above_both", "below_both", "mixed", "unavailable"] as const;
 const FRESH_STATES = ["current", "stale", "missing"] as const;
-const recessionScore = { score: "n", probability_month: "s", inputs_through: "s", band: e(BANDS), band_edges: t(["n!", "n!"], { nul: true }), freq: "s", source: "s" } as const;
+const recessionScore = { score: "n", probability_month: "s", inputs_through: "s", fallback: "b?", fallback_reason: "s?", band: e(BANDS), band_edges: t(["n!", "n!"], { nul: true }), freq: "s", source: "s" } as const;
 const nextPrint = o(
   {
     release_date: "s?",

@@ -37,6 +37,8 @@ every generation.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import sqlite3
 from dataclasses import dataclass, field
@@ -62,9 +64,14 @@ NYFED_INTERCEPT, NYFED_SLOPE = -0.5333, -0.6330  # the NY Fed's published probit
 EXTEND_MONTHS = 18                             # target months scored past the newest stored input
 HELDOUT_PAD_MONTHS = 24
 HELDOUT_BLOCK_YEARS = 5
-HELDOUT_METHOD = ("Each recession hidden in turn with 24 months either side and the model refitted without them "
+# Outside review (2026-12-04): a retrospective cross-validation on today's stored data, never a real-time
+# record. The stored history carries later revisions (the Board revises the whole premium series) and no
+# past copy of the store is archived, so a forward-only replay would not be real-time either.
+HELDOUT_METHOD = ("Retrospective cross-validation on today's stored data, not a real-time track record: each "
+                  "recession hidden in turn with 24 months either side and the model refitted without them "
                   "(recessions whose windows overlap hidden together); the remaining months scored in five-year "
-                  "blocks, each refitted without its block.")
+                  "blocks, each refitted without its block. The stored history includes later revisions, so "
+                  "real-time accuracy may be lower.")
 
 # Every input the served models read: its label, lag, unit, source, the stored
 # series it is built from, the first month the training sample needs from it,
@@ -119,8 +126,11 @@ def _load_raw(series_id: str, conn: sqlite3.Connection, scale: float = 1.0) -> p
         return pd.Series(dtype=float)
     df = pd.DataFrame(rows, columns=["date", "value"])
     df = df.assign(date=pd.to_datetime(df["date"]))
-    df = df.set_index("date")["value"].astype(float) * scale
-    return df
+    # A stored value that is not a number (text in a row) reads as a blank, never raises: the model's
+    # checks then name the gap, and a broken premium falls back to the all-FRED version instead of
+    # leaving no model at all (outside review, 2026-12-04).
+    values = pd.to_numeric(df.set_index("date")["value"], errors="coerce").astype(float)
+    return values * scale
 
 
 def _to_monthly(s: pd.Series) -> pd.Series:
@@ -267,6 +277,26 @@ class FittedModel:
     def features(self) -> list[str]:
         return list(MODELS[self.model_id]["features"])
 
+    @property
+    def fit_id(self) -> str:
+        """Names this fit: the model, its features, the fitted scaler and
+        coefficients, the training sample and the newest scored month. Every
+        surface that reads this generation's fit (the headline, the scenario
+        scorer, the Desk) carries it, so a client can tell two fits apart even
+        when their headlines round alike."""
+        sel = self.sel
+        parts = {
+            "model": self.model_id,
+            "features": self.features,
+            "mean": [repr(float(v)) for v in self.scaler.mean_],
+            "scale": [repr(float(v)) for v in self.scaler.scale_],
+            "coef": [repr(float(v)) for v in self.clf.coef_[0]],
+            "intercept": repr(float(self.clf.intercept_[0])),
+            "training": [_month(sel.training.index[0]), _month(sel.training.index[-1]), int(len(sel.training))],
+            "target": _month(sel.scoring.index[-1]),
+        }
+        return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
+
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         """Recession probability, 0–1, for rows of the model's features (by name)."""
         p = self.clf.predict_proba(self.scaler.transform(X[self.features].to_numpy(dtype=float)))
@@ -377,8 +407,9 @@ def nyfed_probability(curve_3m_lagged: pd.Series | float) -> pd.Series | float:
 # ── Public: train model (the worker's "recession_model" item) ────────────────
 
 def train_recession_model() -> FittedModel | None:
-    """The served fit, for the sensitivity POST: the same selection, data and
-    fit as get_recession_metrics on the same database. None without a model."""
+    """A fit on its own selection, for a caller outside the API worker (the
+    worker's "recession_model" item is the fit its "recession" item scored
+    with, get_recession_metrics(with_model=True)). None without a model."""
     try:
         conn = _get_conn()
         try:
@@ -455,6 +486,7 @@ def _model_block(fitted: FittedModel, target: pd.Timestamp, heldout: dict | None
         })
     return {
         "id": fitted.model_id,
+        "fit_id": fitted.fit_id,
         "name": MODELS[fitted.model_id]["name"],
         "fallback": fitted.model_id != PRIMARY,
         "fallback_reason": sel.reason if fitted.model_id != PRIMARY else None,
@@ -468,13 +500,18 @@ def _model_block(fitted: FittedModel, target: pd.Timestamp, heldout: dict | None
 
 # ── Public: get metrics (the worker's "recession" item) ──────────────────────
 
-def get_recession_metrics() -> dict:
+def get_recession_metrics(*, with_model: bool = False):
     """
     Compute all recession risk metrics.
     Returns a dict of serializable values (floats, strings, pd.Series).
-    Does NOT return model or scaler objects.
+    With `with_model`, returns (metrics, FittedModel | None) from the one
+    selection and fit: the API worker's "recession" item keeps both, so the
+    headline, the scenario scorer, the Desk's provenance and the assistant
+    read one fit for one month (outside review, 2026-12-04: two fits in one
+    generation could straddle a month turn and serve two models).
     """
-    return _metrics_and_fit()[0]
+    metrics, fitted = _metrics_and_fit()
+    return (metrics, fitted) if with_model else metrics
 
 
 def get_recession_metrics_and_model() -> tuple[dict, FittedModel | None]:
@@ -599,7 +636,10 @@ def _metrics_and_fit() -> tuple[dict, FittedModel | None]:
     }, fitted
 
 
-def recession_provenance() -> dict | None:
+_OWN_SELECTION = object()
+
+
+def recession_provenance(fitted=_OWN_SELECTION) -> dict | None:
     """Which months the model's latest score is for and was built from
     (desk/frame-3-api, plan N5), by the model's own selection: the scoring rows
     (every target month from SAMPLE_START whose inputs are stored) and the
@@ -607,12 +647,23 @@ def recession_provenance() -> dict | None:
     scoring row's month; `feature_months` each input's month for it (its own
     lag before); `inputs_through` the newest of those. None when no model can
     be fitted. `scoring_index` is the scoring rows' dates, which equal the
-    served `recession_prob_series` (a test pins it)."""
-    conn = _get_conn()
-    try:
-        sel = _select(conn)
-    finally:
-        conn.close()  # on every path (verifier V-54)
+    served `recession_prob_series` (a test pins it).
+
+    Given `fitted` (the generation's fit, or None when it has none), the
+    provenance is that fit's own selection, never a second read of the store
+    or the clock; called bare, it selects for itself (a caller outside the
+    API worker)."""
+    if fitted is _OWN_SELECTION:
+        conn = _get_conn()
+        try:
+            sel = _select(conn)
+        finally:
+            conn.close()  # on every path (verifier V-54)
+        fit_id = None
+    elif fitted is None:
+        return None
+    else:
+        sel, fit_id = fitted.sel, fitted.fit_id
     if sel.model_id is None or sel.scoring.empty:
         return None
     last = sel.scoring.index[-1]
@@ -622,6 +673,9 @@ def recession_provenance() -> dict | None:
         "inputs_through": max(months.values()),
         "feature_months": months,
         "model_id": sel.model_id,
+        "fit_id": fit_id,
+        "fallback": sel.model_id != PRIMARY,
+        "fallback_reason": sel.reason if sel.model_id != PRIMARY else None,
         "training": {"start": _month(sel.training.index[0]), "end": _month(sel.training.index[-1])},
         "scoring_index": [d.strftime("%Y-%m-%d") for d in _month_end(sel.scoring.index)],
     }

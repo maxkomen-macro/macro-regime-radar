@@ -149,7 +149,7 @@ function staggered(r: RecessionTile): boolean {
 
 /** The recession tile's sub-line (desk/pdf-polish item 2d, D6): "<band> · scored for <probability_month> · inputs from <inputs_through>". */
 export function recessionWords(r: RecessionTile): string {
-  return [bandWord(r.band) || null, basedOn(r) || null].filter(Boolean).join(" · ");
+  return [bandWord(r.band) || null, basedOn(r) || null, r.fallback ? "all-FRED version" : null].filter(Boolean).join(" · ");
 }
 
 /** The hover on the tile's vintage, "scored for <month> · inputs from <month>" (item 2d, D6), both months and the gap read from the served answer, never
@@ -178,6 +178,8 @@ function RecessionSub({ r }: { r: RecessionTile }) {
       {band}
       {band && based ? " · " : null}
       {based ? lag ? <Term def={lag}>{based}</Term> : based : null}
+      {/* Which version serves (outside review, 2026-12-04), its served reason on hover. */}
+      {r.fallback ? <>{band || based ? " · " : null}{r.fallback_reason ? <Term def={r.fallback_reason}>all-FRED version</Term> : "all-FRED version"}</> : null}
     </>
   );
 }

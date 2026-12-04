@@ -263,6 +263,9 @@ def test_three_months_behind_still_serves_the_premium(db, monkeypatch):
     ("DELETE FROM raw_series WHERE series_id = 'EBP'", (), "is not stored"),
     ("DELETE FROM raw_series WHERE series_id = 'EBP' AND date = ?", ("1990-05-01",), "missing 1 month"),
     ("DELETE FROM raw_series WHERE series_id = 'EBP' AND date < ?", ("1974-01-01",), "starts Jan 1974"),
+    # Outside review (2026-12-04): a stored value that is not a number once raised before selection, and the
+    # model served nothing at all; it now reads as a gap, and the all-FRED version serves.
+    ("UPDATE raw_series SET value = 'n/a' WHERE series_id = 'EBP' AND date = ?", ("1990-05-01",), "missing 1 month"),
 ])
 def test_each_premium_problem_serves_the_fallback_with_its_reason(db, monkeypatch, sql, args, words):
     freeze(monkeypatch, "2026-09-15")
@@ -547,3 +550,81 @@ def test_the_streamlit_tab_context_names_the_scored_month():
     assert "recession_probability_12m" not in src
     assert '"recession_probability_pct": m.get("recession_prob")' in src
     assert '"probability_month":         m.get("probability_month")' in src
+
+
+# ── One fit per generation (outside review, 2026-12-04) ──────────────────────
+
+def _turning_clock(monkeypatch, first: str, then: str) -> None:
+    """A clock that reads `first` once and `then` on every later call: the month turns between two reads."""
+    calls = {"n": 0}
+
+    def today() -> date:
+        calls["n"] += 1
+        return date.fromisoformat(first if calls["n"] == 1 else then)
+
+    monkeypatch.setattr(rec, "_today", today)
+
+
+def test_the_generations_headline_scorer_and_desk_read_one_fit_across_a_month_turn(db, monkeypatch):
+    """The worker's recession items once fitted twice: the headline in September (the premium three months
+    behind, so the premium model) and the scenario scorer in October (four behind, so the all-FRED version),
+    in one generation. Every item now reads the one fit the `recession` item made."""
+    from api import analytics_cache, desk_items_macro
+
+    _turning_clock(monkeypatch, "2026-09-30", "2026-10-01")
+    ctx: dict = {}
+    ctx["recession"] = analytics_cache._recession(ctx)
+    fitted = analytics_cache._recession_model(ctx)
+    head = ctx["recession"]["model"]
+    assert head["id"] == "curve_ebp" and head["fallback"] is False
+    assert fitted is not None and fitted.model_id == head["id"] and fitted.fit_id == head["fit_id"]
+    assert rec.score_inputs(fitted, ctx["recession"]["current_inputs"]) == pytest.approx(ctx["recession"]["recession_prob"])
+    desk = desk_items_macro.recession_block(ctx)
+    assert desk["probability_month"] == ctx["recession"]["probability_month"]
+    assert desk["feature_months"] == ctx["recession"]["current_input_months"]
+    assert desk["fallback"] is False and desk["fallback_reason"] is None
+    # the assistant's view reads the same metrics
+    view = analytics_cache._assistant_recession(ctx)
+    assert view["probability_pct"] == pytest.approx(ctx["recession"]["recession_prob"])
+    # a second, independent fit now reads October and serves the all-FRED version: the items never did
+    assert rec.train_recession_model().model_id == "curve_baa"
+
+
+def test_the_desk_names_the_fallback_and_its_reason(db, monkeypatch):
+    from api import analytics_cache, desk_items_macro
+
+    freeze(monkeypatch, "2027-01-10")              # premium seven months behind
+    ctx: dict = {}
+    ctx["recession"] = analytics_cache._recession(ctx)
+    desk = desk_items_macro.recession_block(ctx)
+    assert desk["fallback"] is True
+    assert desk["fallback_reason"] == ctx["recession"]["model"]["fallback_reason"]
+    assert "all-FRED version" in desk["fallback_reason"]
+
+
+def test_without_a_fit_the_scorer_and_desk_serve_nothing(db, monkeypatch):
+    from api import analytics_cache, desk_items_macro
+
+    freeze(monkeypatch, "2026-09-15")
+    edit(db, "DELETE FROM raw_series WHERE series_id = 'TB3MS'")
+    ctx: dict = {}
+    ctx["recession"] = analytics_cache._recession(ctx)
+    assert analytics_cache._recession_model(ctx) is None
+    assert rec.recession_provenance(ctx["recession_fit"]) is None
+    with pytest.raises(Exception):
+        desk_items_macro.recession_block(ctx)
+    with pytest.raises(RuntimeError):
+        analytics_cache._recession_model({})        # never a fit of its own
+
+
+def test_the_fit_id_names_one_fit(db, monkeypatch):
+    freeze(monkeypatch, "2026-09-15")
+    a = rec.train_recession_model()
+    b = rec.train_recession_model()
+    assert a.fit_id == b.fit_id and len(a.fit_id) == 16      # the same data and month: the same id
+    freeze(monkeypatch, "2026-10-01")
+    c = rec.train_recession_model()
+    assert c.model_id == "curve_baa" and c.fit_id != a.fit_id
+    freeze(monkeypatch, "2026-09-15")
+    edit(db, "UPDATE raw_series SET value = value + 0.5 WHERE series_id = 'GS10' AND date = ?", "2000-01-01")
+    assert rec.train_recession_model().fit_id != a.fit_id    # another fit on changed data
