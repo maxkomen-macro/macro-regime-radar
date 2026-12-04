@@ -66,11 +66,12 @@ def test_a_short_extension_is_reported_and_never_topped_up():
 # ── I-10: the Phase 3b freeze ────────────────────────────────────────────────────────────────────────────────────
 
 # the dev counts of section G's fixed plan (DR-AM9-19): E-vol and G6-long's base and dividend prefix are filled,
-# and the distinct dividend-bearing controls run are the longer of the two prefixes of one ordered list
+# and the distinct dividend-bearing controls run are the longer of the two prefixes of one ordered list. The supply
+# counts are the dev stream's own (CR2-AM9-1); the scored counts are invented.
 DEV = {"G5": {"draws": 500, "dividend_bearing": 231, "scored": 200},
-       "E-vol": {"proposals": 20000, "kept": 3572, "kept_with_dividends": 546, "base_run": 388, "base_dividend": 60,
+       "E-vol": {"proposals": 20000, "kept": 3572, "kept_with_dividends": 546, "base_run": 388, "base_dividend": 52,
                  "prefix_run": 375, "dividend_run": 375, "scored_vega": 380, "scored_dividend": 370},
-       "G6": {"draws": 2000, "dividend_bearing": 1357, "base_run": 375, "base_dividend": 250, "prefix_run": 375,
+       "G6": {"draws": 2000, "dividend_bearing": 1357, "base_run": 375, "base_dividend": 252, "prefix_run": 375,
               "dividend_run": 375, "scored_fd": 360, "scored_q": 352}}
 
 
@@ -90,9 +91,9 @@ def test_the_sizes_are_section_g_s_integer_formulas():
 
 def test_no_size_falls_below_phase_3_s():
     rich = json.loads(json.dumps(DEV))
-    rich["G5"].update(dividend_bearing=500, scored=500)
+    rich["G5"].update(scored=231)                                     # every rate 1 (supply is the stream's)
     rich["E-vol"].update(scored_vega=388, scored_dividend=375)
-    rich["G6"].update(dividend_bearing=2000, scored_fd=375, scored_q=375)
+    rich["G6"].update(scored_fd=375, scored_q=375)
     got = B.sizes(rich)
     assert got["G5-extreme-vol"] >= 900 and got["E-vol"]["proposals"] >= 27473
     assert got["E-vol"]["base"] >= 388 and got["E-vol"]["dividend"] >= 375 and got["G6-long"]["dividend"] >= 375
@@ -262,3 +263,42 @@ def test_the_runner_s_guard_refuses_a_changed_population_size(monkeypatch):
     fr["held_out"]["sizes"]["G2-dividends"] = 1
     with pytest.raises(SystemExit, match="Phase 3b freeze is refused"):
         H.guard(fr)
+
+
+# ── code review CR2-AM9-1: the supply counts are the dev stream's, never merely consistent ────────────────────────
+
+def test_the_supply_counts_are_read_from_the_dev_stream():
+    want = B.stream_counts()
+    assert want == {"G5": {"dividend_bearing": 231}, "E-vol": {"kept": 3572, "kept_with_dividends": 546,
+                                                                "base_dividend": 52},
+                    "G6": {"dividend_bearing": 1357, "base_dividend": 252}}
+    for g, counts in want.items():
+        for k, v in counts.items():
+            assert DEV[g][k] == v
+
+
+@pytest.mark.parametrize("edits", [
+    {"G6.dividend_bearing": 2000, "G6.base_dividend": 0},                # the review's reproduction: impossible
+    {"G6.dividend_bearing": 1358},
+    {"G6.base_dividend": 251},
+    {"G5.dividend_bearing": 230},
+    {"E-vol.base_dividend": 53},
+])
+def test_supply_counts_other_than_the_dev_stream_s_refuse(edits):
+    with pytest.raises(B.Refused, match="dev stream"):
+        B.sizes(_dev(**edits))
+
+
+# ── code review CR2-AM9-2: the guard requires a Phase 3b freeze; dropping the section is no way around it ─────────
+
+def test_the_guard_refuses_a_freeze_without_its_phase_3b_section(monkeypatch):
+    assert H.REQUIRE_PHASE3B is True
+    fr = B.build(PHASE3, DEV, 777, 200.0)
+    monkeypatch.setattr(H, "git_state", lambda: {"head": "x", "tracked_changes": ""})
+    H.guard(fr)
+    fr.pop("phase3b")
+    fr["held_out"]["sizes"]["G2-dividends"] = 1                           # the review's reproduction
+    with pytest.raises(SystemExit, match="not a Phase 3b freeze"):
+        H.guard(fr)
+    with pytest.raises(SystemExit):
+        H.guard(PHASE3)                                                   # Phase 3's own freeze: its seed is spent

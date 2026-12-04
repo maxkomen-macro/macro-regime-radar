@@ -1,20 +1,29 @@
 """scripts/options_bench/gates_am9.py — the build gates of design amendment P3-AM9 (section C.7), on dev only.
 
 Dev seed 20261026 only; nothing here draws or reads a held-out case. The dev re-measure set is fixed by the design:
-the 1,080-context dev set of P3-AM8 (`cases.suite(20261026, 120, named=False)`) plus dev G5 indices 0–499, and the
+the 1,080-context dev set of P3-AM8 (`cases.suite(20261026, 120, named=False)`) plus dev G5 indices 0-499, and the
 31 preselected contexts of appendix M (gate G-2).
 
-`run`: one record per context (resumable JSON lines, each with its own CPU seconds):
+`run` (stage A): one record per context (resumable JSON lines, each with its own CPU seconds):
 - production under the frozen configuration and claim regions, with the P3-AM9 code and with the frozen 03f08323
   Greeks (tests/fixtures/options_pre_am9) in the same process: the dividend sensitivity both ways (G-3), and every
-  other Greek, Tier 2, the price status and the cross-check compared bit for bit (G-4, beyond the unit tests);
-- the dividend sensitivity's reference (P3-AM9 code) wherever the dividend is answered (G-1, G-2);
-- the lattice's raw half-bump difference for vega, rho and the dividend (G-5's scan): a reference can differ from
-  the frozen code's only where the lattice's qualification flips, which needs a raw difference in
-  (0.0225, 0.03]·tol; contexts with one in a wider window are flagged for a full old-against-new comparison.
-`refcheck`: for the flagged contexts and a fixed sample, every quantity's reference with the frozen and the new
-reference code, compared (G-5).
-`report`: the gates' numbers.
+  other Greek, Tier 2, the price status and the cross-check compared bit for bit (G-4, beside the unit tests);
+- the lattice's raw half-bump difference for vega, rho and the dividend (G-5's scan). Stage A's dividend-only
+  reference ("ref", "score") is a diagnostic with its own work budget: no gate reads it (code review CR2-AM9-4).
+`fullrefs` (stage B): for every context whose dividend is answered (re-measure set and appendix M), the frozen
+  reference study exactly as `run_p3.one` runs it (every quantity in its order under one shared budget, the
+  frozen smoothing); G-1 and G-2 score the dividend against it with the frozen scorer.
+`refcheck` (stage C): every quantity's reference with the frozen and the new reference code, compared, on the
+  contexts where a lattice qualification flip cannot be excluded (`flip_candidates`) and a fixed sample (G-5).
+`report`: the gates; refuses an incomplete run (exit 1 unless every gate passes on complete stages).
+
+G-5's argument: the new reference code differs from the frozen one only in the lattice's u_seq floor (vega and
+dividend, 0.02 -> 0.05 tol) and stated bump term (4/3 of the raw difference), and resolve() reads them only for
+the lattice's qualification (u_seq <= 0.07 tol, below which both floors sit, and u_bump <= 0.03 tol); R and u do
+not read u_L. So a reference changes only where the stated bump crosses 0.03·tol: raw/tol in (0.0225, 0.03], tol
+the FD study's (max(1%·|R_FD|, 1e-5·S) for vega and rho, 2.5e-3 for the dividend). Gamma, theta and the price have
+no lattice bump term. Where stage B ran the study, its tol and raw decide exactly; elsewhere the scan's raw is
+compared with the lowest tolerance the quantity can have (vega, rho: 1e-5·S; no upper limit is assumed, CR2-AM9-3).
 """
 
 from __future__ import annotations
@@ -45,8 +54,22 @@ APPENDIX_M = ("G2-dividends/940 G2-dividends/119 G4-negrate/180 G2-dividends/142
               "G2-dividends/757 G2-dividends/1282 G2-dividends/1378 G2-dividends/303 G2-dividends/811 "
               "G2-dividends/1076 G2-dividends/475 G2-dividends/809 G3-carry-itm/180 G6-long/144").split()
 SCAN = (G.VEGA, G.RHO, G.DIVIDEND)
-WINDOW = (0.0215, 0.0315)     # raw/tol: a flip needs (0.0225, 0.03]; the margin covers tol read from G_L, not R_FD
-SAMPLE_EVERY = 30             # refcheck's fixed sample: every 30th context of the 1,080 set (36 contexts)
+WINDOW = (0.0215, 0.0315)     # stage A's diagnostic flag only (tol read from G_L); G-5 uses flip_candidates
+FLIP = (0.0225, 0.03)         # raw/tol where the stated bump (4/3·raw) crosses 0.03·tol: a qualification flip
+EPS = 1e-9                    # relative slack on the flip window's ends (floating point)
+SAMPLE_EVERY = 30             # refcheck's fixed sample: every 30th in-domain context of the 1,080 set
+REF_KEYS = ("status", "R", "u", "tol", "R_FD", "u_FD", "G_L", "u_L", "diff", "corroborated_by", "corroborators")
+CMP_KEYS = ("status", "R", "u", "corroborated_by", "corroborators")    # G-5: what may not change unexplained
+
+
+def refs_run(c) -> bool:
+    """run_p3.one's condition for running the reference study."""
+    return om.in_domain(c) is None and c.spot - c.pv() > 0 and c.days > 0
+
+
+def tol_min(q: str, spot: float) -> float:
+    """The lowest tolerance quantity q can have (G.tolerance's floor): its FD study's tol is never below it."""
+    return {G.VEGA: 1e-5 * spot, G.RHO: 1e-5 * spot, G.DIVIDEND: 2.5e-3}[q]
 
 
 def remeasure_ids() -> set[str]:
@@ -158,26 +181,55 @@ def job(case_json: dict) -> dict:
     return out
 
 
-def refjob(case_json: dict) -> dict:
-    """Every quantity's reference with the frozen (03f08323) and the P3-AM9 reference code, in one process."""
-    from tests.fixtures import options_pre_am9 as frozen
-    old_gr = frozen.load(frozen.REFERENCE)
+def _summary(refs: dict) -> dict:
+    out = {}
+    for q, v in refs.items():
+        lat = v.get("lattice") or {}
+        out[q] = {**{k: v.get(k) for k in REF_KEYS},
+                  "lattice": {k: lat.get(k) for k in ("G", "u_seq", "u_bump", "u_bump_raw", "u_L", "flags")}}
+    return out
+
+
+def fulljob(case_json: dict) -> dict:
+    """Stage B: the frozen reference study as run_p3.one runs it (every quantity, its order, one shared budget)."""
     t0 = time.process_time()
     out = {"id": case_json["id"]}
     try:
         c = C.to_ctx(cases.Case.from_json(case_json))
-        keys = ("status", "R", "u", "corroborated_by", "corroborators")
-        new = GR.references(c, _W["cfg"], smooth_divs=_W["smooth"])
+        refs = GR.references(c, _W["cfg"], smooth_divs=_W["smooth"])
+        out["work"] = refs.pop("_work", None)
+        out["quantities"] = _summary(refs)
+    except Exception as e:
+        out["error"] = f"{type(e).__name__}: {e}"
+        out["traceback"] = traceback.format_exc()[-2000:]
+    out["cpu_s"] = time.process_time() - t0
+    return out
+
+
+def refjob(item: dict) -> dict:
+    """Stage C: every quantity's reference with the frozen (03f08323) and the P3-AM9 reference code. The new side
+    is stage B's when that ran (the same call), else run here."""
+    from tests.fixtures import options_pre_am9 as frozen
+    old_gr = frozen.load(frozen.REFERENCE)
+    t0 = time.process_time()
+    out = {"id": item["id"]}
+    try:
+        c = C.to_ctx(cases.Case.from_json(item["case"]))
+        new = item.get("new")
+        out["new_from"] = "stage B" if new is not None else "stage C"
+        if new is None:
+            r = GR.references(c, _W["cfg"], smooth_divs=_W["smooth"])
+            r.pop("_work", None)
+            new = _summary(r)
         old = old_gr.references(c, _W["cfg"], smooth_divs=_W["smooth"])
-        new.pop("_work", None)
         old.pop("_work", None)
+        old = _summary(old)
         out["quantities"] = {}
-        for q in new:
-            a, b = {k: new[q].get(k) for k in keys}, {k: old[q].get(k) for k in keys}
-            lat = new[q].get("lattice") or {}
-            out["quantities"][q] = {"same": a == b, "new": a, "old": b,
-                                    "lattice": {k: lat.get(k) for k in ("u_seq", "u_bump", "u_bump_raw", "u_L")},
-                                    "tol": new[q].get("tol")}
+        for q in sorted(set(new) | set(old)):
+            a = {k: (new.get(q) or {}).get(k) for k in CMP_KEYS}
+            b = {k: (old.get(q) or {}).get(k) for k in CMP_KEYS}
+            out["quantities"][q] = {"same": a == b, "new": a, "old": b, "lattice_new": (new.get(q) or {}).get("lattice"),
+                                    "lattice_old": (old.get(q) or {}).get("lattice"), "tol": (new.get(q) or {}).get("tol")}
     except Exception as e:
         out["error"] = f"{type(e).__name__}: {e}"
         out["traceback"] = traceback.format_exc()[-2000:]
@@ -206,12 +258,71 @@ def read(path: Path) -> list[dict]:
     return [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
 
 
-def flagged(recs: list[dict]) -> list[str]:
-    return sorted({r["id"] for r in recs if any(v.get("flagged") for v in (r.get("scan") or {}).values())})
+def read_opt(path: Path) -> list[dict]:
+    return read(path) if path.exists() else []
 
 
-def sample_ids() -> list[str]:
-    return [c.id for c in list(cases.suite(DEV_SEED, 120, named=False))[::SAMPLE_EVERY]]
+def needs_full(r: dict) -> bool:
+    """Stage B's contexts: the dividend answered under the new code (FD route or exact), references run."""
+    c = C.to_ctx(cases.Case.from_json(r["case"]))
+    return ("error" not in r and bool(r["case"]["divs"]) and refs_run(c) and r["div_new"][0] != G.WITHHELD
+            and (r["id"] in remeasure_ids() or r["id"] in APPENDIX_M))
+
+
+def flip_candidates(recs: list[dict], full: dict) -> dict:
+    """{id: [(quantity, raw/tol, source)]}: where a lattice qualification flip cannot be excluded (module doc)."""
+    out: dict = {}
+    for r in recs:
+        if "error" in r:
+            continue
+        spot = r["case"]["spot"]
+        for q in SCAN:
+            f = ((full.get(r["id"]) or {}).get("quantities") or {}).get(q)
+            if f is not None:
+                raw, tol = (f.get("lattice") or {}).get("u_bump_raw"), f.get("tol")
+                if raw is None or not tol:
+                    continue
+                x = raw / tol
+                if FLIP[0] * (1 - EPS) < x <= FLIP[1] * (1 + EPS):
+                    out.setdefault(r["id"], []).append((q, x, "stage B reference"))
+                continue
+            s = (r.get("scan") or {}).get(q) or {}
+            if s.get("raw") is None:
+                continue
+            x = s["raw"] / tol_min(q, spot)
+            hit = (FLIP[0] * (1 - EPS) < x <= FLIP[1] * (1 + EPS)) if q == G.DIVIDEND else x > FLIP[0] * (1 - EPS)
+            if hit:
+                out.setdefault(r["id"], []).append((q, x, "scan at the lowest tolerance"))
+    return out
+
+
+def sample_ids(recs: list[dict]) -> list[str]:
+    """Stage C's fixed sample: every 30th in-domain context of the 1,080 set, in suite order (outcome-blind)."""
+    by = {r["id"]: r for r in recs}
+    ids = [c.id for c in cases.suite(DEV_SEED, 120, named=False) if refs_run(C.to_ctx(c))]
+    return ids[::SAMPLE_EVERY]
+
+
+def required_scans(r: dict) -> list[str]:
+    c = C.to_ctx(cases.Case.from_json(r["case"]))
+    if not refs_run(c):
+        return []
+    return [q for q in SCAN if q != G.DIVIDEND or r["case"]["divs"]]
+
+
+def g4_evidence(path: Path | None) -> dict:
+    """G-4's unit tests (C.3): a pytest log of tests/test_options_greeks_am9.py at the gate's commit."""
+    import re
+    if path is None or not path.exists():
+        return {"pass": False, "why": "no G-4 test log"}
+    text = path.read_text()
+    head = re.search(r"^commit (\w+)", text, re.M)
+    summ = re.findall(r"=+ (.*?) in [\d.]+s", text)
+    last = summ[-1] if summ else ""
+    passed = re.search(r"(\d+) passed", last)
+    bad = re.search(r"failed|error", last)
+    return {"commit": head.group(1) if head else None, "summary": last,
+            "pass": bool(passed) and not bad and head is not None}
 
 
 def outcome(view: list) -> str:
@@ -232,19 +343,50 @@ def outcome(view: list) -> str:
     return f"other: {reason}"
 
 
-def report(recs: list[dict], refs: list[dict]) -> dict:
+def _scored(r: dict, full: dict) -> tuple[dict, dict]:
+    """The frozen scorer's outcome for the dividend, against stage B's reference (stage A's record otherwise)."""
+    srec = json.loads(json.dumps(r["score_rec"]))
+    f = ((full.get(r["id"]) or {}).get("quantities") or {}).get(G.DIVIDEND)
+    srec["refs"] = {} if f is None else {G.DIVIDEND: {k: f.get(k) for k in REF_KEYS}}
+    return srec, S.score_greek(srec, G.DIVIDEND)    # srec["exact"]: stage A's, as run_p3.one builds it
+
+
+def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path | None = None) -> dict:
     F = G.DIVIDEND
-    m = set(APPENDIX_M)
     rm = remeasure_ids()
+    want_ids = {c.id for c in dev_set()}
+    # completeness (CR2-AM9-5): every dev context once, no error, every required scan, every stage B and C record
+    ids = [r["id"] for r in recs]
+    errors = sorted(r["id"] for r in recs if "error" in r)
     dev = [r for r in recs if "error" not in r]
-    errors = [r["id"] for r in recs if "error" in r]
+    full = {x["id"]: x for x in fulls}
+    need_full = sorted(r["id"] for r in dev if needs_full(r))
+    missing_scans = sorted(f"{r['id']}:{q}" for r in dev for q in required_scans(r) if q not in (r.get("scan") or {}))
+    cands = flip_candidates(dev, full)
+    want_refs = sorted(set(cands) | set(sample_ids(dev)))
+    have_refs = {x["id"]: x for x in refs}
+    complete = {"stage_A_missing": sorted(want_ids - set(ids)), "stage_A_unexpected": sorted(set(ids) - want_ids),
+                "stage_A_duplicates": sorted({i for i in ids if ids.count(i) > 1}), "stage_A_errors": errors,
+                "missing_scans": missing_scans,
+                "stage_B_missing": sorted(set(need_full) - set(full)),
+                "stage_B_errors": sorted(i for i, x in full.items() if "error" in x),
+                "stage_C_missing": sorted(set(want_refs) - set(have_refs)),
+                "stage_C_errors": sorted(i for i, x in have_refs.items() if "error" in x)}
+    complete["pass"] = not any(complete.values())
     # G-1: dividend sensitivities answered by the FD route, inside the frozen claim regions, re-measure set; scored by
-    # the frozen scorer (score_p3.score_greek): covered = no fail, no straddle, no coverage miss (|g - R| <= E)
+    # the frozen scorer (score_p3.score_greek) against stage B's reference: covered = no fail, no straddle, no
+    # coverage miss (|g - R| <= E)
     per_group: dict = {}
     fd_ret, scored, unscored, bad, exact_rows = [], [], [], [], []
+    scores = {}
     for r in dev:
-        sc = r["score"]
-        if r["id"] not in rm or sc.get("outcome") != "returned" or not sc.get("in_region"):
+        if r["id"] in full and "error" not in full[r["id"]]:
+            scores[r["id"]] = _scored(r, full)
+    for r in dev:
+        if r["id"] not in rm or r["id"] not in scores:
+            continue
+        _, sc = scores[r["id"]]
+        if sc.get("outcome") != "returned" or not sc.get("in_region"):
             continue
         st, val, est, _, _ = r["div_new"]
         row = {"id": r["id"], "status": st, "value": val, "estimate": est, **{k: sc.get(k) for k in
@@ -275,19 +417,20 @@ def report(recs: list[dict], refs: list[dict]) -> dict:
           "per_group": per_group,
           "exact": {"answered": len(exact_rows), "scored": len(ex_scored),
                     "not_covered": [x for x in ex_scored if x["result"] != "pass" or x["coverage_miss"]]}}
-    g1["pass"] = (len(scored) >= 300 and g1["unscored_share"] is not None and g1["unscored_share"] <= 0.05
-                  and not bad)
-    # G-2: the 31 preselected contexts: returned (FD route), reference resolved, covered
+    g1["pass"] = (complete["pass"] and len(scored) >= 300 and g1["unscored_share"] is not None
+                  and g1["unscored_share"] <= 0.05 and not bad and not g1["exact"]["not_covered"])
+    # G-2: the 31 preselected contexts: returned (FD route), stage B's reference resolved, covered
     by = {r["id"]: r for r in dev}
     g2rows = []
     for cid in APPENDIX_M:
         r = by.get(cid)
-        if r is None:
-            g2rows.append({"id": cid, "ok": False, "why": "no record (error)"})
+        if r is None or cid not in scores:
+            g2rows.append({"id": cid, "ok": False,
+                           "why": "no stage A record" if r is None else f"no stage B reference ({outcome(r['div_new'])})"})
             continue
         st, val, est, reason, _ = r["div_new"]
-        sc = r["score"]
-        ref = (r["score_rec"]["refs"].get(F) or {})
+        srec, sc = scores[cid]
+        ref = srec["refs"].get(F) or {}
         row = {"id": cid, "status": st, "reason": reason, "outcome": outcome(r["div_new"]),
                "ref_status": ref.get("status"), **{k: sc.get(k) for k in ("result", "err_over_tol", "coverage_miss")}}
         if sc.get("R") is not None and est:
@@ -308,46 +451,54 @@ def report(recs: list[dict], refs: list[dict]) -> dict:
           "ids": [r["id"] for r in newly],
           "newly_returned": [r["id"] for r in base if r["div_old"][0] == G.WITHHELD and r["div_new"][0] == G.RETURNED],
           "new_outcomes_all": dict(Counter(outcome(r["div_new"]) for r in base))}
-    g3["pass"] = g3["share"] is not None and g3["share"] <= 0.05
-    # G-4 (beyond the unit tests): identity of everything else on every dev context
+    g3["pass"] = complete["pass"] and g3["share"] is not None and g3["share"] <= 0.05
+    # G-4: the C.3 unit tests (the log at this commit) and, beside them, identity on every dev context
     ident_bad = [r["id"] for r in dev if not (r["identity"]["tier2"] and r["identity"]["price_status"]
                                               and r["identity"]["cross_check"] and all(r["identity"]["others"].values()))]
     exact_changed = [r["id"] for r in dev if r["div_old"][0] in (G.EXACT_EXEMPT, G.EXACT_EXERCISED)
                      and r["div_old"] != r["div_new"]]
+    ev = g4_evidence(g4_log)
     g4 = {"contexts": len(dev), "identity_failures": ident_bad, "exact_route_changes": exact_changed,
-          "pass": not ident_bad and not exact_changed}
-    # G-5: references
-    fl = flagged(recs)
-    diffs = []
+          "unit_tests": ev, "pass": complete["pass"] and ev["pass"] and not ident_bad and not exact_changed}
+    # G-5: every reference difference on the stage C contexts, each explained by a lattice qualification flip
+    diffs, unexplained = [], []
     for x in refs:
         for q, v in (x.get("quantities") or {}).items():
-            if not v["same"]:
-                diffs.append({"id": x["id"], "quantity": q, "old": v["old"], "new": v["new"], "lattice": v["lattice"],
-                              "tol": v["tol"]})
-    unexplained = []
-    for d in diffs:
-        lat_old = (d["old"].get("corroborators") or {}).get("lattice") or {}
-        lat_new = (d["new"].get("corroborators") or {}).get("lattice") or {}
-        flip = lat_old.get("qualified") and not lat_new.get("qualified")
-        d["cause"] = "lattice qualification flip (stated bump above 0.03 tol)" if flip else "unexplained"
-        if not flip:
-            unexplained.append(d)
-    g5 = {"flagged_contexts": fl, "checked": len(refs), "ref_errors": [x["id"] for x in refs if "error" in x],
+            if v["same"]:
+                continue
+            lat_old = (v["old"].get("corroborators") or {}).get("lattice") or {}
+            lat_new = (v["new"].get("corroborators") or {}).get("lattice") or {}
+            raw = (v.get("lattice_new") or {}).get("u_bump_raw")
+            x_tol = raw / v["tol"] if raw is not None and v.get("tol") else None
+            flip = (bool(lat_old.get("qualified")) and not lat_new.get("qualified")
+                    and "lattice bump term above 0.03 tolerances" in (lat_new.get("why") or [])
+                    and x_tol is not None and FLIP[0] * (1 - EPS) < x_tol <= FLIP[1] * (1 + EPS))
+            d = {"id": x["id"], "quantity": q, "old": v["old"], "new": v["new"], "raw_over_tol": x_tol,
+                 "cause": "lattice qualification flip (stated bump above 0.03 tol)" if flip else "unexplained"}
+            diffs.append(d)
+            if not flip:
+                unexplained.append(d)
+    g5 = {"candidates": {k: v for k, v in sorted(cands.items())}, "sample": sample_ids(dev), "checked": len(refs),
           "differences": diffs, "unexplained": unexplained,
-          "unchecked_flagged": sorted(set(fl) - {x["id"] for x in refs})}
-    g5["pass"] = not unexplained and not g5["ref_errors"] and not g5["unchecked_flagged"]
-    cpu = sum(r.get("cpu_s", 0.0) for r in recs) + sum(x.get("cpu_s", 0.0) for x in refs)
-    return {"records": len(recs), "errors": errors, "cpu_hours": cpu / 3600.0, "G-1": g1, "G-2": g2, "G-3": g3,
-            "G-4": g4, "G-5": g5}
+          "stage_A_window_flags": sorted({r["id"] for r in dev if any(v.get("flagged") for v in (r.get("scan") or {}).values())})}
+    g5["pass"] = complete["pass"] and not unexplained
+    cpu = {"stage_A": sum(r.get("cpu_s", 0.0) for r in recs) / 3600.0,
+           "stage_B": sum(x.get("cpu_s", 0.0) for x in fulls) / 3600.0,
+           "stage_C": sum(x.get("cpu_s", 0.0) for x in refs) / 3600.0}
+    cpu["total"] = sum(cpu.values())
+    gates = {"G-1": g1, "G-2": g2, "G-3": g3, "G-4": g4, "G-5": g5}
+    return {"complete": complete, "cpu_hours": cpu, **gates, "pass": complete["pass"] and all(g["pass"] for g in gates.values())}
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=("run", "refcheck", "report"))
+    ap.add_argument("cmd", choices=("run", "fullrefs", "refcheck", "report"))
     ap.add_argument("--out", required=True)
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     ap.add_argument("--limit", type=int)
     ap.add_argument("--ids", help="comma-separated dev ids (a smoke run of chosen contexts)")
+    ap.add_argument("--g4-log", help="report: the pytest log of tests/test_options_greeks_am9.py at this commit, "
+                                     "its first line 'commit <sha>'")
     a = ap.parse_args(argv)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -360,17 +511,24 @@ def main(argv=None) -> int:
         _run(job, todo, out / "gates.jsonl", a.workers, freeze)
         return 0
     recs = read(out / "gates.jsonl")
+    dev = [r for r in recs if "error" not in r]
+    if a.cmd == "fullrefs":
+        _run(fulljob, [r["case"] for r in dev if needs_full(r)], out / "fullrefs.jsonl", a.workers, freeze)
+        return 0
+    fulls = read_opt(out / "fullrefs.jsonl")
     if a.cmd == "refcheck":
-        want = set(flagged(recs)) | set(sample_ids())
-        todo = [r["case"] for r in recs if r["id"] in want]
+        full = {x["id"]: x for x in fulls if "error" not in x}
+        want = set(flip_candidates(dev, full)) | set(sample_ids(dev))
+        todo = [{"id": r["id"], "case": r["case"], "new": (full.get(r["id"]) or {}).get("quantities")}
+                for r in dev if r["id"] in want]
         _run(refjob, todo, out / "refcheck.jsonl", a.workers, freeze)
         return 0
-    refs = read(out / "refcheck.jsonl") if (out / "refcheck.jsonl").exists() else []
-    rep = report(recs, refs)
+    refs = read_opt(out / "refcheck.jsonl")
+    rep = report(recs, fulls, refs, Path(a.g4_log) if a.g4_log else None)
     (out / "report.json").write_text(json.dumps(rep, indent=1, default=str))
-    print(json.dumps({k: (v["pass"] if isinstance(v, dict) and "pass" in v else v)
-                      for k, v in rep.items() if k not in ("errors",)}, default=str))
-    return 0
+    print(json.dumps({k: (v["pass"] if isinstance(v, dict) and "pass" in v else v) for k, v in rep.items()},
+                     default=str))
+    return 0 if rep["pass"] else 1
 
 
 if __name__ == "__main__":

@@ -33,6 +33,13 @@ def wide_regions() -> dict:
     return RG.Regions(s, {}, (RG.Carve("sigma < 0.01", "sigma", "<", 0.01),)).to_json()
 
 
+@pytest.fixture(autouse=True)
+def _runner_mechanics(monkeypatch):
+    """These tests exercise the runner's mechanics on tiny freezes, which are no Phase 3b freeze: the P3-AM9 guard
+    that requires one (CR2-AM9-2) is cleared in-process here and tested in test_options_heldout_p3b.py."""
+    monkeypatch.setattr(H, "REQUIRE_PHASE3B", False)
+
+
 def tiny_freeze(**over) -> dict:
     fr = {"held_out": {"seed": TEST_SEED, "sizes": {"G0-exempt": 1, "X1-outside": 1}, "named": False},
           "used_seeds": list(F.USED_SEEDS), "config": {"f_p": 2.0}, "regions": wide_regions(),

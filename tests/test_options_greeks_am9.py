@@ -328,47 +328,76 @@ from scripts.options_bench import heldout_p3 as H                    # noqa: E40
 
 CASE = cases.case(20261026, "G2-dividends", 4)
 NODIV = cases.Case("syn-nodiv/1", "G2-dividends", "random", False, 100.0, 110.0, 120, 0.04, 0.0, 0.3, ())
-OUTSIDE = cases.case(20261026, "X1-outside", 2)                     # dividend-bearing, outside the sampled region
+OUTSIDE = cases.Case("syn-out/1", "G2-dividends", "random", False, 100.0, 110.0, 120, 0.04, 0.0, 1.75,
+                     ((30, 1.0),))                                   # in the domain, between the sampled sigma bands
+
+
+def _syn(tag, **k):
+    base = dict(is_call=False, spot=100.0, strike=110.0, days=120, rho=0.04, q=0.0, sigma=0.3, divs=((30, 1.0),))
+    base.update(k)
+    return cases.Case(f"syn-{tag}/1", "G2-dividends", "random", base["is_call"], base["spot"], base["strike"],
+                      base["days"], base["rho"], base["q"], base["sigma"], tuple(base["divs"]))
+
+
+L1_UNITS = 184884                     # CASE's base L1 solve under the frozen configuration (L2 needs 738,792 more)
 
 
 def _outcome(monkeypatch, name):
-    """(case, config overrides, the C.4 audit keys) with the producer set up to end in outcome `name`."""
+    """(case, config overrides, expected): the producer set up to end in C.4 outcome `name`. `expected` gives the
+    status, the reason and the exact audit (every key present with its value, or a callable check of the value)."""
     h = G.bump_size(C.to_ctx(CASE), G.DIVIDEND, CFG)
+    W = G.WITHHELD
     if name == "no dividend owed":
-        return NODIV, {}, None                                             # as today: compared with the producer
+        return NODIV, {}, (W, G.R_NO_DIVIDEND, {})
     if name == "outside a region":
-        return OUTSIDE, {}, None
+        return OUTSIDE, {}, (W, "outside the sampled region", {})
+    if name == "input failure":
+        return _syn("inp", spot=-100.0), {}, (W, G.R_INPUT, {"detail": "the price, strike and volatility must be positive"})
+    if name == "at expiry":
+        return _syn("exp", days=0, divs=()), {}, (W, G.R_EXPIRY, {})
+    if name == "outside the domain":
+        return _syn("dom", sigma=9.0), {}, (W, G.R_DOMAIN, {"detail": "volatility outside 0.1% to 500%"})
     if name == "exempt":
-        return EXEMPT_CASE, {}, {"route"}
+        return EXEMPT_CASE, {}, (G.EXACT_EXEMPT, None, {"route": "exempt"})
     if name == "exercised now":
-        return cases.case(20261026, *EXERCISED), {}, {"route"}
+        return cases.case(20261026, *EXERCISED), {}, (G.EXACT_EXERCISED, None, {"route": "exercised now"})
     if name == "bump domain":
         real = G._stencil_states
         monkeypatch.setattr(G, "_stencil_states", lambda c, g, cfg: None if g == G.DIVIDEND else real(c, g, cfg))
-        return CASE, {}, set()
-    if name.startswith("base L"):
-        return CASE, {"work_cap": 1}, {"level"}
+        return CASE, {}, (W, G.R_BUMP_DOMAIN, {})
+    if name == "base L1":
+        return CASE, {"work_cap": 1}, (W, G.R_WORK, {"level": 1})
+    if name == "base L2":
+        return CASE, {"work_cap": L1_UNITS}, (W, G.R_WORK, {"level": 2})
     if name.startswith("refusal at "):
-        k = {"L2": 1, "L2s": 2, "L2st": 3}[name.split()[-1]]
+        where = name.split()[-1]
+        half = where == "L2s/2"
+        k = {"L2": 1, "L2s": 2, "L2s/2": 2, "L2st": 3}[where]
+        hh = h / 2.0 if half else h
         stub(monkeypatch, SENS, hook=lambda kk, x: G._ReadRefused("price at or below", "why", shifted=True)
-             if kk == k and math.isclose(abs(x), h) else None)
-        return CASE, {}, {"bump_level", "h", "detail", "shifted_state"}
+             if kk == k and math.isclose(abs(x), hh) else None)
+        return CASE, {}, (W, f"{G.R_FD}: price at or below",
+                          {"bump_level": "L2s" if half else where, "h": hh, "detail": "why", "shifted_state": True})
     if name.startswith("rule 2 at "):
-        k = {"L2": 1, "L2s": 2}[name.split()[-1]]                       # up exercised, down not: rule 2
+        where = name.split()[-1]
+        k = {"L2": 1, "L2s": 2}[where]                                          # up exercised, down not: rule 2
         stub(monkeypatch, SENS, hook=lambda kk, x: G._Read(SENS(1, 1) * x, x > 0, FAR) if kk == k else None)
-        return CASE, {}, {"rule", "bump_level", "h"}
+        return CASE, {}, (W, G.R_NEAR, {"rule": 2, "bump_level": where, "h": h})
     if name == "rule 3":
         stub(monkeypatch, SENS, q=1e6)
-        return CASE, {}, {"rule", "L2s", "L2s_half", "h", "tol"}
+        return CASE, {}, (W, G.R_UNSTABLE, {"rule": 3, "h": h, "tol": TOL, "L2s": lambda v: isinstance(v, float),
+                                            "L2s_half": lambda v: isinstance(v, float)})
+    full = {k: (lambda v: isinstance(v, float)) for k in FULL}
     if name == "estimate above tolerance":
-        stub(monkeypatch, lambda a, b: -0.4 + 4e-3 * 2.0 ** -a)
-        return CASE, {}, FULL
+        stub(monkeypatch, lambda a, b: -0.4 + 8e-3 * 2.0 ** -a)            # space 2e-3: E = 2·2e-3 > tol
+        return CASE, {}, (W, G.R_ESTIMATE, {**full, "h": h, "tol": TOL})
     stub(monkeypatch, SENS)
-    return CASE, {}, FULL
+    return CASE, {}, (G.RETURNED, None, {**full, "h": h, "tol": TOL})
 
 
-OUTCOMES = ["no dividend owed", "outside a region", "exempt", "exercised now", "bump domain", "base L1",
-            "refusal at L2", "refusal at L2s", "refusal at L2st", "rule 2 at L2", "rule 2 at L2s", "rule 3",
+OUTCOMES = ["no dividend owed", "outside a region", "input failure", "at expiry", "outside the domain", "exempt",
+            "exercised now", "bump domain", "base L1", "base L2", "refusal at L2", "refusal at L2s",
+            "refusal at L2s/2", "refusal at L2st", "rule 2 at L2", "rule 2 at L2s", "rule 3",
             "estimate above tolerance", "returned"]
 
 
@@ -388,14 +417,17 @@ def _held_out_record(monkeypatch, case, over):
 
 @pytest.mark.parametrize("name", OUTCOMES)
 def test_every_dividend_outcome_keeps_its_audit_in_run_p3_one_and_the_held_out_record(monkeypatch, name):
-    case, extra, keys = _outcome(monkeypatch, name)
+    case, extra, (status, reason, audit) = _outcome(monkeypatch, name)
     over = {**FREEZE["config"], **extra}
     cfg = run_p3.greek_config(over)
     reg = run_p3.Regions.from_json(FREEZE["regions"])
     a = oa.phase3(C.to_ctx(case), gcfg=cfg, xcfg=run_p3.x_config(over), x_region=reg.fd_role_region,
                   g_region=reg.greek_region).greeks[G.DIVIDEND]                 # the producer's answer
-    if keys is not None:
-        assert set(a.audit) == keys, a.audit                                    # absent keys stay absent
+    assert (a.status, a.reason) == (status, reason)                              # the outcome asked for
+    assert set(a.audit) == set(audit), a.audit                                  # absent keys stay absent
+    for k, v in audit.items():
+        assert v(a.audit[k]) if callable(v) else a.audit[k] == v, (k, a.audit[k])
+    assert (a.value is None) == (status == G.WITHHELD)
     want = {"status": a.status, "value": a.value, "estimate": a.estimate, "reason": a.reason, "audit": a.audit}
     rec = run_p3.one((case.to_json(), FREEZE["regions"], False, False, over))
     assert rec["greeks"][G.DIVIDEND] == want

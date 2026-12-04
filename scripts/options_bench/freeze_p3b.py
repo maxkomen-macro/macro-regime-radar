@@ -23,7 +23,9 @@ import secrets
 from datetime import datetime, timezone
 from fractions import Fraction
 
-from . import freeze_p3 as F
+from functools import lru_cache
+
+from . import cases, controls_p3 as C, freeze_p3 as F
 
 M = 650                         # scored target per failed or short row (650 passes with at most 2 misses)
 MARGIN = Fraction(5, 4)         # supply margin over the selected count
@@ -72,6 +74,28 @@ DEV_KEYS = {"G5": ("draws", "dividend_bearing", "scored"),
                    "scored_fd", "scored_q")}
 
 
+DEV_SEED = 20261026
+
+
+@lru_cache(maxsize=1)
+def _stream() -> dict:
+    g5 = [bool(cases.case(DEV_SEED, PLAN["G5"]["group"], i).divs) for i in range(PLAN["G5"]["draws"])]
+    g6 = [bool(cases.case(DEV_SEED, PLAN["G6"]["group"], i).divs) for i in range(PLAN["G6"]["draws"])]
+    kept = C.e_population(DEV_SEED, "E-vol", PLAN["E-vol"]["proposals"])
+    kd = [bool(c.divs) for c in kept]
+    return {"G5": {"dividend_bearing": sum(g5)},
+            "E-vol": {"kept": len(kept), "kept_with_dividends": sum(kd), "base_dividend": sum(kd[:PLAN["E-vol"]["base"]])},
+            "G6": {"dividend_bearing": sum(g6), "base_dividend": sum(g6[:PLAN["G6"]["base"]])}}
+
+
+def stream_counts() -> dict:
+    """CR2-AM9-1: the supply counts of section G's fixed plan, read from the dev stream itself (seed 20261026): G5's
+    dividend-bearing draws of 0-499; E-vol's kept proposals of 0-19,999, those with a dividend, and the
+    dividend-bearing members of its 388-control base; G6-long's dividend-bearing draws of 0-1,999 and of its
+    375-control base. Only the scored counts are measured."""
+    return copy.deepcopy(_stream())
+
+
 def _counts(dev: dict) -> None:
     """CR-AM9-1: the dev counts are the fixed plan's, filled. Every count is a non-negative integer; the
     populations are the plan's (G5 500 draws, E-vol proposals 0-19,999 with the frozen acceptance counts, G6-long
@@ -85,6 +109,10 @@ def _counts(dev: dict) -> None:
             v = dev[g][k]
             if type(v) is not int or v < 0:
                 raise Refused(f"{g} {k}: {v!r} is not a count")
+    for g, counts in stream_counts().items():
+        for k, v in counts.items():
+            if dev[g][k] != v:
+                raise Refused(f"{g} {k}: {dev[g][k]} is not the dev stream's count ({v})")
     g5, ev, g6 = dev["G5"], dev["E-vol"], dev["G6"]
     pe, p6 = PLAN["E-vol"], PLAN["G6"]
     if g5["draws"] != PLAN["G5"]["draws"] or g5["dividend_bearing"] > g5["draws"]:

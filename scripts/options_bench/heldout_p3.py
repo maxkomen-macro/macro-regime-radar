@@ -343,15 +343,24 @@ def git_state() -> dict:
     return {"head": head, "tracked_changes": dirty}
 
 
+# CR2-AM9-2: Phase 3's seed is spent (freeze_p3.USED_SEEDS), so the only experiment this runner may start or
+# resume is Phase 3b, and its freeze must carry and pass freeze_p3b's checks: a freeze without them is refused, not
+# waved through. The runner's own tests of its mechanics (tiny freezes) clear this in-process; no freeze file can.
+REQUIRE_PHASE3B = True
+
+
 def guard(freeze: dict) -> dict:
-    """The refusals that need no held-out case: the frozen files' hashes, the seed, a clean checkout. main() runs
-    them before population() draws a single case (code review S-F-3); returns the checkout's state."""
+    """The refusals that need no held-out case: the frozen files' hashes, the seed, a clean checkout, and (P3-AM9)
+    a Phase 3b freeze that passes freeze_p3b.check. main() runs them before population() draws a single case (code
+    review S-F-3); returns the checkout's state."""
     bad = F.check_freeze(freeze)
     if bad:
         raise SystemExit("files differ from the freeze: " + ", ".join(bad))
     seed = freeze["held_out"]["seed"]
     if seed in freeze["used_seeds"] or seed in F.USED_SEEDS or seed == F.DEV_SEED:
         raise SystemExit(f"seed {seed} is a registered seed, not a fresh held-out seed")
+    if REQUIRE_PHASE3B and "phase3b" not in freeze:
+        raise SystemExit("the Phase 3b freeze is refused: not a Phase 3b freeze (no phase3b section)")
     if "phase3b" in freeze:                  # P3-AM9 section G: the sizes must be the formulas' on the dev counts
         from . import freeze_p3b
         bad3b = freeze_p3b.check(freeze)
