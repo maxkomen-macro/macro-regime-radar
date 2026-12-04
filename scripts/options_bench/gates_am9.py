@@ -223,7 +223,9 @@ def fulljob(case_json: dict) -> dict:
         if lat is not None and id(lat) in lat_tol:
             name, tl, _ = lat_tol[id(lat)]
             old_lat = _old_lattice(lat, tl)
-            last_old[name] = ({**_W["old_gr"].resolve(tol, f, old_lat, q), "lattice": old_lat}, tl)
+            # the frozen resolve()'s own fields replace every field the P3-AM9 resolve() returned (CR4-AM9-1): a
+            # field only the new resolver set (e.g. corroborated_by) must not survive into the frozen reference
+            last_old[name] = ({**_W["old_gr"].resolve(tol, f, old_lat, q), "lattice": old_lat}, tl, set(got))
         return got
 
     try:
@@ -238,8 +240,9 @@ def fulljob(case_json: dict) -> dict:
         old = {}
         for q, v in refs.items():
             if q in last_old:
-                o, tl = last_old[q]
-                old[q] = _summary({q: {**v, **o}})[q]
+                o, tl, new_keys = last_old[q]
+                study = {k: x for k, x in v.items() if k not in new_keys}   # fd, q, deep, deep3: the study as run
+                old[q] = _summary({q: {**study, **o}})[q]
                 new[q]["lattice_tol"] = tl
             else:
                 old[q] = new[q]
@@ -319,14 +322,26 @@ def git_head() -> str:
 G4_FILE = "tests/test_options_greeks_am9.py"
 
 
-def g4_evidence(path: Path | None, head: str | None = None) -> dict:
+def g4_nodes() -> list[str]:
+    """The test nodes of G4_FILE at this checkout (pytest --collect-only)."""
+    import subprocess
+    root = Path(__file__).resolve().parents[2]
+    got = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "--collect-only", "-q", G4_FILE],
+                         cwd=root, capture_output=True, text=True, env={**os.environ, "FRED_API_KEY":
+                                                                         os.environ.get("FRED_API_KEY", "x")})
+    return sorted(x.strip() for x in got.stdout.splitlines() if x.startswith(G4_FILE + "::"))
+
+
+def g4_evidence(path: Path | None, head: str | None = None, nodes: list[str] | None = None) -> dict:
     """G-4's unit tests (C.3): a log of `pytest -p no:cacheprovider -rA tests/test_options_greeks_am9.py` run at
-    this checkout's commit, its first line `commit <sha>`. Passes when the commit is this checkout's, the file's
-    every collected test passed, and nothing was skipped, deselected, failed or errored (CR3-AM9-3)."""
+    this checkout's commit, its first line `commit <sha>`. Passes when the commit is this checkout's, every test
+    node the file has at this checkout is listed PASSED (-rA) and no other node is listed with any outcome, the
+    collected count equals that node count, and the final summary is only `N passed` (CR3-AM9-3, CR4-AM9-2)."""
     import re
     if path is None or not path.exists():
         return {"pass": False, "why": "no G-4 test log"}
     head = git_head() if head is None else head
+    nodes = g4_nodes() if nodes is None else sorted(nodes)
     text = path.read_text()
     first = text.splitlines()[0] if text else ""
     m = re.fullmatch(r"commit ([0-9a-f]{40})", first.strip())
@@ -334,10 +349,15 @@ def g4_evidence(path: Path | None, head: str | None = None) -> dict:
     summ = re.findall(r"^=+ (.*?) in [\d.]+s(?: \(.*\))? =+$", text, re.M)
     last = summ[-1] if summ else ""
     passed = re.match(r"(\d+) passed(?:, \d+ warnings?)?$", last)
-    ran = G4_FILE in text and f"{G4_FILE} " in text
-    ok = bool(m and m.group(1) == head and coll and passed and int(passed.group(1)) == int(coll.group(1)) and ran)
+    listed = re.findall(r"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS) (\S+::.*?)(?: - .*)?$", text, re.M)
+    ok_nodes = sorted(n for st, n in listed if st == "PASSED")
+    other = sorted(n for st, n in listed if st != "PASSED")
+    missing = sorted(set(nodes) - set(ok_nodes))
+    ok = bool(m and m.group(1) == head and nodes and coll and passed and int(coll.group(1)) == len(nodes)
+              and int(passed.group(1)) == len(nodes) and ok_nodes == nodes and not other)
     return {"commit": m.group(1) if m else None, "expected_commit": head, "collected": int(coll.group(1)) if coll else None,
-            "summary": last, "pass": ok}
+            "expected_nodes": len(nodes), "passed_nodes": len(ok_nodes), "missing_nodes": missing,
+            "other_outcomes": other, "summary": last, "pass": ok}
 
 
 def outcome(view: list) -> str:

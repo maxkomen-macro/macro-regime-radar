@@ -89,11 +89,11 @@ def test_the_frozen_lattice_is_rebuilt_from_the_new_one(monkeypatch):
                                          "levels": [1], "values": [0.5]}
 
 
-def _fake_study(tol_given: float, raw: float = 0.0):
+def _fake_study(tol_given: float, raw: float = 0.0, G_: float = 1.0, q: dict | None = None):
     """A stand-in for references(): vega's lattice run at pass 1's tolerance `tol_given`, resolved at tolerance 1
-    with an unqualified Q; every other quantity unresolved without a lattice."""
+    with Q `q` (unqualified by default); every other quantity unresolved without a lattice."""
     f = {"R": 1.0, "u_ref": 0.01, "u_bump": 0.0, "flags": []}
-    q = {"G": None, "u_ref": None, "u_bump": None, "flags": ["Q not run"]}
+    q = q or {"G": None, "u_ref": None, "u_bump": None, "flags": ["Q not run"]}
 
     def refs(c, cfg, quantities=GR.QUANTITIES, smooth_divs=False, **_):
         out = {n: {"status": "unresolved: not studied"} for n in quantities}
@@ -101,7 +101,7 @@ def _fake_study(tol_given: float, raw: float = 0.0):
         out[G.VEGA] = {**GR.resolve(1.0, f, lat, q), "lattice": lat}
         out["_work"] = 0
         return out
-    return refs, (lambda r, c, sp, tol: _new_lattice(tol, raw=raw, name=sp.name))
+    return refs, (lambda r, c, sp, tol: _new_lattice(tol, raw=raw, G_=G_, name=sp.name))
 
 
 @pytest.mark.parametrize("tol_given,raw,why", [
@@ -128,6 +128,23 @@ def test_stage_b_rebuilds_the_frozen_reference_and_g5_explains_the_flip(monkeypa
     assert len(A.report([], [rec], [other], None)["G-5"]["reconstruction_mismatch"]) == 1
 
 
+def test_the_rebuilt_reference_keeps_no_field_of_the_new_resolver(monkeypatch):
+    """CR4-AM9-1: the frozen lattice is qualified but disagrees (unresolved); P3-AM9's bump term disqualifies it and
+    Q agrees (resolved, corroborated by Q). The rebuilt frozen reference must not inherit corroborated_by."""
+    monkeypatch.setattr(A, "_W", {"old_gr": frozen.load(frozen.REFERENCE), "cfg": G.GreekConfig(), "smooth": False})
+    refs, ls = _fake_study(1.0, raw=0.025, G_=1.5, q={"G": 1.0, "u_ref": 0.001, "u_bump": 0.0, "flags": []})
+    monkeypatch.setattr(GR, "references", refs)
+    monkeypatch.setattr(GR, "lattice_seq", ls)
+    rec = A.fulljob(cases.case(A.DEV_SEED, "G1-nodiv", 0).to_json())
+    assert "error" not in rec, rec.get("traceback")
+    new, old = rec["quantities"][G.VEGA], rec["old"][G.VEGA]
+    assert new["status"] == "resolved" and new["corroborated_by"] == ["Q"]
+    assert old["status"].startswith("unresolved") and "corroborators disagree" in old["status"]
+    assert old["corroborated_by"] is None and old["R"] is None and old["u"] is None
+    g5 = A.report([], [rec], [], None)["G-5"]
+    assert g5["unexplained"] == [] and len(g5["differences"]) == 1
+
+
 def _pair(old_q, new_q, why=("lattice bump term above 0.03 tolerances",), new_status="unresolved"):
     cor = lambda q: {"lattice": {"qualified": q, "agrees": q, "why": [] if q else list(why)}}
     return {"id": "x", "quantities": {G.VEGA: {"status": new_status, "R": None, "u": None, "corroborated_by": [],
@@ -146,22 +163,33 @@ def test_g5_explains_only_a_lost_lattice_qualification():
     assert len(g5(_pair(True, False, why=("lattice levels short",)))["unexplained"]) == 1
 
 
-def test_g4_needs_a_passing_test_log_at_this_commit(tmp_path):
+def test_g4_needs_every_test_of_the_file_passed_at_this_commit(tmp_path):
     head = "a" * 40
+    nodes = [f"{A.G4_FILE}::test_{i}" for i in range(2)] + [f"{A.G4_FILE}::test_p[at expiry-L2s]"]   # ids with spaces
     log = tmp_path / "g4.log"
-    ok = (f"commit {head}\ncollected 55 items\n\n{A.G4_FILE} ........ [100%]\n"
-          "===== 55 passed, 1 warning in 99.52s (0:01:39) =====\n")
-    assert A.g4_evidence(None, head)["pass"] is False
+    ok = (f"commit {head}\ncollected 3 items\n\n{A.G4_FILE} ... [100%]\n"
+          "=========================== short test summary info ============================\n"
+          + "".join(f"PASSED {n}\n" for n in nodes) + "===== 3 passed, 1 warning in 9.52s =====\n")
+    assert A.g4_evidence(None, head, nodes)["pass"] is False
     log.write_text(ok)
-    assert A.g4_evidence(log, head)["pass"] is True
-    assert A.g4_evidence(log, "b" * 40)["pass"] is False                   # another commit's log
-    log.write_text(ok.replace("collected 55", "collected 56"))
-    assert A.g4_evidence(log, head)["pass"] is False                       # a test not run
-    log.write_text(ok.replace("55 passed, 1 warning", "54 passed, 1 skipped"))
-    assert A.g4_evidence(log, head)["pass"] is False
-    log.write_text(ok.replace("55 passed, 1 warning", "1 failed, 54 passed"))
-    assert A.g4_evidence(log, head)["pass"] is False
+    assert A.g4_evidence(log, head, nodes)["pass"] is True
+    assert A.g4_evidence(log, "b" * 40, nodes)["pass"] is False                 # another commit's log
+    assert A.g4_evidence(log, head, nodes + [f"{A.G4_FILE}::test_9"])["pass"] is False   # a test not run
+    one = (f"commit {head}\ncollected 1 item\n\n{A.G4_FILE} . [100%]\nPASSED {nodes[0]}\n"
+           "===== 1 passed in 0.52s =====\n")
+    log.write_text(one)                                                         # CR4-AM9-2: one node selected
+    got = A.g4_evidence(log, head, nodes)
+    assert got["pass"] is False and got["missing_nodes"] == nodes[1:]
+    log.write_text(ok.replace(f"PASSED {nodes[2]}", f"SKIPPED {nodes[2]}").replace("3 passed", "2 passed, 1 skipped"))
+    assert A.g4_evidence(log, head, nodes)["pass"] is False
+    log.write_text(ok.replace(f"PASSED {nodes[2]}", f"FAILED {nodes[2]} - assert 1 == 2").replace("3 passed", "1 failed, 2 passed"))
+    assert A.g4_evidence(log, head, nodes)["other_outcomes"] == [nodes[2]]
+    assert A.g4_evidence(log, head, nodes)["pass"] is False
     log.write_text(ok.replace(f"commit {head}\n", ""))
-    assert A.g4_evidence(log, head)["pass"] is False                       # no commit named
-    log.write_text(ok.replace(A.G4_FILE, "tests/test_other.py"))
-    assert A.g4_evidence(log, head)["pass"] is False                       # another file
+    assert A.g4_evidence(log, head, nodes)["pass"] is False                     # no commit named
+    assert A.g4_evidence(log, head, [])["pass"] is False                       # no nodes collected
+
+
+def test_g4_nodes_are_the_file_s_collected_tests():
+    nodes = A.g4_nodes()
+    assert len(nodes) >= 55 and all(n.startswith(A.G4_FILE + "::") for n in nodes)
