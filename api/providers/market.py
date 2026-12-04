@@ -637,10 +637,14 @@ _split_factor_cache = KeyedTTLCache(12 * 3600.0, 512)
 # Review 4: the one shape a split date may take, matched against the whole
 # string (ASCII digits only) before anything parses it. A plain date, or a
 # timestamp on it: "T" or a space, HH:MM[:SS[.ffffff]], then optionally "Z"
-# or ±HH:MM. datetime.fromisoformat alone is no validator: Python 3.13 took
-# "…\x00junk" and printed a bogus split's +105%.
+# or ±HH:MM. Every hour is 00-23 and every minute and second 00-59 in the
+# pattern itself. datetime.fromisoformat alone is no validator: Python 3.13
+# took "…\x00junk" and printed a bogus split's +105%, and it reads an offset
+# of "+00:60" as +01:00 (Codex S-08).
+_HH = r"(?:[01]\d|2[0-3])"
+_MS = r"[0-5]\d"
 _SPLIT_DATE = re.compile(
-    r"(\d{4}-\d{2}-\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})?)?",
+    rf"(\d{{4}}-\d{{2}}-\d{{2}})(?:[T ]{_HH}:{_MS}(?::{_MS}(?:\.\d{{1,6}})?)?(?:Z|[+-]{_HH}:{_MS})?)?",
     re.ASCII,
 )
 

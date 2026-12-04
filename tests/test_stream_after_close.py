@@ -942,6 +942,9 @@ def test_review3_a_split_check_that_cannot_get_budget_stops_the_whole_pass(monke
         "2026-12-01T00:00:00.1234567",
         "2026-12-01T00:00:00+0000",
         "2026-12-01T00:00:00 +00:00",
+        "2026-12-01T00:00:00+00:60",  # Codex S-08: fromisoformat reads this as +01:00
+        "2026-12-01T00:00:00+12:99",  # and this as +13:39
+        "2026-12-01T00:00:00-23:60",
     ],
 )
 def test_review4_a_split_date_matches_one_strict_pattern_on_the_whole_string(upstream, bad_day):
