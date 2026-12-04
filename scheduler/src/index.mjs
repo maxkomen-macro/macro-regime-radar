@@ -331,25 +331,29 @@ export async function tick(now, env, store = memoryStore(), clock = now.getTime(
       // taken over, starts nothing (reviewer P1).
       const at = clockNow();
       const held = store.get("lease");
-      if (!held || held.owner !== owner || held.until <= at) {
-        plan = { ...plan, dispatch: null, skipped: [...plan.skipped, { job, reason: "this tick's lease ran out before its dispatch; nothing started" }] };
-        return finish(plan, env, { full, reads });
-      }
+      const skip = (reason) => finish({ ...plan, dispatch: null, skipped: [...plan.skipped, { job, reason }] }, env, { full, reads });
+      if (!held || held.owner !== owner || held.until <= at) return skip("this tick's lease ran out before its dispatch; nothing started");
+      // A wait another tick recorded while this one read: nothing is recorded or sent (Codex S-17).
+      const wait = (store.get("cooldown") || { until: 0 }).until;
+      if (wait > at) return skip(`GitHub asked to wait until ${iso(wait)}`);
       store.put("lease", { owner, until: at + LEASE_MS });
       // Recorded before the request: if its answer is lost, the run may exist, so this
       // tick never sends it twice and the next ones wait until it is listed.
-      store.put("dispatchedTicks", [...(store.get("dispatchedTicks") || []), tickKey].slice(-DISPATCHED_TICKS_KEPT));
+      const before = { ticks: store.get("dispatchedTicks") || [], last: store.get("lastDispatch") ?? null, slot: store.get("fullSlot") ?? null };
+      store.put("dispatchedTicks", [...before.ticks, tickKey].slice(-DISPATCHED_TICKS_KEPT));
       store.put("lastDispatch", { workflow, at, runId: null });
       if (job === "full") store.put("fullSlot", { slot: slotKey, starts: starts + 1 });
       let runId;
       try {
         runId = await counted.dispatch(workflow, inputs);
       } catch (err) {
-        // Only a 4xx is a definite refusal. A 5xx or a lost answer may have started a
+        // Only a 4xx, or a request never sent, is a definite "nothing started": every
+        // record this dispatch made is undone. A 5xx or a lost answer may have started a
         // run, so the reservation stands and the next ticks hold (reviewer P1: a 502).
-        if (refused(err)) {
-          store.put("lastDispatch", null);
-          if (job === "full") store.put("fullSlot", { slot: slotKey, starts });
+        if (refused(err) || err instanceof CoolingDown) {
+          store.put("dispatchedTicks", (store.get("dispatchedTicks") || []).filter((k) => k !== tickKey));
+          store.put("lastDispatch", before.last);
+          if (job === "full") store.put("fullSlot", before.slot);
         }
         throw err;
       }

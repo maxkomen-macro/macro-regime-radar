@@ -348,6 +348,46 @@ test("a tick sends nothing once an earlier tick has been told to wait, and keeps
   assert.deepEqual(store.get("cooldown"), wait);
 });
 
+test("a dispatch stopped by another tick's wait records nothing", async () => {
+  // Codex S-17: B's POST was blocked by A's 429, yet B kept a start, a hold and a replay record
+  let clock = Date.parse("2026-12-01T11:15:00Z");
+  const now = () => clock;
+  let releaseA, releaseB;
+  const gateA = new Promise((r) => { releaseA = r; });
+  const gateB = new Promise((r) => { releaseB = r; });
+  let gate = gateA;
+  answers.onList = () => gate;
+  const a = tick(at("2026-12-01T11:15:00Z"), ENV, store, now);
+  await new Promise((r) => setTimeout(r, 5));
+  clock = Date.parse("2026-12-01T11:20:00Z");
+  gate = gateB;
+  const b = tick(at("2026-12-01T11:20:00Z"), ENV, store, now);
+  await new Promise((r) => setTimeout(r, 5));
+  releaseA(new Response("{}", { status: 429, headers: { "retry-after": "60" } }));
+  await assert.rejects(a, /rate limited/);
+  releaseB(undefined);
+  const planB = await b;
+  assert.equal(planB.dispatch, null);
+  assert.equal(posts().length, 0);
+  assert.equal(store.get("fullSlot") ?? null, null);
+  assert.equal(store.get("lastDispatch") ?? null, null);
+  assert.deepEqual(store.get("dispatchedTicks") ?? [], []);
+  answers.onList = null;
+  const next = await tick(at("2026-12-01T11:25:00Z"), ENV, store, Date.parse("2026-12-01T11:25:00Z")); // the wait is over
+  assert.equal(next.dispatch.job, "full");
+  assert.equal(posts().length, 1);
+});
+
+test("a refused dispatch undoes every record it made", async () => {
+  answers.dispatchStatus = 422;
+  await assert.rejects(run("2026-12-01T11:15:00Z"), /HTTP 422/);
+  assert.equal(store.get("fullSlot") ?? null, null);
+  assert.equal(store.get("lastDispatch") ?? null, null);
+  assert.deepEqual(store.get("dispatchedTicks") ?? [], []);
+  answers.dispatchStatus = 200;
+  assert.equal((await run("2026-12-01T11:15:30Z")).dispatch.job, "full"); // the same tick may try again
+});
+
 test("a cooldown runs from GitHub's answer, not from the tick's start", async () => {
   // Reviewer P2: the deadline started at tick entry, so a POST could precede Retry-After's end
   let clock = Date.parse("2026-12-01T14:05:00Z");
