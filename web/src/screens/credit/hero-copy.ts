@@ -52,44 +52,52 @@ const n = (v: number): number => Math.round(v);
 
 /**
  * Site audit 2026-12-01 #3: what the tight-tercile sentences must not talk over.
- * `widened`: HY or CCC widened month over month (sign only, served fields;
- * never a magnitude threshold, G5). `distressed`: CCC at or past the 1,000 bps
- * distress line, the same rule that badges the CCC card "Distressed"
- * (SpreadMonitor.tsx). Either one softens the tight-tercile sentences, so the
- * hero never says "little default stress" beside a widening ladder or a
- * Distressed CCC card.
+ * `hyWidened` / `cccWidened`: that series' spread widened month over month
+ * (sign only, served fields; never a magnitude threshold, G5). They are kept
+ * apart so a sentence names the series that moved: with the HY index down and
+ * CCC up, "spreads widened" would misstate the index (owner's review, PR 87).
+ * `distressed`: CCC at or past the 1,000 bps distress line, the same rule that
+ * badges the CCC card "Distressed" (SpreadMonitor.tsx). Any of them softens the
+ * tight-tercile sentences, so the hero never says "little default stress"
+ * beside a widening ladder or a Distressed CCC card.
  */
 export interface LadderStress {
-  widened: boolean;
+  hyWidened: boolean;
+  cccWidened: boolean;
   distressed: boolean;
 }
 
+const CALM: LadderStress = { hyWidened: false, cccWidened: false, distressed: false };
+
 export function ladderStress(m: Pick<CreditMetrics, "hy_1w_change" | "ccc_1w_change" | "ccc_oas"> | null | undefined): LadderStress {
-  if (!m) return { widened: false, distressed: false };
+  if (!m) return CALM;
   return {
-    widened: (m.hy_1w_change != null && m.hy_1w_change > 0) || (m.ccc_1w_change != null && m.ccc_1w_change > 0),
+    hyWidened: m.hy_1w_change != null && m.hy_1w_change > 0,
+    cccWidened: m.ccc_1w_change != null && m.ccc_1w_change > 0,
     distressed: m.ccc_oas != null && m.ccc_oas >= 1000,
   };
 }
 
-const CALM: LadderStress = { widened: false, distressed: false };
-
 /** The C4 why sentence by HY-percentile tercile (CreditScreen.tsx:321-325);
- * null without a rank (rule 3). The tercile is the served hy_pct_rank, whose
- * basis is the history since 1996 (the subhead names it), so the sentence
- * names that basis too: Desk > Macro ranks the same spread against three
- * years and can call it wide (site audit 2026-12-01 #3). */
+ * null without a rank (rule 3). The tercile is the served hy_pct_rank, the HY
+ * index's rank in its history since 1996 (the subhead names it), so the
+ * sentence names that basis too: Desk > Macro ranks the same spread against
+ * three years and can call it wide (site audit 2026-12-01 #3). In the tight
+ * third it names whichever series moved, and never says the index widened
+ * when only CCC did. */
 export function whySentence(rank: number | null | undefined, stress: LadderStress = CALM): string | null {
   if (rank == null) return null;
   if (rank <= 33) {
-    if (stress.distressed && stress.widened) {
-      return "The index still sits in the tight third since 1996, but spreads widened on the month and CCC is past the 1,000 bps distress line: the stress is in the weakest credits, not the index.";
+    const { hyWidened, cccWidened, distressed } = stress;
+    if (distressed) {
+      const moved = hyWidened && cccWidened ? ", and both HY and CCC spreads widened on the month" : hyWidened ? ", and the HY spread widened on the month" : cccWidened ? ", and CCC spreads widened on the month" : "";
+      return `The HY index still sits in the tight third since 1996, but CCC is at or past the 1,000 bps distress line${moved}: the weakest credits are priced for real default risk.`;
     }
-    if (stress.distressed) {
-      return "The index sits in the tight third since 1996, but CCC is past the 1,000 bps distress line: the stress is in the weakest credits, not the index.";
+    if (hyWidened) {
+      return `The HY spread still sits in the tight third since 1996 but widened on the month${cccWidened ? ", as did CCC" : ""}, from a level that leaves little cushion.`;
     }
-    if (stress.widened) {
-      return "Spreads still sit in the tight third since 1996, but they widened on the month: lenders are pricing more default stress than they were, from a level that leaves little cushion.";
+    if (cccWidened) {
+      return "The HY index sits in the tight third since 1996 and did not widen on the month; only CCC spreads did, so the added stress is in the weakest credits.";
     }
     return "Lenders are pricing little default stress: spreads in the tight third since 1996 leave little cushion, so the risk is asymmetric to widening, not to further tightening.";
   }
@@ -101,17 +109,20 @@ export function whySentence(rank: number | null | undefined, stress: LadderStres
 
 /** The hero chart caption's tercile sentence (CreditScreen.tsx:409-414; C13),
  * on the same since-1996 basis and the same softeners as the lede; null
- * without a rank. The readings are monthly observations, so the caption says
- * "latest monthly", never "today's" (Codex S-02). */
+ * without a rank. The tercile is the HY index's rank alone, so the caption
+ * says "HY reading", never that every plotted series sits there (owner's
+ * review, PR 87), and "latest monthly", never "today's" (Codex S-02). */
 export function chartTercile(rank: number | null | undefined, stress: LadderStress = CALM): string | null {
   if (rank == null) return null;
+  const head = "The latest monthly HY reading sits";
   if (rank <= 33) {
-    if (stress.distressed) return "The latest monthly readings sit in the tight third since 1996, though CCC is past its distress line.";
-    if (stress.widened) return "The latest monthly readings sit in the tight third since 1996, though spreads widened on the month.";
-    return "The latest monthly readings sit in the tight third since 1996: credit markets price little default stress.";
+    if (stress.distressed) return `${head} in the tight third since 1996, though CCC is at or past its distress line.`;
+    if (stress.hyWidened) return `${head} in the tight third since 1996, though it widened on the month.`;
+    if (stress.cccWidened) return `${head} in the tight third since 1996, though CCC widened on the month.`;
+    return `${head} in the tight third since 1996: the index prices little default stress.`;
   }
-  if (rank <= 67) return "The latest monthly readings sit mid-range since 1996: neither stress nor complacency.";
-  return "The latest monthly readings sit in the wide third since 1996: lenders are charging real default risk.";
+  if (rank <= 67) return `${head} mid-range since 1996: neither stress nor complacency.`;
+  return `${head} in the wide third since 1996: lenders are charging real default risk.`;
 }
 
 /** "CCC moved +34 bps in the month, BB -2 bps and B +1 bps." A null rung's

@@ -144,9 +144,9 @@ const LOADING_HEADLINE = "Reading credit spreads…";
 const SUBHEAD = "High yield at 312 bps, the 12th percentile since 1996, with investment grade at 94 bps.";
 // The default fixture widens on the month (HY +6, CCC +29) with CCC at 1,042 bps: the softened tight-tercile
 // sentences (site audit #3, Codex S-01).
-const TERCILE_TIGHT = "The index still sits in the tight third since 1996, but spreads widened on the month and CCC is past the 1,000 bps distress line: the stress is in the weakest credits, not the index.";
+const TERCILE_TIGHT = "The HY index still sits in the tight third since 1996, but CCC is at or past the 1,000 bps distress line, and both HY and CCC spreads widened on the month: the weakest credits are priced for real default risk.";
 const LADDER_SENTENCE = "CCC moved +29 bps in the month, BB -3 bps and B +2 bps.";
-const CHART_TERCILE_TIGHT = "The latest monthly readings sit in the tight third since 1996, though CCC is past its distress line.";
+const CHART_TERCILE_TIGHT = "The latest monthly HY reading sits in the tight third since 1996, though CCC is at or past its distress line.";
 // Iteration 1 step 5 (G4): two visible sentences; the IG sentence sits behind Details (CAPTION_C10_MORE).
 const CAPTION_C10 = "Option-adjusted spreads: the extra yield corporate bonds pay over Treasuries. High yield sits at 312 bps (3.12pp), the 12th percentile of history since 1996, tighter than 88% of it.";
 const CAPTION_C10_MORE = "Investment grade holds 94 bps, its 18th percentile.";
