@@ -138,7 +138,7 @@ function revisedScoreTile(m: RecessionMetrics, info: NonNullable<RecessionMetric
     : `Fitted to NBER recessions${since ? ` since ${since}` : ""}.`;
   const second = share ? ` Across those months the US was in recession ${share} of the time, the long-run rate to read it against.` : "";
   const heldout = info.heldout
-    ? ` With one recession held out at a time, the fit ranks months with an AUC of ${info.heldout.auc.toFixed(2)} (1 is perfect, 0.5 a coin toss); a recession unlike the past ones can still be missed.`
+    ? ` In a retrospective cross-validation on today's stored data (one recession held out at a time), the fit ranks months with an AUC of ${info.heldout.auc.toFixed(2)} (1 is perfect, 0.5 a coin toss). That is not a real-time track record: the stored history includes later revisions, so real-time accuracy may be lower, and a recession unlike the past ones can still be missed.`
     : "";
   return {
     id: "score",
@@ -191,8 +191,13 @@ function benchmarkTile(m: RecessionMetrics, b: NonNullable<RecessionMetrics["ben
   const sameMonth = b.target_month != null && m.probability_month != null && b.target_month.slice(0, 7) === m.probability_month.slice(0, 7);
   const sharesCurve = features.some((f) => f.key === "curve_3m");
   const others = features.filter((f) => f.key !== "curve_3m").map((f) => inSentence(f.label));
-  const adds = others.length ? `this model adds the ${others.join(" and the ")}` : "the two fit different histories";
-  const why = sameMonth && sharesCurve ? ` Both read the same Treasury spread for the same month; ${adds}, which is why they differ.` : "";
+  // Outside review (2026-12-04): the gap is never put down to the extra input alone. The estimator (this model's
+  // logistic fit against the NY Fed's probit) and the fit sample differ too.
+  const since = monthOf(m.model?.sample_start);
+  const adds = others.length ? `this model adds the ${others.join(" and the ")}` : "this model reads its own inputs";
+  const why = sameMonth && sharesCurve
+    ? ` Both read the same Treasury spread for the same month. The gap reflects three differences together: ${adds}; it is a logistic regression fitted here${since ? ` on months since ${since}` : ""}; and the NY Fed's is a probit with its own published coefficients, fitted on its own sample.`
+    : "";
   const against = sameMonth ? `against this model's ${fmtProb(m.recession_prob, "percent", 1)}.` : `beside this model's ${fmtProb(m.recession_prob, "percent", 1)} for ${monthOf(m.probability_month) ?? "its own month"}.`;
   return {
     id: "benchmark",

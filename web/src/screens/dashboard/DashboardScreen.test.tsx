@@ -416,7 +416,7 @@ describe("DashboardScreen (checklist 03 E.1)", () => {
     expect(about).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(about);
     expect(about).toHaveAttribute("aria-expanded", "true");
-    expect(text(summary())).toContain("Divergence check: whether the recession model and market risk pricing tell one story. Score +8 on a");
+    expect(text(summary())).toContain("Divergence check: whether credit-market pricing and the regime classifier's Recession Risk odds tell one story. Score +8 on a");
     expect(text(summary())).toContain("beyond ±20 the divergence is material and requires judgment.");
   });
 

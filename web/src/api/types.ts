@@ -240,6 +240,8 @@ export interface RecessionFeature {
 export interface RecessionModelInfo {
   /** "curve_ebp" (the approved model) or "curve_baa" (the all-FRED version it falls back to). */
   id: string;
+  /** Names this fit (the scenario answers carry the same id); an older API omits it. */
+  fit_id?: string | null;
   /** "10y−3m spread and excess bond premium". */
   name: string;
   /** True while the all-FRED version serves because the Board's EBP file is missing, invalid or stale. */
@@ -588,6 +590,8 @@ export interface RecessionScenarioResult {
   delta_pp: number | null;
   /** Fields of the body the served model does not read (the revised API names them). */
   ignored_fields?: string[] | null;
+  /** The fit that scored it, `model.fit_id` on /probability; an older API omits it. */
+  fit_id?: string | null;
 }
 
 /* ── LBO ───────────────────────────────────────────────────────────────── */

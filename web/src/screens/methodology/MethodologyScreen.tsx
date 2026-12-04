@@ -165,7 +165,7 @@ export function recessionSampleWords(m: RecessionMetrics | undefined): string {
   if (!eps || !m?.training_n) return heldout ? "The recession model's sample of recessions is small." : "The recession model has no out-of-sample test.";
   const count = eps.length < NUMBER_WORDS.length ? NUMBER_WORDS[eps.length] : String(eps.length);
   // The revised model serves its held-out record (one recession hidden at a time): say so instead of "no test".
-  if (heldout) return `The recession model has ${count} recession${eps.length === 1 ? "" : "s"} in its sample; its out-of-sample test hides one at a time, so one unlike them can still be missed.`;
+  if (heldout) return `The recession model has ${count} recession${eps.length === 1 ? "" : "s"} in its sample; its retrospective cross-validation hides one at a time on today's stored data (not a real-time track record), so one unlike them can still be missed.`;
   return `The recession model has ${count} recession${eps.length === 1 ? "" : "s"} in its sample and no out-of-sample test.`;
 }
 

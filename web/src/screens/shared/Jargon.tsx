@@ -21,7 +21,7 @@ const DEFS: Record<string, string> = {
   "z-score":
     "How unusual a reading is versus its own history, in standard deviations. ±2 is notable, ±3 is rare.",
   divergence:
-    "Whether the recession model and market risk pricing agree. Aligned = they tell one story; a material divergence requires judgment about which read to weight.",
+    "Whether credit-market pricing (the HY spread's percentile) and the regime classifier's Recession Risk odds agree; it does not read the recession model's probability. Aligned = they tell one story; a material divergence requires judgment about which read to weight.",
   NBER: "The National Bureau of Economic Research — the committee that dates official US recessions; the model trains on its dates.",
   "recession model":
     "A logistic regression trained on NBER recession dates that scores each month's odds of a US recession from stored market and economic series; the Recession page's model card names its inputs and their lags. Fitted and scored on the same history (in-sample).",
