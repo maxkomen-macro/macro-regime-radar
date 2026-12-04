@@ -171,8 +171,9 @@ describe("Technicals tab", () => {
   it("reads what protection costs from /technicals' vol block once served (§12.13's deferred shape), with its source line", async () => {
     stubDesk({ "/api/desk/technicals": servedTechnicals });
     renderTab();
-    const card = await screen.findByRole("region", { name: "What protection costs right now" });
-    await waitFor(() => expect(card).toHaveTextContent("+6.8 pts"));
+    // While loading the card waits at the foot; served, it moves to the front of the grid (a new node), so read it after.
+    await waitFor(() => expect(screen.getByRole("region", { name: "What protection costs right now" })).toHaveTextContent("+6.8 pts"));
+    const card = screen.getByRole("region", { name: "What protection costs right now" });
     // desk/pdf-polish follow-up 3: the served card says what the PROTOTYPE says, "richer" ("cheaper" below zero).
     expect(card).toHaveTextContent("Puts are 6.8 vol points richer than calls.");
     expect(card).not.toHaveTextContent(/more expensive|dearer/);
@@ -210,7 +211,7 @@ describe("Technicals tab", () => {
     // Nothing else on the S&P's page prints the drawdown or the 21-day realized vol the card carried.
     expect(screen.getByRole("main")).not.toHaveTextContent(/From 1-year high|From high|21-day realized vol/);
     // Every card in the S&P's grid is one technicals.css places (price, signals, sectors, RSI, MACD, seasonality, vol).
-    // Site audit 2026-12-01 #6: the vol card is last in the document; with its block not served it is parked at the foot.
+    // Site audit 2026-12-01 #6: with its block not served the vol card is last in the document and parked at the foot.
     const placed = ["te-price", "te-signals", "te-sectors", "te-rsi", "te-macd", "te-season", "te-vol"];
     const cards = [...document.querySelectorAll(".te-grid > *")];
     expect(cards.map((c) => placed.find((k) => c.classList.contains(k)) ?? c.className)).toEqual(placed);
@@ -218,13 +219,17 @@ describe("Technicals tab", () => {
     expect(screen.getByRole("region", { name: /^What protection costs right now/ })).toHaveClass("te-vol-parked");
   });
 
-  it("site audit #6: a vol block served with data takes the first column back (the grid is not parked, the card stays mounted)", async () => {
+  it("site audit #6: a vol block served with data leads the grid, first in the document as on screen (owner's review of PR 87)", async () => {
     stubDesk({ "/api/desk/technicals": servedTechnicals });
     renderTab();
-    const card = await screen.findByRole("region", { name: "What protection costs right now" });
-    await waitFor(() => expect(card).toHaveTextContent("+6.8 pts"));
+    await waitFor(() => expect(screen.getByRole("region", { name: "What protection costs right now" })).toHaveTextContent("+6.8 pts"));
+    const card = screen.getByRole("region", { name: "What protection costs right now" });
     expect(card).not.toHaveClass("te-vol-parked");
     expect(document.querySelector(".te-grid")).not.toHaveAttribute("data-vol-parked");
+    // Keyboard and reading order follow the document: the served card is the grid's first child, ahead of the chart.
+    const cards = [...document.querySelectorAll(".te-grid > *")];
+    expect(cards[0]).toBe(card);
+    expect(cards.findIndex((c) => c.classList.contains("te-price"))).toBeGreaterThan(0);
   });
 
   it("Codex R-01: a sector without a return is shown with why, never hidden, and the ends are among the sectors with data", async () => {

@@ -858,8 +858,9 @@ export default function TechnicalsPage({ page }: { page: DeskPage }) {
   const volOff = routeOff ?? t?._blocks?.vol ?? null;
   const sectorsOff = routeOff ?? t?._blocks?.sectors ?? null;
   // Site audit 2026-12-01 #6: until the vol block is served with data, the vol card (its labels and the served reason)
-  // sits at the foot of the S&P's grid, so the page opens on the chart, not on four empty tiles. Loading parks it too;
-  // the PROTOTYPE, when the registry draws it, keeps the column.
+  // sits at the foot of the S&P's grid, so the page opens on the chart, not on four empty tiles. Loading parks it too
+  // (no shift for the unserved answer); a served block then remounts it first in the document, where it shows.
+  // The PROTOTYPE, when the registry draws it, keeps the column.
   const showProto = volIsPrototype(t, routeOff, tq.isError) && prototypeShown("protection");
   const volParked = !showProto && !t?.vol;
   const volCard = (
@@ -891,6 +892,9 @@ export default function TechnicalsPage({ page }: { page: DeskPage }) {
               Since the 2026-11-16 release the registry does not draw it: the card prints the served reason, and
               (site audit 2026-12-01 #6) it is parked at the foot of the grid rather than leading the page. */}
           {showProto ? <ProtectionCard /> : null}
+          {/* Served with data, the vol card leads the grid in the document as on screen, so keyboard and reading order
+              match what a viewer sees (owner's review of PR 87); parked, it is last in both. */}
+          {!showProto && !volParked ? volCard : null}
           <Unserved block={unavailableOf(tq.error)}>
             <PriceCard t={t} state={stateOf(tq)} cross={cross} range={range} onRange={onRange} scored />
             <FailedScope q={eitherFailed(tq, lq)}>
@@ -907,9 +911,7 @@ export default function TechnicalsPage({ page }: { page: DeskPage }) {
             {/* desk/pdf-polish 3c: the S&P's page has no Risk card (nothing else on it read its drawdown or its 21-day
                 realized vol); a stock's page keeps it, the one place its 1-year return, drawdown and volatility show. */}
           </Unserved>
-          {/* Last in the document so it never remounts as the answer lands; served with data, technicals.css places it
-              back in the first column (and first in a one-column layout). */}
-          {showProto ? null : volCard}
+          {volParked ? volCard : null}
         </div>
         </FailedScope>
       ) : (

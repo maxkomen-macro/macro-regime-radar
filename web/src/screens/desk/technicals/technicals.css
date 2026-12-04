@@ -480,11 +480,6 @@
   grid-row: auto;
   grid-column: 1 / -1;
 }
-/* The vol card is last in the document (it never remounts when its answer lands); served with data, it leads a
-   one- or two-column layout as before. At desktop width its explicit grid area above places it. */
-.te-grid:not([data-vol-parked]) > .te-vol {
-  order: -1;
-}
 /* The narrow vol column, unavailable: the title and subtitle get the width, the badge sits under them. */
 .te-vol[data-unserved]:not(.te-vol-parked) .dk-card-head {
   flex-direction: column;
