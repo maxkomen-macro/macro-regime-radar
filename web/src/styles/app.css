@@ -2219,6 +2219,14 @@ button.mrr-mover:hover {
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: var(--gap-tile);
 }
+/* The revised model serves two inputs: two equal columns, one on a phone (below). */
+.mrr-rec-inputs[data-count="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+/* The reading card's fourth column (the NY Fed benchmark) makes it a two-by-two grid. */
+.mrr-rec-reading[data-tiles="4"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
 .mrr-rec-curve {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 340px;
@@ -2640,7 +2648,8 @@ button.mrr-mover:hover {
   }
   .mrr-rec-curve,
   .mrr-rec-bottom,
-  .mrr-rec-reading {
+  .mrr-rec-reading,
+  .mrr-rec-reading[data-tiles="4"] {
     grid-template-columns: minmax(0, 1fr);
   }
   .mrr-news-body {
@@ -2793,7 +2802,8 @@ button.mrr-mover:hover {
   .mrr-credit-monitor {
     grid-template-columns: minmax(0, 1fr);
   }
-  .mrr-rec-inputs {
+  .mrr-rec-inputs,
+  .mrr-rec-inputs[data-count="2"] {
     grid-template-columns: minmax(0, 1fr);
   }
   .mrr-tools-outputs {

@@ -122,6 +122,31 @@ describe("SliderRow (checklist 02 B.12)", () => {
     expect(suppressed.querySelector(".mrr-slider-tick")).not.toBeNull();
   });
 
+  it("keepUnedited: an untouched field commits nothing; a typed one commits as typed (Codex S-02, S-05)", () => {
+    const onChange = vi.fn();
+    render(<SliderRow label="Premium" valueText="-0.27" value={-0.265} min={-1.5} max={3} step={0.05} onChange={onChange} input={{ dp: 2, keepUnedited: true }} />);
+    const field = screen.getByRole("spinbutton", { name: "Premium (typed)" });
+    fireEvent.focus(field);
+    fireEvent.blur(field);
+    fireEvent.focus(field);
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: "" } });
+    fireEvent.change(field, { target: { value: "-0.27" } });
+    fireEvent.blur(field);
+    expect(onChange).toHaveBeenLastCalledWith(-0.27);
+  });
+
+  it("without keepUnedited, a blur commits the displayed value (every other caller's behavior)", () => {
+    const onChange = vi.fn();
+    render(<SliderRow label="Premium" valueText="-0.27" value={-0.265} min={-1.5} max={3} step={0.05} onChange={onChange} input={{ dp: 2 }} />);
+    const field = screen.getByRole("spinbutton", { name: "Premium (typed)" });
+    fireEvent.focus(field);
+    fireEvent.blur(field);
+    expect(onChange).toHaveBeenCalledWith(-0.27);
+  });
+
   it("input renders the NumberField and commits on Enter", () => {
     const onChange = vi.fn();
     render(<SliderRow label="Entry EBITDA" valueText="$120M" value={120} min={10} max={500} step={10} onChange={onChange} input={{ unit: "$M", dp: 0 }} note="Live default from the stored deal." />);

@@ -29,7 +29,8 @@ import Jargon from "../shared/Jargon";
 import { Caption, MISSING, StateNote } from "../shared/screen-ui";
 import { MetaWithStamp, Metric, SRC, Stamp } from "../shared/Stamp";
 import { useFreshReport, type FreshReport } from "../shared/useFreshReport";
-import { featureCurrent, featureLabel } from "./recession-copy";
+import { featureCurrent, featureLabel, fmtFeatureValue, monthOf, monthsWord, servedFeatures, servedInputIds } from "./recession-copy";
+import type { RecessionFeature } from "../../api/types";
 import type { RecessionPanelProps } from "./panel-props";
 
 /** The null-value glyph the captions print (U+2014), never an em-dash aside. */
@@ -132,16 +133,47 @@ function InputCard({ m, feature, report }: { m: RecessionMetrics; feature: strin
   );
 }
 
+/** One card per served feature of the revised model: the input the headline is scored from, its month and lag,
+ * its fitted coefficient and its source. Every figure is served (`model.features`). */
+function ServedInputCard({ m, f, report }: { m: RecessionMetrics; f: RecessionFeature; report: FreshReport }): JSX.Element {
+  const label = report.group(f.series_ids ?? [], m.freshness);
+  const through = <Stamp source={f.source} label={label} />;
+  const month = monthOf(f.month);
+  const when = `${monthsWord(f.lag_months)} before the scored month${month ? ` · ${month}` : ""}`;
+  if (f.value == null) {
+    return (
+      <SignalCard as="article" heading="h3" data-feature={f.key} name={f.label} value="Not stored" badge="Unavailable" tone="reference" showGauge={false} lastTriggered={null} lines={[through, when]} />
+    );
+  }
+  const lines: ReactNode[] = [through, when];
+  if (Number.isFinite(f.coefficient)) lines.push(`${fmtSigned(f.coefficient, 2)} log-odds per σ · ${f.coefficient > 0 ? "raises" : "lowers"} odds as it rises`);
+  return (
+    <SignalCard
+      as="article"
+      heading="h3"
+      data-feature={f.key}
+      name={f.label}
+      value={<StaleNumber label={label}>{fmtFeatureValue(f.value, f.unit)}</StaleNumber>}
+      badge="Model input"
+      tone="reference"
+      showGauge={false}
+      lastTriggered={null}
+      lines={lines}
+    />
+  );
+}
+
 export default function ModelInputs({ m, status }: RecessionPanelProps): JSX.Element {
   const ready = status === "ready" && m != null;
   const report = useFreshReport();
-  const all = report.group(RECESSION_INPUT_IDS, m?.freshness);
+  const served = servedFeatures(m);
+  const all = report.group(servedInputIds(m) ?? RECESSION_INPUT_IDS, m?.freshness);
   return (
     <Card as="section" variant="panel" id="model" style={{ minWidth: 0 }}>
       <SectionHeader
         layout="panel"
         title="Model inputs"
-        description="The five series the model scores each month"
+        description={served ? `The ${served.length === 2 ? "two" : served.length} inputs the headline is scored from, each at its own lag` : "The five series the model scores each month"}
         right={ready && m ? <MetaWithStamp meta={`${m.model_features.length} inputs`} stamp={<Stamp source={SRC.fred} label={all} />} /> : undefined}
         actions={
           <Link className="mrr-link" to="/app/methodology#models">
@@ -149,7 +181,13 @@ export default function ModelInputs({ m, status }: RecessionPanelProps): JSX.Ele
           </Link>
         }
       />
-      {ready && m ? (
+      {ready && m && served ? (
+        <div className="mrr-rec-inputs" data-count={served.length}>
+          {served.map((f) => (
+            <ServedInputCard key={f.key} m={m} f={f} report={report} />
+          ))}
+        </div>
+      ) : ready && m ? (
         <>
           <div className="mrr-rec-inputs">
             {m.model_features.map((f) => (

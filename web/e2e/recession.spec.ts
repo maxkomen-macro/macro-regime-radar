@@ -39,7 +39,7 @@ const LABELS = ["Low Risk", "Elevated", "High Risk"];
 // Iteration 1 X2 adds two served rows (Training sample, Latest data; fix/site-audit D6: was "Inputs through").
 /** E3: the series behind each card, in CARD_NAMES order (fresh-state.ts RECESSION_FEATURE_SERIES). */
 const CARD_SERIES = ["DGS10, DGS2", "UNRATE", "BAMLH0A0HYM2", "INDPRO", "T10YIE, T5YIE"];
-const SUMMARY_LABELS = ["Recession odds", "3 months ago", "Strongest input", "Curve 2s10s", "Model vs market", "Regime context", "Training sample", "Latest data", "Reference thresholds"];
+const SUMMARY_LABELS = ["Recession odds", "3 months ago", "Strongest input", "Curve 2s10s", "Credit vs regime odds", "Regime context", "Training sample", "Latest data", "Reference thresholds"];
 // Iteration 1 E2: the fifth input is named for what recession.py computes (T10YIE − T5YIE).
 const CARD_NAMES = ["Yield curve (2s10s)", "Unemployment rate", "HY credit spread", "Industrial production YoY", "10Y − 5Y breakeven spread"];
 const TENOR_ORDER = ["1M", "3M", "6M", "1Y", "2Y", "5Y", "10Y", "30Y"];

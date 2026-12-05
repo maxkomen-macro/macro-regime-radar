@@ -20,7 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { QueryClient } from "@tanstack/react-query";
 import RecessionScreen from "./RecessionScreen";
-import type { DatedValue, Freshness, RecessionMetrics, RecessionScenarioRequest, RecessionScenarioResult, Regime, SeriesState } from "../../api/types";
+import type { DatedValue, Freshness, RecessionMetrics, RecessionScenarioLegacyRequest, RecessionScenarioResult, Regime, SeriesState } from "../../api/types";
 import { makeClient, renderWithProviders, stubFetch } from "../../test/utils";
 
 /* ── fixtures (Sep 2026) ─────────────────────────────────────────────────── */
@@ -118,7 +118,7 @@ const REGIME: Regime = { date: "2026-07-01", label: "Goldilocks", confidence: 0.
 const LOW: RecessionScenarioResult = { probability: 10.4, label: "Low Risk", color: "#2ecc71", baseline_prob: 11.6, delta_pp: -1.2 };
 const HIGH: RecessionScenarioResult = { probability: 49.0, label: "High Risk", color: "#e74c3c", baseline_prob: 11.6, delta_pp: 37.4 };
 /** The seeded request: liveDefaults rounded to each slider's step (33 → 35 bps; -0.03 → 0.0pp). */
-const SEEDED: RecessionScenarioRequest = { yield_curve_bps: 35, unemployment: 4.1, hy_oas_bps: 270, indpro_yoy: 1, lei: 0 };
+const SEEDED: RecessionScenarioLegacyRequest = { yield_curve_bps: 35, unemployment: 4.1, hy_oas_bps: 270, indpro_yoy: 1, lei: 0 };
 
 /* ── copy (C.2) ──────────────────────────────────────────────────────────── */
 
@@ -132,7 +132,7 @@ const SUBHEAD = "Recession odds scored for Aug 2026, up 1.4 points in three mont
 // Iteration 1 step 5 (G4): the visible lede is three sentences; the material
 // divergence's second sentence sits behind the hero's Details (LEDE_MORE).
 const LEDE =
-  "The logistic model scores each month's recession odds from inputs three months old; recession months are 7% of its training months, and it is class-balanced, so scores are not calibrated probabilities. Elevated starts at 20%, High Risk at 40%. Macro ahead of markets: credit pricing and the model disagree. This is the recession model's own score, not the classifier's Recession Risk odds (the Regime context row).";
+  "The logistic model scores each month's recession odds from inputs three months old; recession months are 7% of its training months, and it is class-balanced, so scores are not calibrated probabilities. Elevated starts at 20%, High Risk at 40%. Macro ahead of markets: credit pricing and the regime classifier's Recession Risk odds disagree. This is the recession model's own score, not the classifier's Recession Risk odds (the Regime context row).";
 const LEDE_MORE = "The divergence is material and requires judgment.";
 const NOTE = "Sits in the Low Risk band (under 20%); recession months are 7% of the training months (class-balanced, so not a calibrated probability).";
 const PILL_TITLE = "The recession model's own band: Low Risk under 20%, Elevated 20 to 40%, High Risk 40% and above";
@@ -145,7 +145,7 @@ const CHART_CAPTION_24M =
 const CHART_CAPTION_MORE = "Inputs lagged three months; fitted and scored on the same history (in-sample), so the line is a fit, not a record of past forecasts.";
 // Iteration 1 X2 adds two served rows (Training sample, Latest data) before the reference thresholds.
 // fix/site-audit D6: "Latest data" (the newest stored inputs) was labelled "Inputs through", the chip's word for the score's input month.
-const SUMMARY_LABELS = ["Recession odds", "3 months ago", "Strongest input", "Curve 2s10s", "Model vs market", "Regime context", "Training sample", "Latest data", "Reference thresholds"];
+const SUMMARY_LABELS = ["Recession odds", "3 months ago", "Strongest input", "Curve 2s10s", "Credit vs regime odds", "Regime context", "Training sample", "Latest data", "Reference thresholds"];
 const THRESHOLDS = "2s10s < 0 · HY > 400 bps · unemployment +0.3 pp in 3m";
 const THRESHOLDS_TITLE = "Reference levels used in the desk read. Not model thresholds and not alert rules; none are served by the API.";
 const REGIME_ROW_TITLE = "The four-way classifier's leading regime and its odds; a separate classifier from the recession model above";
@@ -181,7 +181,7 @@ const COEF_NEGATIVE = new Set(["Unemployment rate", BREAKEVEN]);
 const COEF_CAPTION_TAIL = "Red bars raise recession odds as they rise; mint bars lower them.";
 // G4: two sentences visible; the third sits behind Details on the same tile.
 const DIVERGENCE_CAPTION =
-  /^Macro ahead of markets: credit-market pricing \(HY percentile\) minus the regime model's recession odds, on a [−-]100 to \+100 scale\. Beyond ±20 the divergence is material and requires judgment\.$/;
+  /^Macro ahead of markets: credit-market pricing \(HY percentile\) minus the regime classifier's Recession Risk odds \(not this page's recession probability\), on a [−-]100 to \+100 scale\. Beyond ±20 the divergence is material and requires judgment\.$/;
 const DIVERGENCE_DETAILS = "The number stays neutral; the word carries the verdict.";
 const MODEL_CARD_ROWS = ["Estimator", "Training target", "Training samples", "Features", "Look-ahead guard", "Latest data"];
 const MODEL_CARD_VALUES = [
@@ -244,9 +244,9 @@ const INPUTS_WORDS = "Daily Sep 17 · monthly Aug 2026 print";
 
 type Routes = Record<string, (url: URL, init?: RequestInit) => unknown>;
 /** Every scenario body the screen posts, in order. */
-const posted: RecessionScenarioRequest[] = [];
+const posted: RecessionScenarioLegacyRequest[] = [];
 function scenario(_url: URL, init?: RequestInit): RecessionScenarioResult {
-  const body = JSON.parse(String(init?.body)) as RecessionScenarioRequest;
+  const body = JSON.parse(String(init?.body)) as RecessionScenarioLegacyRequest;
   posted.push(body);
   return body.unemployment <= 4.5 ? LOW : HIGH;
 }
@@ -537,8 +537,8 @@ describe("RecessionScreen (checklist 07 E.1)", () => {
     expect(text(ddFor("Strongest input"))).toBe("HY credit spread · +2.58 log-odds per σ");
     expect(text(ddFor("Curve 2s10s"))).toBe("+33 bps · upward · 33rd pct of 30y");
     expect(ddFor("Curve 2s10s").style.color).not.toBe("var(--neg)");
-    expect(text(ddFor("Model vs market"))).toBe("Macro ahead of markets · -34 on ±100");
-    expect(ddFor("Model vs market").style.color).toBe("var(--amber)");
+    expect(text(ddFor("Credit vs regime odds"))).toBe("Macro ahead of markets · -34 on ±100");
+    expect(ddFor("Credit vs regime odds").style.color).toBe("var(--amber)");
     await waitFor(() => expect(text(ddFor("Regime context"))).toBe("Goldilocks 64% · classifier"));
     const link = within(ddFor("Regime context")).getByRole("link", { name: "Goldilocks" });
     expect(link).toHaveAttribute("href", "/app/regime-lab");
@@ -825,7 +825,7 @@ describe("RecessionScreen (checklist 07 E.1)", () => {
     expect(within(sensitivity()).queryByText(SCENARIO_EYEBROW)).toBeNull();
     expect(resetButton()).toBeEnabled();
     await waitFor(() => expect(posted.some((b) => b.unemployment === 4.8)).toBe(true));
-    const changed = posted.find((b) => b.unemployment === 4.8) as RecessionScenarioRequest;
+    const changed = posted.find((b) => b.unemployment === 4.8) as RecessionScenarioLegacyRequest;
     expect(changed).toEqual({ ...SEEDED, unemployment: 4.8 });
     await waitFor(() => expect(text(displaySpan())).toBe("49.0%"));
     expect(text(scenarioBadge())).toBe("High Risk");
@@ -956,7 +956,7 @@ describe("RecessionScreen (checklist 07 E.1)", () => {
     expect(text(tile)).toContain(DIVERGENCE_DETAILS);
     expect(within(tile).getByRole("button", { name: "Macro ahead of markets" })).toHaveClass("jargon");
     // The summary row and the tile agree.
-    await waitFor(() => expect(text(ddFor("Model vs market"))).toBe("Macro ahead of markets · -34 on ±100"));
+    await waitFor(() => expect(text(ddFor("Credit vs regime odds"))).toBe("Macro ahead of markets · -34 on ±100"));
   });
 
   it("#transparency: a positive score sits right of centre and the dash placeholder replaces a null score without a marker", async () => {
@@ -1138,7 +1138,7 @@ describe("RecessionScreen (checklist 07 E.1)", () => {
     await waitFor(() => expect(text(ddFor("Regime context"))).toBe(STATE_ERROR));
     expect(text(ddFor("Recession odds"))).toBe("11.6% · Low Risk");
     expect(text(ddFor("3 months ago"))).toBe("10.2% +1.4 pts · May 2026");
-    expect(text(ddFor("Model vs market"))).toBe("Macro ahead of markets · -34 on ±100");
+    expect(text(ddFor("Credit vs regime odds"))).toBe("Macro ahead of markets · -34 on ±100");
     expect(text(ddFor("Reference thresholds"))).toContain(THRESHOLDS);
     expect(text(summary()).match(new RegExp(STATE_ERROR.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g"))).toHaveLength(1);
     expect(text(hero())).not.toContain(ERROR_HEADLINE);

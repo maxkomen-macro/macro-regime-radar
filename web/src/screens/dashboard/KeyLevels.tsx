@@ -24,6 +24,7 @@ import { rateChange } from "../shared/rate-change";
 import type { VixShown } from "../shared/vix-shown";
 import { DASH } from "./hero-copy";
 import { recessionVintage, vintageOf } from "../shared/recession-vintage";
+import { bandEdges, featureLagWords } from "../recession/recession-copy";
 
 export interface SeriesLatest {
   series_id: string;
@@ -188,8 +189,8 @@ export default function KeyLevels({ regime, recession, credit, fedFunds, vixRead
           <Caption>
             {rec?.recession_prob != null ? (
               <>
-                {fmtProb(rec.recession_prob, "percent", 1)} sits in the {rec.recession_label} band (Elevated starts at 20%, High at 40%). The{" "}
-                <Jargon term="recession model">model</Jargon> scores each month from inputs three months old, trained on{" "}
+                {fmtProb(rec.recession_prob, "percent", 1)} sits in the {rec.recession_label} band (Elevated starts at {bandEdges(rec)[0]}%, High at {bandEdges(rec)[1]}%). The{" "}
+                <Jargon term="recession model">model</Jargon> {featureLagWords(rec) ? `reads ${featureLagWords(rec)}` : "scores each month from inputs three months old"}, trained on{" "}
                 <Jargon term="NBER">NBER</Jargon> dates{recessionVintage(vintageOf(rec), { lower: true }) ? `: ${recessionVintage(vintageOf(rec), { lower: true })}` : ""}.
               </>
             ) : recession.isError ? (
