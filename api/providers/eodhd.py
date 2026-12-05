@@ -20,9 +20,12 @@ or log line (redacted on the way out).
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import logging
 import random
 import time
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
@@ -49,6 +52,25 @@ PROVIDER = "eodhd"
 # Global ceiling on upstream calls: the plan allows far more, this is abuse
 # protection so a burst of visitors cannot turn into a burst of paid calls.
 _bucket = TokenBucket(rate=5.0, burst=20)
+
+# Review 2 (PR 83): a background read (the relay's previous-close backfill and
+# split check) takes a token only while this many stay behind for visitors,
+# checked and taken under the bucket's lock, so racing reads cannot spend them.
+_keep_tokens: contextvars.ContextVar[int] = contextvars.ContextVar("eodhd_keep_tokens", default=0)
+
+
+@contextlib.contextmanager
+def background_reads(keep: int) -> Iterator[None]:
+    """Calls made inside take a token only while `keep` remain afterwards."""
+    tok = _keep_tokens.set(keep)
+    try:
+        yield
+    finally:
+        _keep_tokens.reset(tok)
+
+
+def _take_token() -> bool:
+    return _bucket.take(1, keep=_keep_tokens.get())
 
 
 def _seg(value: str) -> str:
@@ -82,7 +104,7 @@ class EodhdClient:
     def _get(self, path: str, params: dict[str, Any], *, what: str, family: str | None = None, tickers: int = 1) -> Any:
         if not self.token:
             raise MissingToken(PROVIDER, "EODHD is not configured on this server.")
-        if not _bucket.take():
+        if not _take_token():
             raise RateLimited(PROVIDER, "Market-data requests are being throttled; retry in a moment.")
         url = f"{BASE}{path}"
         q = {**params, "api_token": self.token}
@@ -178,8 +200,14 @@ class EodhdClient:
             raise MalformedResponse(PROVIDER, "EODHD search came back in an unexpected shape.")
         return data
 
-    def splits(self, sym: str, *, from_: str) -> list[dict]:
+    def splits(self, sym: str, *, from_: str, strict: bool = False) -> list[dict]:
+        """EODHD's split list. Lenient by default (the actions panel reads any
+        other answer as no splits); `strict` raises on an answer that is not a
+        list of objects, so a day-change basis never reads it as "no split"
+        (independent review P2-b)."""
         data = self._get(f"/splits/{_seg(sym)}", {"fmt": "json", "from": from_}, what="splits")
+        if strict and not (isinstance(data, list) and all(isinstance(sp, dict) for sp in data)):
+            raise MalformedResponse(PROVIDER, "EODHD splits came back in an unexpected shape.")
         return data if isinstance(data, list) else []
 
     def dividends(self, sym: str, *, from_: str) -> list[dict]:

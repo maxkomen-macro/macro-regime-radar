@@ -405,12 +405,14 @@ def test_profile_eodhd_quote_and_identity_without_yahoo_fundamentals(up):
     """Was test_profile_eodhd_quote_plus_yfinance_fundamentals (fix/prelaunch-1):
     the quote and identity are EODHD's; fundamentals are null (not in the plan)
     and never filled from Yahoo."""
-    up.script["/api/real-time/AMZN.US"] = [(200, {"code": "AMZN.US", "timestamp": 1788552000, "open": 200, "high": 205, "low": 198, "close": 203.5, "volume": 12345, "previousClose": 201, "change": 2.5, "change_p": 1.24})]
+    # 15:30 ET Fri Sep 4 2026, inside the session: the row's own previousClose and change_p stand
+    # (a row stamped at the close is priced against the daily bars instead: test_stream_after_close.py).
+    up.script["/api/real-time/AMZN.US"] = [(200, {"code": "AMZN.US", "timestamp": 1788550200, "open": 200, "high": 205, "low": 198, "close": 203.5, "volume": 12345, "previousClose": 201, "change": 2.5, "change_p": 1.24})]
     up.script["/api/search/AMZN"] = [(200, [{"Code": "AMZN", "Exchange": "US", "Name": "Amazon.com Inc", "Type": "Common Stock", "Country": "USA", "Currency": "USD"}])]
     p = market.profile("amzn")
     assert p["quote_provider"] == "eodhd" and p["fundamentals_provider"] is None and p["fallback_used"] is False
     assert p["last"] == 203.5 and p["prev_close"] == 201 and p["day_change_pct"] == 1.24
-    assert p["market_ts"] == "2026-09-04T20:00:00Z" and p["delayed"] is True
+    assert p["market_ts"] == "2026-09-04T19:30:00Z" and p["delayed"] is True
     assert p["name"] == "Amazon.com Inc" and p["sector"] is None and p["market_cap"] is None
     assert sorted(up.paths()) == ["/api/real-time/AMZN.US", "/api/search/AMZN"]
 
