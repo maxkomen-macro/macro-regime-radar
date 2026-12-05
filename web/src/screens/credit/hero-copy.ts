@@ -50,26 +50,79 @@ export interface CreditHeroCopy {
 
 const n = (v: number): number => Math.round(v);
 
-/** The C4 why sentence by HY-percentile tercile (CreditScreen.tsx:321-325,
- * verbatim); null without a rank (rule 3). */
-export function whySentence(rank: number | null | undefined): string | null {
-  if (rank == null) return null;
-  if (rank <= 33) {
-    return "Lenders are pricing almost no default stress: spreads this tight leave little cushion, so the risk is asymmetric to widening, not to further tightening.";
-  }
-  if (rank <= 67) {
-    return "Spreads sit mid-range by history: neither stress nor complacency, so credit is not the deciding input for the regime call right now.";
-  }
-  return "Lenders are charging real default risk: wide spreads are the credit market's own recession vote and feed the recession model directly.";
+/**
+ * Site audit 2026-12-01 #3: what the tight-tercile sentences must not talk over.
+ * `hyWidened` / `cccWidened`: that series' spread widened month over month
+ * (sign only, served fields; never a magnitude threshold, G5). They are kept
+ * apart so a sentence names the series that moved: with the HY index down and
+ * CCC up, "spreads widened" would misstate the index (owner's review, PR 87).
+ * `distressed`: CCC at or past the 1,000 bps distress line, the same rule that
+ * badges the CCC card "Distressed" (SpreadMonitor.tsx). Any of them softens the
+ * tight-tercile sentences, so the hero never says "little default stress"
+ * beside a widening ladder or a Distressed CCC card.
+ */
+export interface LadderStress {
+  hyWidened: boolean;
+  cccWidened: boolean;
+  distressed: boolean;
 }
 
-/** The hero chart caption's tercile sentence (CreditScreen.tsx:409-414,
- * verbatim; C13); null without a rank. */
-export function chartTercile(rank: number | null | undefined): string | null {
+const CALM: LadderStress = { hyWidened: false, cccWidened: false, distressed: false };
+
+export function ladderStress(m: Pick<CreditMetrics, "hy_1w_change" | "ccc_1w_change" | "ccc_oas"> | null | undefined): LadderStress {
+  if (!m) return CALM;
+  return {
+    hyWidened: m.hy_1w_change != null && m.hy_1w_change > 0,
+    cccWidened: m.ccc_1w_change != null && m.ccc_1w_change > 0,
+    distressed: m.ccc_oas != null && m.ccc_oas >= 1000,
+  };
+}
+
+/** The C4 why sentence by HY-percentile tercile (CreditScreen.tsx:321-325);
+ * null without a rank (rule 3). The tercile is the served hy_pct_rank, the HY
+ * index's rank in its history since 1996 (the subhead names it), so the
+ * sentence names that basis too: Desk > Macro ranks the same spread against
+ * three years and can call it wide (site audit 2026-12-01 #3). In the tight
+ * third it names whichever series moved, and never says the index widened
+ * when only CCC did. */
+export function whySentence(rank: number | null | undefined, stress: LadderStress = CALM): string | null {
   if (rank == null) return null;
-  if (rank <= 33) return "Today's readings sit in the tight third of history: credit markets price almost no default stress.";
-  if (rank <= 67) return "Today's readings sit mid-range by history: neither stress nor complacency.";
-  return "Today's readings sit in the wide third of history: lenders are charging real default risk.";
+  if (rank <= 33) {
+    const { hyWidened, cccWidened, distressed } = stress;
+    if (distressed) {
+      const moved = hyWidened && cccWidened ? ", and both HY and CCC spreads widened on the month" : hyWidened ? ", and the HY spread widened on the month" : cccWidened ? ", and CCC spreads widened on the month" : "";
+      return `The HY index still sits in the tight third since 1996, but CCC is at or past the 1,000 bps distress line${moved}: the weakest credits are priced for real default risk.`;
+    }
+    if (hyWidened) {
+      return `The HY spread still sits in the tight third since 1996 but widened on the month${cccWidened ? ", as did CCC" : ""}, from a level that leaves little cushion.`;
+    }
+    if (cccWidened) {
+      return "The HY index sits in the tight third since 1996 and did not widen on the month; only CCC spreads did, so the added stress is in the weakest credits.";
+    }
+    return "Lenders are pricing little default stress: spreads in the tight third since 1996 leave little cushion, so the risk is asymmetric to widening, not to further tightening.";
+  }
+  if (rank <= 67) {
+    return "Spreads sit mid-range since 1996: neither stress nor complacency, so credit is not the deciding input for the regime call right now.";
+  }
+  return "Lenders are charging real default risk: spreads in the wide third since 1996 are the credit market's own recession vote and feed the recession model directly.";
+}
+
+/** The hero chart caption's tercile sentence (CreditScreen.tsx:409-414; C13),
+ * on the same since-1996 basis and the same softeners as the lede; null
+ * without a rank. The tercile is the HY index's rank alone, so the caption
+ * says "HY reading", never that every plotted series sits there (owner's
+ * review, PR 87), and "latest monthly", never "today's" (Codex S-02). */
+export function chartTercile(rank: number | null | undefined, stress: LadderStress = CALM): string | null {
+  if (rank == null) return null;
+  const head = "The latest monthly HY reading sits";
+  if (rank <= 33) {
+    if (stress.distressed) return `${head} in the tight third since 1996, though CCC is at or past its distress line.`;
+    if (stress.hyWidened) return `${head} in the tight third since 1996, though it widened on the month.`;
+    if (stress.cccWidened) return `${head} in the tight third since 1996, though CCC widened on the month.`;
+    return `${head} in the tight third since 1996: the index prices little default stress.`;
+  }
+  if (rank <= 67) return `${head} mid-range since 1996: neither stress nor complacency.`;
+  return `${head} in the wide third since 1996: lenders are charging real default risk.`;
 }
 
 /** "CCC moved +34 bps in the month, BB -2 bps and B +1 bps." A null rung's
@@ -101,6 +154,14 @@ const TIGHT_LEAD = "Tight here means ";
 const TIGHT_TERM = "IG above 150 bps";
 const TIGHT_TAIL = " with high yield still at or under 400 bps.";
 
+/** Site audit 2026-12-01 #13: data_as_of is a monthly observation stamped on
+ * the 1st ("Nov 01, 2026"), which reads as a day; print the month it stands
+ * for ("Nov 2026"). Any other shape passes through unchanged. */
+export function monthStamp(asOf: string): string {
+  const hit = /^([A-Z][a-z]{2}) 01, (\d{4})$/.exec(asOf.trim());
+  return hit ? `${hit[1]} ${hit[2]}` : asOf;
+}
+
 export function creditHero(m: CreditMetrics): CreditHeroCopy {
   const label = m.credit_label;
   const asOfIso = m.hy_series.length ? m.hy_series[m.hy_series.length - 1].date : null;
@@ -120,7 +181,7 @@ export function creditHero(m: CreditMetrics): CreditHeroCopy {
   }
 
   // Rules 3, 4 and 6.
-  const parts = [whySentence(m.hy_pct_rank), ladderSentence(m)].filter((s): s is string => s != null);
+  const parts = [whySentence(m.hy_pct_rank, ladderStress(m)), ladderSentence(m)].filter((s): s is string => s != null);
   const tight = label === "Tight";
   const ledeText = tight ? [...parts, `${TIGHT_LEAD}${TIGHT_TERM}${TIGHT_TAIL}`].join(" ") : parts.join(" ");
   let lede: ReactNode = null;
@@ -139,7 +200,7 @@ export function creditHero(m: CreditMetrics): CreditHeroCopy {
 
   // Rule 5.
   const footnote: string[] = [];
-  if (m.data_as_of) footnote.push(`Monthly spreads through ${m.data_as_of}`);
+  if (m.data_as_of) footnote.push(`Monthly spreads through ${monthStamp(m.data_as_of)}`);
   footnote.push(asOfIso ? `Classification ${label} for ${fmtMonYr(asOfIso)}` : `Classification ${label}`);
 
   // Rule 7.

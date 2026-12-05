@@ -129,7 +129,7 @@ describe("Macro tab", () => {
     const card = await screen.findByRole("region", { name: /^Credit/ });
     await waitFor(() => expect(card).toHaveTextContent("2.73%"));
     // §6: each spread dated; the band word is the served one; the range over its served window (the audit's §2.5, Q5).
-    expect(card).toHaveTextContent(/HY spread\s*2\.73%\s*tight · Sep 23/);
+    expect(card).toHaveTextContent(/HY spread\s*2\.73%\s*tight vs 3 years · Sep 23/);
     expect(card).toHaveTextContent(/3-year range\s*2\.6 – 4\.6%\s*since Sep 23, 2023/);
     expect(card).toHaveTextContent(/Investment grade\s*0\.77%\s*Sep 23/);
     // §12.8's rank over every finite observation in the window, 787 (S-12; PROVENANCE.md).

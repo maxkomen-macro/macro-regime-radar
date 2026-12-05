@@ -37,6 +37,10 @@ export const LEDGER_HEADS = [
 ] as const;
 /** The heads whose figures are outcomes counted from each firing's entry (Codex R-04). */
 const OUTCOME_HEADS: ReadonlySet<string> = new Set(["col-times", "col-up-month", "col-median", "col-vs-normal"]);
+/** Site audit 2026-12-01 #8: each value cell names its column, so the phone layout (ledger.css, under 640 px) can
+ * stack a row's figures under their labels instead of scrolling the table sideways. */
+const HEAD_OF: Readonly<Record<string, string>> = Object.fromEntries(LEDGER_HEADS);
+const lab = (id: string) => ({ "data-label": HEAD_OF[id] });
 const FILTER_IDS: readonly Filter[] = ["all", "firing", "reliable", "spx", "cross"];
 
 /** A row whose study can run (§12.5 `available`); an unavailable row is left out of every count but the header's. */
@@ -115,11 +119,11 @@ function Row({ r, onOpen }: { r: LedgerRow; onOpen: (slug: string) => void }) {
   return (
     <tr data-firing={firingToday(r) || undefined} tabIndex={0} onClick={() => onOpen(r.slug)} onKeyDown={key} aria-label={`${titleOf(r)}: open in Event Study`}>
       <th scope="row">{defineTerms(titleOf(r))}</th>
-      <td className="lg-mono">{typeof r.last_fired === "string" && dayLong(r.last_fired) ? dayLong(r.last_fired) : "—"}</td>
-      <td className="lg-mono">{fin(r.n) ? r.n : "—"}</td>
-      <td className="lg-mono">{fin(r.up_pct) ? pctPlain(r.up_pct) : "—"}</td>
+      <td className="lg-mono" {...lab("col-last-fired")}>{typeof r.last_fired === "string" && dayLong(r.last_fired) ? dayLong(r.last_fired) : "—"}</td>
+      <td className="lg-mono" {...lab("col-times")}>{fin(r.n) ? r.n : "—"}</td>
+      <td className="lg-mono" {...lab("col-up-month")}>{fin(r.up_pct) ? pctPlain(r.up_pct) : "—"}</td>
       {/* The median in the row's own served unit (§1.9): a yield target in bp, a price in log percent with its tooltip. */}
-      <td className="lg-mono">
+      <td className="lg-mono" {...lab("col-median")}>
         {fin(r.median) && moveText(r.median, r.target_unit ?? undefined) ? (
           <Signed value={r.median} title={tipOf(r.target_unit ?? undefined)}>
             {moveText(r.median, r.target_unit ?? undefined)}
@@ -129,7 +133,7 @@ function Row({ r, onOpen }: { r: LedgerRow; onOpen: (slug: string) => void }) {
         )}
       </td>
       {/* The row's own excess over its own baseline (§1.9, §4.1), in its own unit. */}
-      <td className="lg-mono">
+      <td className="lg-mono" {...lab("col-vs-normal")}>
         {fin(r.vs_normal) && vsNormalText(r.vs_normal, r.target_unit ?? undefined) ? (
           <Signed value={r.vs_normal} title={tipOf(r.target_unit ?? undefined)}>
             {vsNormalText(r.vs_normal, r.target_unit ?? undefined)}
@@ -138,10 +142,11 @@ function Row({ r, onOpen }: { r: LedgerRow; onOpen: (slug: string) => void }) {
           "—"
         )}
       </td>
-      <td className="lg-verdict">{knownVerdict(r.verdict) ? <VerdictPill verdict={r.verdict} className="lg-pill" /> : "—"}</td>
+      <td className="lg-verdict" {...lab("col-verdict")}>{knownVerdict(r.verdict) ? <VerdictPill verdict={r.verdict} className="lg-pill" /> : "—"}</td>
       {/* §8: "● Firing · day <n>", "○ Quiet", or "○ Stale · <evaluated_on>" (v3 §3), "—" when the state is not served; the tooltip names the session the row was evaluated on. S-01: an earlier session than today's reads "● Fired <day>" / "○ Quiet · <day>". */}
       <td
         className="lg-now"
+        {...lab("col-now-firing")}
         title={r.evaluated_on ? `evaluated on ${dayLong(r.evaluated_on)}` : undefined}
         data-tone={r.firing_now == null || r.stale == null ? undefined : r.stale ? "gray" : r.firing_now ? "green" : "gray"}
       >

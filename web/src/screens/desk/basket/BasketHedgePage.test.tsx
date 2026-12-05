@@ -369,7 +369,7 @@ describe("Basket & Hedge tab", () => {
     const step = await screen.findByRole("region", { name: /^How the basket trades/ });
     const index = within(step).getByRole("region", { name: /^Basket index/ });
     await waitFor(() => expect(index).toHaveTextContent("Up 155.8% since Mar 28, 2025"));
-    expect(index).toHaveTextContent("base 100 on Mar 28 · cap-weighted · buy-and-hold");
+    expect(index).toHaveTextContent("base 100 on Mar 28, 2025 · cap-weighted · buy-and-hold");
     expect(index).toHaveTextContent("Cap-weighted: market value at the start, current share counts (Yahoo, as of Oct 1, 2026). Bought at each company's market value at the start and held");
     expect(calls).toContain("GET /api/desk/basket/shares");
     expect(calls).toContain("GET /api/desk/basket/price?legs=NVDA%2CAVGO%2CAMD%2CTSM%2CMU%2CANET%2CVRT%2CCEG%2CCRWV%2CNBIS&method=hold&notional=1000000&weighting=cap");

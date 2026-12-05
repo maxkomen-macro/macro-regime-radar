@@ -32,6 +32,14 @@ describe("the DDL fixture (S-04, R-02)", () => {
     );
   });
 
+  it("never says the SQLite build already has the three layers (site audit #16, Codex S-06)", () => {
+    // The download sits under "not the current SQLite layout": the store keeps source and derived tables in one file.
+    expect(PIPELINE_DDL).not.toMatch(/same three-layer shape as the SQLite build/i);
+    expect(PIPELINE_DDL.split("\n")[2]).toBe(
+      "-- Today the SQLite store keeps source rows and derived tables in one file; this splits them into three layers. One idempotent daily job.",
+    );
+  });
+
   it("is the module the generator writes, byte for byte", async () => {
     const sql = new TextDecoder("utf-8", { fatal: true }).decode(await sqlBytes());
     expect(MODULE).toBe(render(sql));

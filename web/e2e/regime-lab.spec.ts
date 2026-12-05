@@ -468,6 +468,31 @@ test.describe("regime lab (checklist 04 E.3)", () => {
     expect(overflow, "History overflow at 390 px").toBeLessThanOrEqual(0);
   });
 
+  test("15b. transition outlook rows: the bar never collapses and the percentage stays in its row at 320 to 1440 px; from 768 px every label is whole (site audit #10, owner's review of PR 87)", async ({ page }) => {
+    for (const width of [320, 390, 640, 768, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 1000 });
+      await open(page);
+      await expect(page.locator("#transitions")).toContainText("stays ", { timeout: 30_000 });
+      const rows = await page.locator("#transitions .mrr-meter-row").evaluateAll((els) =>
+        els.map((r) => {
+          const [label, bar, value] = [...r.children] as HTMLElement[];
+          const inner = label.querySelector("span") as HTMLElement;
+          return {
+            label: (label.textContent ?? "").trim(),
+            bar: bar.getBoundingClientRect().width,
+            valueOut: value.getBoundingClientRect().right - r.getBoundingClientRect().right,
+            cut: inner.scrollWidth > inner.clientWidth + 1,
+          };
+        }),
+      );
+      expect(rows.length, `odds rows at ${width} px`).toBe(8);
+      // Main's fixed 112 px label leaves a 24 px bar at 320 px: never less than that.
+      for (const r of rows) expect(r.bar, `${r.label} bar at ${width} px`).toBeGreaterThanOrEqual(width >= 768 ? 48 : 20);
+      for (const r of rows) expect(r.valueOut, `${r.label} value past its row at ${width} px`).toBeLessThanOrEqual(0.5);
+      if (width >= 768) expect(rows.filter((r) => r.cut).map((r) => r.label), `labels cut at ${width} px`).toEqual([]);
+    }
+  });
+
   test("16. captures: the full page at 1672 for the region-by-region compare with regime-lab.png", async ({ page }) => {
     await open(page);
     await expect(summary(page).locator("dt")).toHaveCount(10, { timeout: 30_000 });
