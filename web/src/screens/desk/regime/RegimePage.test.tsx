@@ -25,6 +25,17 @@ function served(over: Over) {
   return out;
 }
 
+/** The pre-revision recession block (five inputs, all three months back, bands at 20 / 40, trained from 2003):
+ *  the fixture serves the revised model since plan v2, and the older API's shape keeps its own coverage here. */
+const LEGACY_REC = {
+  ...regime.recession,
+  band: "low",
+  band_edges: [0.2, 0.4],
+  feature_months: { yield_curve: "2026-05", unemployment: "2026-05", hy_spread: "2026-05", indpro_yoy: "2026-05", lei_proxy: "2026-05" },
+  training: { start: "2003-04", end: "2026-09" },
+};
+const legacyServed = () => served({ recession: LEGACY_REC });
+
 function renderTab() {
   return renderWithProviders(
     <Routes>
@@ -173,6 +184,7 @@ describe("Regime tab", () => {
     expect(card).toHaveTextContent("How it's decided: two signs");
   });
   it("recession: the model's score, its band, the month it is for, the gauge, the three stats and what it is (§5)", async () => {
+    stubDesk({ "/api/desk/regime": legacyServed });
     renderTab();
     const card = await screen.findByRole("region", { name: /Recession score/ });
     // fix/freshness 3b: one decimal, the value the app prints for the same served score.
@@ -190,8 +202,46 @@ describe("Regime tab", () => {
     expect(card).toHaveTextContent("What it is: a fitted model — five monthly indicators against NBER recession dates, trained Apr 2003 to Sep 2026; historical scores are in-sample.");
     expect(card.textContent).not.toMatch(/one-in-|over the next year|since 1970|Peak last cycle|Watch/);
   });
+  it("the revised model (plan v2): two inputs each at its own lag, read from the served months, on the 10 / 40 bands", async () => {
+    const revised = { ...regime.recession, score: 0.042, band: "low", band_edges: [0.1, 0.4], probability_month: "2027-01", inputs_through: "2026-10", feature_months: { curve_3m: "2026-01", ebp: "2026-10" }, training: { start: "1973-04", end: "2026-09" } };
+    stubDesk({ "/api/desk/regime": () => served({ recession: revised }) });
+    renderTab();
+    const card = await screen.findByRole("region", { name: /Recession score/ });
+    await waitFor(() => expect(card.querySelector(".rg-rec-line")?.textContent).toBe("4.2%Low."));
+    expect(card).toHaveTextContent("logistic model, two monthly inputs, each at its own lag");
+    expect(card.querySelector(".rg-rec-for")?.textContent).toBe("Scored for Jan\u00a02027 · inputs through Oct\u00a02026");
+    expect(card).toHaveTextContent(/Inputs through\s*Oct\s*read three and twelve months back/);
+    expect(card).toHaveTextContent("What it is: a fitted model — two monthly indicators against NBER recession dates, trained Apr 1973 to Sep 2026; historical scores are in-sample.");
+    const gauge = within(card).getByRole("img", { name: "Recession score 4.2%, low" });
+    expect([...gauge.querySelectorAll(".dk-gauge-track > span[data-tone]")].map((x) => Number(parseFloat((x as HTMLElement).style.width).toFixed(6)))).toEqual([10, 30, 60]);
+    expect(card.textContent).not.toMatch(/five|lagged three months|three-month lag/);
+  });
+  it("names the all-FRED version and prints its served reason when it serves (outside review, 2026-12-04)", async () => {
+    const reason = "The Board's excess bond premium file last covered Jun 2026, more than 3 months before Oct 2026, so the all-FRED version (the Baa−10y spread in its place) is serving.";
+    const fallback = { ...regime.recession, fallback: true, fallback_reason: reason, feature_months: { curve_3m: "2025-08", baa_10y: "2026-05" } };
+    stubDesk({ "/api/desk/regime": () => served({ recession: fallback }) });
+    renderTab();
+    const card = await screen.findByRole("region", { name: /Recession score/ });
+    await waitFor(() => expect(card.querySelector("[data-fallback]")?.textContent).toBe(reason));
+  });
+  it("prints no fallback line while the premium model serves", async () => {
+    renderTab();
+    const card = await screen.findByRole("region", { name: /Recession score/ });
+    await waitFor(() => expect(card.querySelector(".rg-rec-line")?.textContent).toBe("11.6%Elevated."));
+    expect(card.querySelector("[data-fallback]")).toBeNull();
+  });
+  it("the fixture's revised block: the served band on the 10 / 40 edges, inputs through the newest served month (plan v2)", async () => {
+    renderTab();
+    const card = await screen.findByRole("region", { name: /Recession score/ });
+    await waitFor(() => expect(card.querySelector(".rg-rec-line")?.textContent).toBe("11.6%Elevated."));
+    expect(card.querySelector(".rg-rec-for")?.textContent).toBe("Scored for Aug\u00a02026 · inputs through May\u00a02026");
+    expect(card).toHaveTextContent("logistic model, two monthly inputs, each at its own lag");
+    const gauge = within(card).getByRole("img", { name: "Recession score 11.6%, elevated" });
+    expect([...gauge.querySelectorAll(".dk-gauge-track > span[data-tone]")].map((x) => Number(parseFloat((x as HTMLElement).style.width).toFixed(6)))).toEqual([10, 30, 60]);
+    expect(card).toHaveTextContent("trained Apr 1973 to Sep 2026");
+  });
   it("Elevated is §5's word; without a served training span the box says nothing about one; without a served month, no line", async () => {
-    stubDesk({ "/api/desk/regime": () => served({ current: { ...regime.current, print: undefined }, recession: { ...regime.recession, band: "elevated", score: 0.27, training: null } }) });
+    stubDesk({ "/api/desk/regime": () => served({ current: { ...regime.current, print: undefined }, recession: { ...LEGACY_REC, band: "elevated", score: 0.27, training: null } }) });
     renderTab();
     const card = await screen.findByRole("region", { name: /Recession score/ });
     await waitFor(() => expect(card.querySelector(".rg-rec-line")?.textContent).toBe("27.0%Elevated."));
@@ -329,7 +379,7 @@ describe("Regime tab", () => {
   });
 
   it("null trends and a null probability: no broken sentence, the stats say Awaiting refresh", async () => {
-    stubDesk({ "/api/desk/regime": () => served({ current: { ...regime.current, growth: null, inflation: null }, recession: { ...regime.recession, score: null } }) });
+    stubDesk({ "/api/desk/regime": () => served({ current: { ...regime.current, growth: null, inflation: null }, recession: { ...LEGACY_REC, score: null } }) });
     renderTab();
     const where = await screen.findByRole("region", { name: /Where we are/ });
     await waitFor(() => expect(where).toHaveTextContent(/Growth\s*Awaiting refresh/));

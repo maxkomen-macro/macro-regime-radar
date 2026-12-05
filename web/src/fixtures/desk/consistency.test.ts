@@ -207,13 +207,16 @@ describe("the regime row and the recession score (§5, §12.1, §12.6)", () => {
     expect(regime.current.latest_print).toBe(months[months.length - 1].month);
     expect([overview.tiles.regime.odds, regime.current.odds, regime.current.classifier?.agrees]).toEqual([0.4246, 0.4246, true]);
   });
-  it("the Overview tile's recession fields are the Regime tab's; the band follows v3 §11's edges", () => {
+  it("the Overview tile's recession fields are the Regime tab's; the band follows the served edges", () => {
     const r = regime.recession;
     const t = overview.tiles.recession;
-    for (const k of ["score", "probability_month", "inputs_through", "band", "band_edges"] as const) expect(t[k]).toEqual(r[k]);
+    for (const k of ["score", "probability_month", "inputs_through", "feature_months", "band", "band_edges"] as const) expect(t[k]).toEqual(r[k]);
     const band = r.score < r.band_edges[0] ? "low" : r.score < r.band_edges[1] ? "elevated" : "high_risk";
     expect(r.band).toBe(band);
-    expect(r.band_edges).toEqual([0.2, 0.4]);
+    // Plan v2 (approved 2026-12-02): Low under 10%, Elevated 10 to 40%, High from 40% (src/analytics/recession.py BAND_EDGES).
+    expect(r.band_edges).toEqual([0.1, 0.4]);
+    // inputs_through is the newest of the served input months.
+    expect(r.inputs_through).toBe(Object.values(r.feature_months).sort().at(-1));
   });
 });
 

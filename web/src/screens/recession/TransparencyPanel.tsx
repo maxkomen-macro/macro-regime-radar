@@ -22,7 +22,7 @@ import Disclosure from "../shared/Disclosure";
 import Jargon from "../shared/Jargon";
 import { Caption, MISSING, StateNote, capStyle, eyebrowStyle, mono } from "../shared/screen-ui";
 import { useFreshReport } from "../shared/useFreshReport";
-import { BREAKEVEN_LABEL, featureCurrent, featureLabel, inputsThrough } from "./recession-copy";
+import { BREAKEVEN_LABEL, featureCurrent, featureLabel, inputsThrough, monthOf, monthsWord, servedFeature, servedFeatures } from "./recession-copy";
 import { SRC, Stamp } from "../shared/Stamp";
 import { recessionVintage, vintageOf } from "../shared/recession-vintage";
 import type { RecessionPanelProps } from "./panel-props";
@@ -61,7 +61,7 @@ function CoefficientsTile({ m }: { m: RecessionMetrics }): JSX.Element {
               alignItems: "center",
             }}
           >
-            <span style={{ fontFamily: "var(--font-ui)", fontSize: 13, color: "var(--text-2)" }}>{featureLabel(name)}</span>
+            <span style={{ fontFamily: "var(--font-ui)", fontSize: 13, color: "var(--text-2)" }}>{featureLabel(name, m)}</span>
             <DivergingBar value={coef} max={maxAbs} />
             <span style={{ ...mono, fontSize: "var(--fs-body-s)", fontWeight: 600, textAlign: "right", color: coef < 0 ? "var(--mint)" : "var(--neg)" }}>
               {fmtSigned(coef, 2)}
@@ -76,7 +76,7 @@ function CoefficientsTile({ m }: { m: RecessionMetrics }): JSX.Element {
       {coefs.length > 0 && (
         <>
           <Caption>
-            A one-σ rise in {featureLabel(coefs[0][0])} {coefs[0][1] >= 0 ? "adds" : "subtracts"}{" "}
+            A one-σ rise in {featureLabel(coefs[0][0], m)} {coefs[0][1] >= 0 ? "adds" : "subtracts"}{" "}
             {Math.abs(coefs[0][1]).toFixed(2)} {coefs[0][1] >= 0 ? "to" : "from"} the{" "}
             <Jargon term="log-odds">log-odds</Jargon> of recession: the model&apos;s strongest
             input. Red bars raise recession odds as they rise; mint bars lower them.
@@ -149,7 +149,7 @@ function DivergenceTile({ m }: { m: RecessionMetrics }): JSX.Element {
         {/* X11 caption (RecessionScreen.tsx:313-318 before Phase 7), verbatim. */}
         <Caption>
           <Jargon term="divergence">{m.divergence_label}</Jargon>: credit-market pricing (HY
-          percentile) minus the regime model&apos;s recession odds, on a −100 to +100 scale.
+          percentile) minus the regime classifier&apos;s Recession Risk odds (not this page&apos;s recession probability), on a −100 to +100 scale.
           Beyond ±20 the divergence is material and requires judgment.
         </Caption>
         <Disclosure variant="quiet" title="Details">
@@ -164,7 +164,9 @@ function ModelCardTile({ m }: { m: RecessionMetrics }): JSX.Element {
   // The payload's block passed like on the screen: an awaiting block overrides
   // a cached report's dates (desk/hardening, Codex R-31).
   const report = useFreshReport();
-  const through = inputsThrough((ids) => report.group(ids, m.freshness)).text;
+  const through = inputsThrough((ids) => report.group(ids, m.freshness), m).text;
+  const served = servedFeatures(m);
+  if (served && m.model) return <ServedModelCard m={m} info={m.model} features={served} through={through} />;
   // The six rows (RecessionScreen.tsx:660-679 before Phase 7), verbatim; no "Last refit" (F4).
   const rows: [string, string][] = [
     ["Estimator", "Logistic regression, class-balanced"],
@@ -195,6 +197,58 @@ function ModelCardTile({ m }: { m: RecessionMetrics }): JSX.Element {
         standing in for the Conference Board leading index (USSLIND), which stopped publishing in
         February 2020.
       </Caption>
+    </Card>
+  );
+}
+
+/** The revised model's card: an unweighted logistic regression on the served features, each at its own lag, with
+ * the training sample, the held-out record and the source of each input, all served. */
+function ServedModelCard({
+  m,
+  info,
+  features,
+  through,
+}: {
+  m: RecessionMetrics;
+  info: NonNullable<RecessionMetrics["model"]>;
+  features: NonNullable<ReturnType<typeof servedFeatures>>;
+  through: string;
+}): JSX.Element {
+  const since = monthOf(info.sample_start);
+  const rows: [string, string][] = [
+    ["Estimator", info.weighting === "none" ? "Logistic regression, unweighted" : `Logistic regression, ${info.weighting} weighting`],
+    ["Training target", `NBER USREC months${since ? ` since ${since}` : ""}`],
+    ["Training samples", `${m.training_n ?? m.n_training_samples} months`],
+    ["Features", features.map((f) => `${f.label} (${monthsWord(f.lag_months)} before)`).join(" · ")],
+    ["Sources", [...new Set(features.map((f) => f.source))].join(" · ")],
+  ];
+  // Outside review (2026-12-04): a retrospective cross-validation on today's stored data, not a real-time record.
+  if (info.heldout) rows.push(["Cross-validation (retrospective)", `AUC ${info.heldout.auc.toFixed(2)} · Brier ${info.heldout.brier.toFixed(3)}`]);
+  rows.push(["Latest data", through]);
+  const ebp = servedFeature(m, "ebp");
+  return (
+    <Card variant="tile" padding="12px 18px" style={{ minWidth: 0 }}>
+      <div style={eyebrowStyle}>Model card</div>
+      <dl style={{ display: "grid", gap: 6, margin: "10px 0 0" }}>
+        {rows.map(([k, v]) => (
+          <div key={k} style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
+            <dt style={{ ...mono, fontSize: "var(--fs-meta)", color: "var(--text-3)", whiteSpace: "nowrap" }}>{k}</dt>
+            <dd style={{ fontFamily: "var(--font-ui)", fontSize: "var(--fs-meta)", color: "var(--text-2)", textAlign: "right", margin: 0 }}>{v}</dd>
+          </div>
+        ))}
+      </dl>
+      {info.fallback ? <Caption>{info.fallback_reason ?? "The all-FRED version of the model is serving."}</Caption> : null}
+      {ebp ? (
+        <Caption>
+          The excess bond premium is the Federal Reserve Board&apos;s (Gilchrist and Zakrajšek); the Board revises its whole history each
+          month, so past scores can shift a little.
+        </Caption>
+      ) : null}
+      {info.heldout ? (
+        <Disclosure variant="quiet" title="Details">
+          <Caption style={{ marginTop: 0 }}>{info.heldout.method}</Caption>
+        </Disclosure>
+      ) : null}
     </Card>
   );
 }

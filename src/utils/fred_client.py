@@ -26,7 +26,7 @@ def fetch_series(series_id: str, lookback_years: int = 10) -> pd.Series:
     return _to_monthly(_download(series_id, lookback_years))
 
 
-def fetch_series_observed(series_id: str, lookback_years: int = 10) -> tuple[pd.Series, str | None, float | None]:
+def fetch_series_observed(series_id: str, lookback_years: int = 10, start: str | None = None) -> tuple[pd.Series, str | None, float | None]:
     """
     B6 (2026-09-18): the monthly series exactly as fetch_series returns it, plus
     the true date and value of the newest observation.
@@ -35,17 +35,21 @@ def fetch_series_observed(series_id: str, lookback_years: int = 10) -> tuple[pd.
     their date says nothing about how fresh a daily series is; counting lag
     from it read current values as nine business days behind by mid-month.
     The caller records the true date in source_watermarks.
+
+    `start` (an ISO date) replaces the lookback window for a series whose
+    history must begin at a fixed month (src/config.HISTORY_START: the
+    recession model's inputs and target).
     """
-    raw = _download(series_id, lookback_years)
+    raw = _download(series_id, lookback_years, start=start)
     last_obs = raw.index[-1].strftime("%Y-%m-%d") if len(raw) else None
     last_value = float(raw.iloc[-1]) if len(raw) else None
     return _to_monthly(raw), last_obs, last_value
 
 
-def _download(series_id: str, lookback_years: int) -> pd.Series:
+def _download(series_id: str, lookback_years: int, start: str | None = None) -> pd.Series:
     """Raw observations from FRED, blanks dropped, sorted by date."""
     client = get_fred_client()
-    start  = get_start_date(lookback_years)
+    start  = start or get_start_date(lookback_years)
     end    = get_end_date()
 
     # FRED answers an outage with HTTP 200 and a non-XML body, which fredapi

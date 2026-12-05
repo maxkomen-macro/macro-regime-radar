@@ -39,6 +39,13 @@ answered fails); otherwise it is dropped and the served generation stands. A
 result is never patched into a published generation: the rebuild is its own
 generation, from its own copy, so one response still reads one generation.
 
+A generation is also built again from the same file when the calendar month
+changes (Codex A-07): the recession model chooses between the Board's premium
+and its all-FRED version by how far the premium trails the current month
+(src/analytics/recession._select), so a month-old generation could keep serving
+the premium model's number after the fallback is due. The new month's
+generation is built and published like any other, hold-back included.
+
 Before the first generation exists, a request waits up to WAIT_S seconds for
 it, then gets 503 with Retry-After and a "warming" body; /health/ready reports
 ready only once the first pass has completed.
@@ -59,7 +66,7 @@ import sqlite3
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -146,6 +153,7 @@ class Generation:
     item_ms: dict[str, float] = field(default_factory=dict)
     staged_at: str = ""
     as_of: str = ""  # the New York date the copy was staged: the Desk reads no row dated after it (review R-06)
+    month: str = ""  # the calendar month its items were computed in (_clock_month; Codex A-07)
     built_at: str | None = None
     build_ms: float | None = None
     # Codex R-34: the assistant's own copy of this generation, built on its first query
@@ -246,6 +254,13 @@ def _fresh(exc: BaseException) -> BaseException:
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _clock_month() -> str:
+    """The calendar month a generation's results depend on: the recession
+    model's selection reads the current month (recession._today, the same
+    date.today()). A new month builds a new generation from the same file."""
+    return date.today().strftime("%Y-%m")
 
 
 def _same_path(a: Path | str, b: Path | str) -> bool:
@@ -459,6 +474,15 @@ class AnalyticsWorker:
             if cur is None:
                 self.state = "no_database"
             return
+        month = _clock_month()
+        if cur is not None and cur.key == key and _same_path(cur.source, src) and cur.month != month:
+            # Codex A-07: the same file in a new month, built whole as a new generation (hold-back
+            # and staging backoff as for a new file; the hold is not cleared below, so its attempts count)
+            for blocked in (self._failed, self._hold):
+                if blocked is not None and blocked[0] == key and time.monotonic() < blocked[2]:
+                    return
+            self._build(src, key, month=month)
+            return
         if cur is not None and cur.key == key and _same_path(cur.source, src):
             if self._held is not None or self._failed is not None:  # the file went back to the one being served
                 # (a rebuild's staging error included: the R-01 note is what still stands, V-02)
@@ -466,12 +490,12 @@ class AnalyticsWorker:
             self._failed = self._hold = None
             r = self._rebuild
             if r is not None and r[0] == key and time.monotonic() >= r[2]:
-                self._build(src, key, rebuild=True)  # R-01: an item's import failed; the same file, rebuilt whole
+                self._build(src, key, rebuild=True, month=month)  # R-01: an item's import failed; the same file, rebuilt whole
             return
         for blocked in (self._failed, self._hold):
             if blocked is not None and blocked[0] == key and time.monotonic() < blocked[2]:
                 return  # this file could not be staged, or its items failed: wait out the backoff
-        self._build(src, key)
+        self._build(src, key, month=month)
 
     def _stage(self, src: Path, key: tuple) -> Generation | None:
         gid = next(self._ids)
@@ -516,7 +540,7 @@ class AnalyticsWorker:
         return Generation(id=gid, key=key, source=src, uri=uri, anchor=anchor, owner=self,
                           staged_at=staged.strftime("%Y-%m-%dT%H:%M:%SZ"), as_of=staged.astimezone(_cal.NY).date().isoformat())
 
-    def _build(self, src: Path, key: tuple, *, rebuild: bool = False) -> None:
+    def _build(self, src: Path, key: tuple, *, rebuild: bool = False, month: str | None = None) -> None:
         self.state = "building"
         t0 = time.perf_counter()
         try:
@@ -529,6 +553,9 @@ class AnalyticsWorker:
             self.state = "ready" if self._current is not None else "idle"
             log.info("staging %s: the file changed during its copy; discarded, the next poll copies it again", src)
             return
+        if gen is not None:
+            # sampled before any item runs: a month that turns during the build rebuilds on the next poll
+            gen.month = month if month is not None else _clock_month()
         if gen is None:
             if rebuild and self._current is not None:
                 # a rebuild that could not stage its copy is one of its attempts

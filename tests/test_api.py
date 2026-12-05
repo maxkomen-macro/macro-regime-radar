@@ -400,7 +400,17 @@ def test_api_recession_probability():
     assert 0.0 <= body["recession_prob"] <= 100.0
     assert body["recession_label"] in {"Low Risk", "Elevated", "High Risk"}
     assert body["recession_prob_series"]
-    assert set(body["current_inputs"]) == {"unrate", "hy_oas", "indpro_yoy", "lei"}
+    # Plan v2 (2026-12-02): the served model names its own inputs; current_inputs carries exactly those.
+    model = body["model"]
+    keys = [f["key"] for f in model["features"]]
+    assert model["id"] in {"curve_ebp", "curve_baa"} and keys[0] == "curve_3m"
+    assert keys == (["curve_3m", "ebp"] if model["id"] == "curve_ebp" else ["curve_3m", "baa_10y"])
+    assert model["fallback"] == (model["id"] == "curve_baa") and (model["fallback_reason"] is None) == (not model["fallback"])
+    assert set(body["current_inputs"]) == set(keys)
+    assert [f["lag_months"] for f in model["features"]] == [12, 3] and model["weighting"] == "none"
+    assert body["band_edges"] == [10.0, 40.0]
+    assert body["benchmark"]["target_month"] == body["probability_month"]
+    assert 0.0 <= body["benchmark"]["probability"] <= 100.0
 
 
 def test_api_freshness():
@@ -536,33 +546,40 @@ def test_api_credit_metrics_one_truth_with_oas():
 # ── Recession sensitivity (night-2) ──────────────────────────────────────────
 
 def test_api_recession_scenario_reproduces_baseline():
-    """POSTing the model's current inputs must land in the headline
-    probability's neighborhood — a unit error (bps fed where % belongs) would
-    saturate the logistic and blow far past this tolerance. The gap is NOT
-    zero by design: the headline scores 3-month-LAGGED features (anti-look-
-    ahead), while current_inputs are the unshifted readings — the Streamlit
-    sensitivity panel shows the same nonzero delta at its default positions."""
+    """Plan v2: POSTing the served model's own inputs for the scored month
+    reproduces the headline (they are exactly what it scored); a body that
+    does not name exactly the served features is refused (422); the older
+    five-field body scores the baseline and says which fields it ignored."""
     metrics = client.get("/api/recession/probability").json()
-    cur = metrics["current_inputs"]
-    if any(cur.get(k) is None for k in ("unrate", "hy_oas", "indpro_yoy", "lei")):
+    feats = metrics["model"]["features"]
+    if any(f["value"] is None for f in feats):
         pytest.skip("model inputs incomplete in this snapshot")
-    req = {
-        "yield_curve_bps": max(-200, min(300, metrics["yield_curve_spread"])),
-        "unemployment": max(2.0, min(15.0, cur["unrate"])),
-        "hy_oas_bps": max(100, min(2000, cur["hy_oas"])),
-        "indpro_yoy": max(-20.0, min(10.0, cur["indpro_yoy"])),
-        "lei": max(-5.0, min(5.0, cur["lei"])),
-    }
-    r = client.post("/api/recession/scenario", json=req)
+    inputs = {f["key"]: f["value"] for f in feats}
+    r = client.post("/api/recession/scenario", json={"inputs": inputs})
     assert r.status_code == 200
     body = r.json()
-    assert 0.0 <= body["probability"] <= 100.0
     assert body["label"] in {"Low Risk", "Elevated", "High Risk"}
-    assert abs(body["probability"] - metrics["recession_prob"]) < 15.0
-    assert body["delta_pp"] is not None
+    assert abs(body["probability"] - metrics["recession_prob"]) <= 0.05 + 1e-9  # rounded to one place
+    assert body["delta_pp"] is not None and abs(body["delta_pp"]) <= 0.1 and body["ignored_fields"] is None
+    # outside review (2026-12-04): the answer names the fit that scored it, the headline's own
+    assert body["fit_id"] and body["fit_id"] == metrics["model"]["fit_id"]
+    # moving the curve changes the answer
+    steep = client.post("/api/recession/scenario", json={"inputs": {**inputs, "curve_3m": inputs["curve_3m"] + 2.0}}).json()
+    assert steep["probability"] != body["probability"]
 
-    bad = client.post("/api/recession/scenario", json={**req, "unemployment": 55})
-    assert bad.status_code == 422
+    first = feats[0]["key"]
+    assert client.post("/api/recession/scenario", json={"inputs": {first: 0.0}}).status_code == 422  # missing one
+    assert client.post("/api/recession/scenario", json={"inputs": {**inputs, "hy_oas": 3.0}}).status_code == 422  # unknown
+    assert client.post("/api/recession/scenario", json={"inputs": {**inputs, first: 1e6}}).status_code == 422  # typo guard
+
+    legacy = {"yield_curve_bps": 50, "unemployment": 4.3, "hy_oas_bps": 300, "indpro_yoy": 1.0, "lei": 0.2}
+    old = client.post("/api/recession/scenario", json=legacy)
+    assert old.status_code == 200
+    ob = old.json()
+    assert ob["ignored_fields"] == list(legacy) and ob["delta_pp"] == 0.0
+    assert ob["fit_id"] == metrics["model"]["fit_id"]
+    assert abs(ob["probability"] - metrics["recession_prob"]) <= 0.05 + 1e-9
+    assert client.post("/api/recession/scenario", json={**legacy, "unemployment": 55}).status_code == 422
 
 
 # ── LBO endpoints (night-2) ──────────────────────────────────────────────────

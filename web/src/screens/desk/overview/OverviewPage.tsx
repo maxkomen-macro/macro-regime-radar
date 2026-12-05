@@ -23,7 +23,7 @@ import { bandWord, capitalize, dayLong, dayShort, etTime, isFiniteNumber as fin,
 import { Awaiting, DroppedNote, LiveBadge, NotServedBadge, Signed, StampBadge, Unserved, UnservedCard, UnservedLine, useBlockUnserved, useUnserved, VerdictPill, LoadingLine, FailedLine, FailedScope, useLoadFailed } from "../kit/ui";
 import { useQuotes } from "../../../live/quotes";
 import { vixShown, type VixShown } from "../../shared/vix-shown";
-import { recessionVintage } from "../../shared/recession-vintage";
+import { inputLags, recessionVintage } from "../../shared/recession-vintage";
 import VerdictDefinitions from "../kit/VerdictDefinitions";
 import MonitoredRows from "../kit/MonitoredRows";
 import { REGIME_TONE } from "../kit/palette";
@@ -139,12 +139,17 @@ export function monthsBetween(from: string | null | undefined, to: string | null
  * D6, shared/recession-vintage; it read "based on Jun 2026 data" here and "Scored for Sep 2026" on the
  * Recession tab); "" when neither month is served. A month and its year never part across lines. */
 function basedOn(r: RecessionTile): string {
-  return recessionVintage(r, { lower: true, nbsp: true }) ?? "";
+  return recessionVintage({ ...r, inputs_word: staggered(r) ? "through" : "from" }, { lower: true, nbsp: true }) ?? "";
+}
+
+/** The revised recession model reads each input at its own lag, so its served input months differ (plan v2). */
+function staggered(r: RecessionTile): boolean {
+  return (inputLags(r.probability_month, r.feature_months)?.length ?? 0) > 1;
 }
 
 /** The recession tile's sub-line (desk/pdf-polish item 2d, D6): "<band> · scored for <probability_month> · inputs from <inputs_through>". */
 export function recessionWords(r: RecessionTile): string {
-  return [bandWord(r.band) || null, basedOn(r) || null].filter(Boolean).join(" · ");
+  return [bandWord(r.band) || null, basedOn(r) || null, r.fallback ? "all-FRED version" : null].filter(Boolean).join(" · ");
 }
 
 /** The hover on the tile's vintage, "scored for <month> · inputs from <month>" (item 2d, D6), both months and the gap read from the served answer, never
@@ -156,6 +161,10 @@ export function recessionLag(r: RecessionTile): string | null {
   const scored = monthLong(r.probability_month);
   const inputs = monthLong(r.inputs_through);
   if (gap == null || gap < 1 || !scored || !inputs) return null;
+  // The revised model (plan v2): "…reads each input at its own lag, three and twelve months earlier, so January's
+  // score uses readings up to October." The lags come from the served input months.
+  const lags = inputLags(r.probability_month, r.feature_months);
+  if (lags && lags.length > 1) return `The recession model reads each input at its own lag, ${lags.map(numberWord).join(" and ")} months earlier, so ${scored}'s score uses readings up to ${inputs}.`;
   return `The recession model reads data from ${numberWord(gap)} month${gap === 1 ? "" : "s"} earlier, so ${scored}'s score uses ${inputs}'s readings.`;
 }
 
@@ -169,6 +178,8 @@ function RecessionSub({ r }: { r: RecessionTile }) {
       {band}
       {band && based ? " · " : null}
       {based ? lag ? <Term def={lag}>{based}</Term> : based : null}
+      {/* Which version serves (outside review, 2026-12-04), its served reason on hover. */}
+      {r.fallback ? <>{band || based ? " · " : null}{r.fallback_reason ? <Term def={r.fallback_reason}>all-FRED version</Term> : "all-FRED version"}</> : null}
     </>
   );
 }

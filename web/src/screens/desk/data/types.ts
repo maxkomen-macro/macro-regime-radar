@@ -143,7 +143,8 @@ export interface PipelineProvider {
 
 /** §12.9 (D2): the providers of the stored rows. More than one entry is mixed-source coverage. */
 export interface PipelineStored {
-  /** row_provider: each row's own provider column; table_writer: raw_series, whose one writer is FRED. */
+  /** row_provider: each row's own provider column; table_writer: a raw_series row, named by the series' one writer
+   * (FRED, or the Federal Reserve Board for the excess bond premium). */
   basis: "row_provider" | "table_writer";
   rows: number;
   /** The provider of the newest stored row, in words. */
@@ -217,12 +218,16 @@ export interface RegimeRow {
 }
 
 /** The recession model's score (§12.6): a fraction for `probability_month`, from inputs through
- * `inputs_through`; the band by v3 §11's edges (low < 0.20 ≤ elevated < 0.40 ≤ high_risk). */
+ * `inputs_through` (the newest input month); the band by the served `band_edges` (10 / 40 for the revised model,
+ * 20 / 40 on an older API). */
 export type RecessionBand = "low" | "elevated" | "high_risk";
 export interface RecessionScore {
   score: number | null;
   probability_month?: string;
   inputs_through?: string;
+  /** Whether the all-FRED version serves (the premium missing, broken or late), and why; an older API omits both. */
+  fallback?: boolean | null;
+  fallback_reason?: string | null;
   band?: RecessionBand;
   band_edges?: [number, number] | null;
   freq?: string;
@@ -240,7 +245,8 @@ export interface VolGap {
 
 export interface OverviewTiles {
   regime?: RegimeRow;
-  recession?: RecessionScore;
+  /** `feature_months`: each input's month (the revised model reads its inputs at different lags; an older API omits it). */
+  recession?: RecessionScore & { feature_months?: Record<string, string> };
   /** §12.1: the S&P against its 50- and 200-day averages; `unavailable` when either average is null. */
   trend?: {
     state: TrendState;

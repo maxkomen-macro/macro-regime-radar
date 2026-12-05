@@ -435,7 +435,11 @@ SOURCE_BY_ID: dict[str, str] = {
     "lbo_all_in_rate": "derived: FEDFUNDS + BAMLH0A0HYM2",
     # desk/cap-weight: the preset baskets' share counts, read by the full refresh (src/market_data/share_counts.py)
     "share_counts": "Yahoo shares outstanding (stored by the full refresh)",
+    # Recession model revision (plan v2): a monthly raw_series row that is not FRED's (src/fetch_ebp.py)
+    "EBP": "Federal Reserve Board (excess bond premium file)",
 }
+# raw_series rows whose writer is not FRED: worded by SOURCE_BY_ID, never given a FRED series id.
+NON_FRED_RAW: tuple[str, ...] = ("EBP",)
 SOURCE_BY_KIND: dict[str, str] = {
     "fred": "FRED",
     "market": "stored market data",
@@ -461,25 +465,31 @@ DESK_POSITIONS = "Desk · Position Monitor"
 DESK_EVENT_STUDY = "Desk · Event Study"
 
 FEEDS: dict[str, list[str]] = {
-    "INDPRO": [REGIME, SIGNALS, RECESSION],
+    "INDPRO": [REGIME, SIGNALS],
     "CPIAUCSL": [REGIME, SIGNALS],
-    "UNRATE": [REGIME, SIGNALS, RECESSION],
-    "DGS10": [SIGNALS, RECESSION, CREDIT, DASHBOARD, DESK_POSITIONS],
-    "DGS2": [SIGNALS, RECESSION, DASHBOARD],
+    "UNRATE": [REGIME, SIGNALS],
+    "DGS10": [SIGNALS, CREDIT, DASHBOARD, DESK_POSITIONS],
+    "DGS2": [SIGNALS, DASHBOARD],
     "VIXCLS": [SIGNALS, DASHBOARD, DESK_POSITIONS],
-    "BAMLH0A0HYM2": [SIGNALS, RECESSION, CREDIT, LBO, DESK_POSITIONS],
+    "BAMLH0A0HYM2": [SIGNALS, CREDIT, LBO, DESK_POSITIONS],
     "BAMLC0A0CM": [CREDIT],
     "BAMLH0A1HYBB": [CREDIT],
     "BAMLH0A2HYB": [CREDIT],
     "BAMLH0A3HYC": [CREDIT],
-    "T10YIE": [RECESSION, PRICED],
-    "T5YIE": [RECESSION, PRICED],
+    "T10YIE": [PRICED],
+    "T5YIE": [PRICED],
     "DFII10": [PRICED],
     "DFII5": [PRICED],
     "SOFR": [PRICED],
     "FEDFUNDS": [PRICED, LBO],
     "USREC": [f"{RECESSION} (training target)"],
-    "USSLIND": [f"{RECESSION} (staleness probe only; discontinued Feb 2020)"],
+    "USSLIND": ["Stored history only (discontinued Feb 2020; no model reads it)"],
+    # Recession model revision (plan v2): the 10y-3m spread (GS10 - TB3MS), the Board's premium,
+    # and Baa - GS10 for the all-FRED fallback.
+    "GS10": [RECESSION],
+    "TB3MS": [RECESSION],
+    "EBP": [RECESSION],
+    "BAA": [f"{RECESSION} (all-FRED fallback)"],
     "market_daily": [MARKETS, DASHBOARD, "Quote cards", DESK_POSITIONS],
     "market_intraday": [MARKETS, "Quote cards"],
     "asset_prices": [ALLOCATION, DESK_EVENT_STUDY],  # the engine reads ^GSPC and GC=F here
@@ -529,7 +539,7 @@ def inventory_rows(series: list[dict]) -> list[dict]:
             {
                 **s,
                 "source": SOURCE_BY_ID.get(sid) or SOURCE_BY_KIND.get(kind, kind or "unknown"),
-                "source_id": sid if kind == "fred" else None,
+                "source_id": sid if kind == "fred" and sid not in NON_FRED_RAW else None,
                 "feeds": list(FEEDS.get(sid, [])),
             }
         )

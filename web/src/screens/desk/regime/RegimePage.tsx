@@ -16,12 +16,12 @@ import { droppedOf } from "../data/schema";
 import type { Read, RegimeResponse, NextPrint as NextPrintRow, PublishedPrint, PublishedRow } from "../data/types";
 import { PageTitle } from "../DeskTopBar";
 import type { DeskPage } from "../desk-sections";
-import { REGIME_TAGGED_LINE, bandWord, capitalize, dayShort, monthLong, monthShort, monthYear, num, oddsPct, ordinalWord, pct, pctPlain, rowWords, year } from "../kit/format";
+import { REGIME_TAGGED_LINE, bandWord, capitalize, dayShort, monthLong, monthShort, monthYear, num, numberWord, oddsPct, ordinalWord, pct, pctPlain, rowWords, year } from "../kit/format";
 import Gauge from "../kit/Gauge";
 import { AdvancedPanel, Awaiting, DroppedNote, LiveBadge, NotServedBadge, ReadBox, Signed, Stat, StatRow, Unserved, UnservedCard, UnservedLine, useAdvanced, useBlockUnserved, useUnserved, LoadingLine, FailedScope } from "../kit/ui";
 import "./regime.css";
 import { Term, defineTerms } from "../kit/Term";
-import { recessionVintage } from "../../shared/recession-vintage";
+import { inputLags, recessionVintage } from "../../shared/recession-vintage";
 
 /** §5's key: Goldilocks green, Overheating amber, Stagflation red, Recession Risk gray. */
 export const REGIME_KEY: Record<string, "green" | "amber" | "red" | "gray"> = { Goldilocks: "green", Overheating: "amber", Stagflation: "red", "Recession Risk": "gray" };
@@ -246,16 +246,24 @@ function Recession({ r, state }: { r: RegimeResponse | undefined; state: State }
   // §5, fix/site-audit D6: the band word, then the app's one vocabulary for the score's vintage,
   // "Scored for <probability_month> · inputs from <inputs_through>" (shared/recession-vintage).
   const band = bandWord(rec?.band);
-  const scoredFor = recessionVintage(rec, { nbsp: true }) ?? "";
+  // Recession model revision (plan v2): the revised model reads each input at its own lag (the curve twelve months
+  // before the scored month, credit three), so its served input months differ; the older model read all five from
+  // one month. The words follow the served months, never a typed count or lag.
+  const lags = inputLags(rec?.probability_month, rec?.feature_months);
+  const staggered = lags != null && lags.length > 1;
+  const count = rec?.feature_months ? numberWord(Object.keys(rec.feature_months).length) : null;
+  const scoredFor = recessionVintage(rec ? { ...rec, inputs_word: staggered ? "through" : "from" } : rec, { nbsp: true }) ?? "";
   const trained = rec?.training && monthYear(rec.training.start) && monthYear(rec.training.end) ? `, trained ${monthYear(rec.training.start)} to ${monthYear(rec.training.end)}` : "";
-  if (unserved) return <UnservedCard headingId="rg-rec" className="rg-card" title="Recession score" sub="logistic model, five monthly inputs lagged three months" labels={["Inputs from", "A year ago", "Peak since 2015"]} block={unserved} advanced />;
+  const sub = staggered ? `logistic model, ${count} monthly inputs, each at its own lag` : rec ? "logistic model, five monthly inputs lagged three months" : "logistic model on monthly inputs";
+  const inputsLabel = staggered ? "Inputs through" : "Inputs from";
+  if (unserved) return <UnservedCard headingId="rg-rec" className="rg-card" title="Recession score" sub="logistic model on monthly inputs" labels={["Inputs from", "A year ago", "Peak since 2015"]} block={unserved} advanced />;
   return (
     <Card
       id="rg-rec"
       title="Recession score"
-      sub="logistic model, five monthly inputs lagged three months"
+      sub={sub}
       busy={quiet}
-      footer={<AdvancedPanel adv={adv} items="the five inputs · fit and out-of-sample record · every month scored" missing="The logistic model's inputs, its fit record and its monthly history are not served yet." />}
+      footer={<AdvancedPanel adv={adv} items={`the ${staggered ? count : "five"} inputs · fit and out-of-sample record · every month scored`} missing="The logistic model's inputs, its fit record and its monthly history are not served yet." />}
     >
       {rec && score != null ? (
         <>
@@ -265,6 +273,8 @@ function Recession({ r, state }: { r: RegimeResponse | undefined; state: State }
             {band ? <span className="rg-rec-words">{band}.</span> : null}
           </p>
           {scoredFor ? <p className="rg-rec-for">{scoredFor}</p> : null}
+          {/* Which version serves (outside review, 2026-12-04): the served reason, never typed here. */}
+          {rec.fallback ? <p className="rg-rec-for" data-fallback="">{rec.fallback_reason || "The all-FRED version is serving."}</p> : null}
           {edges && fin(edges[0]) && fin(edges[1]) ? (
             <Gauge
               min={0}
@@ -287,7 +297,7 @@ function Recession({ r, state }: { r: RegimeResponse | undefined; state: State }
       )}
       {rec ? (
         <StatRow cols={3}>
-          <Stat label="Inputs from" value={monthShort(rec.inputs_through)} awaiting={!monthShort(rec.inputs_through)} sub="three-month lag by design" />
+          <Stat label={inputsLabel} value={monthShort(rec.inputs_through)} awaiting={!monthShort(rec.inputs_through)} sub={staggered ? `read ${lags.map(numberWord).join(" and ")} months back` : "three-month lag by design"} />
           {/* §5: "—" when a year ago's month is absent (served null), never Awaiting refresh. */}
           <Stat label="A year ago" value={rec.year_ago && fin(rec.year_ago.score) ? pctPlain(rec.year_ago.score, 1) : "—"} sub={rec.year_ago ? monthYear(rec.year_ago.probability_month) : undefined} />
           <Stat label="Peak since 2015" tone="amber" value={rec.peak && fin(rec.peak.score) ? pctPlain(rec.peak.score, 1) : undefined} awaiting={!rec.peak || !fin(rec.peak.score)} sub={rec.peak ? monthYear(rec.peak.probability_month) : undefined} />
@@ -296,7 +306,7 @@ function Recession({ r, state }: { r: RegimeResponse | undefined; state: State }
         <AwaitingStats labels={["Inputs from", "A year ago", "Peak since 2015"]} quiet={quiet} />
       )}
       <ReadBox label="What it is" className="rg-method">
-        a fitted model — five monthly indicators against NBER recession dates{trained}; historical scores are in-sample. It is the only fitted thing on the site, and it is labeled as one wherever it appears.
+        {staggered ? <>a fitted model — {count} monthly indicators against NBER recession dates</> : <>a fitted model — five monthly indicators against NBER recession dates</>}{trained}; historical scores are in-sample. It is the only fitted thing on the site, and it is labeled as one wherever it appears.
       </ReadBox>
     </Card>
   );

@@ -1,5 +1,12 @@
 """The recession score under real-time data (Desk plan D8, research only).
 
+RETIRED with the recession model revision (plan v2, approved 2026-12-02): this
+study measured the five-input model (2s10s, UNRATE, HY OAS, INDPRO YoY and the
+breakeven spread, lagged three months) that the revision replaced, and its
+results describe that model only. The served model now reads the 10y−3m spread
+and the Board's excess bond premium, which this study does not cover; `run`
+refuses after its output check. The text below describes the retired study.
+
 `src/analytics/recession.py` fits a logistic model on today's database and
 scores every month from features three rows earlier. Two of its five
 features are revised after publication (UNRATE, INDPRO's 12-month change);
@@ -41,7 +48,7 @@ from scripts.research import alfred, safeio
 
 VINTAGED = ("UNRATE", "INDPRO", "USREC")
 OUTPUTS = ("recession_histories.csv", "recession_summary.json")
-BAND_EDGES = (20.0, 40.0)  # percent: recession._classify_prob and desk_items_macro.RECESSION_BAND_EDGES
+BAND_EDGES = (20.0, 40.0)  # percent: the retired five-input model's bands (the served model's are recession.BAND_EDGES)
 
 
 def band(p: float) -> str:
@@ -113,6 +120,8 @@ def run(cache: Path, db: Path, out: Path) -> dict:
     from src.analytics import recession as rec
 
     safeio.guard_outputs(db, [out / f for f in OUTPUTS])  # Codex S-7: before any computation
+    raise RuntimeError("vintage_recession measured the five-input recession model retired by the revision "
+                       "(plan v2, 2026-12-02); it does not cover the served model, so it no longer runs.")
     tables = {s: alfred.load(cache, s) for s in VINTAGED}
     original_path = rec.DB_PATH
     # Codex S-8: the store check, the replica check, every fit and every feature
