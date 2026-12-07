@@ -400,3 +400,9 @@ def test_the_dev_counts_and_sizes_are_hashed():
     fr = _build(PHASE3, DEV, 777, 200.0)
     fr["phase3b"]["sizes_sha256"] = "0" * 64
     assert any("sizes' sha256" in w for w in B.check(fr))
+
+
+def test_a_build_without_the_records_folder_is_refused():
+    """CR7-AM9-1: a valid-looking record hash is not enough; build re-hashes the records from their folder."""
+    with pytest.raises(B.Refused, match="no dev records folder"):
+        _build(PHASE3, DEV, 777, 200.0, records_root=None)

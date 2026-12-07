@@ -283,6 +283,8 @@ def build(base: dict, dev: dict, seed: int, cap_hours: float, seed_note: str | N
     why = _seed_why(seed) + _cap_why(cap_hours)
     if not (isinstance(cap_approval, str) and cap_approval.strip()):
         why.append("the CPU cap names no approval")
+    if records_root is None:     # CR7-AM9-1: the dev records are re-hashed at build, always
+        why.append("no dev records folder: the records must be re-hashed at build")
     files = F.file_hashes()
     why += _evidence_why(evidence, files, records_root)
     if why:
