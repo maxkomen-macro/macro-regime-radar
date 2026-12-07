@@ -199,6 +199,16 @@
       "state": "source",
       "validated_at": "2026-12-01T00:11:39Z",
       "validation_sha256": "9d0b6506b72d6e04acac9fb0e089d2f2e2883451b280ed4322379a6927eebcfe"
+    },
+    "2026-W50": {
+      "db_sha256": "195e2c2f839dd62646896e8bab365fc502313b44c49e14deb83276007d97742d",
+      "origin_attempt": 1,
+      "origin_run_id": 47808335065,
+      "pin_session": "2026-12-04",
+      "reason": null,
+      "state": "source",
+      "validated_at": "2026-12-07T11:18:40Z",
+      "validation_sha256": "7b1b807c2d1ed758b4174a3cfbc223f8ee80c17e598db785847045c98bc6afda"
     }
   }
 }
