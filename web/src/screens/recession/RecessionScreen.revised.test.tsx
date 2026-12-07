@@ -441,6 +441,35 @@ describe("Recession page against the revised API", () => {
     await waitFor(() => expect(figure()).toContain("6.1%"));
   });
 
+  it("holds back a same-fit scenario scored against another headline (outside review, 2026-12-07)", async () => {
+    // A revised premium month past the training sample moves the headline (4.2 to 5.2 here) under one fit id.
+    let baseline = 4.2;
+    stubFetch({
+      "/api/recession/probability": () => revised({ recession_prob: 5.2, model: { ...revised().model!, fit_id: "fit-served" } }),
+      "/api/recession/scenario": () => ({ probability: 6.1, label: "Low Risk", color: "#2ecc71", baseline_prob: baseline, delta_pp: 6.1 - baseline, fit_id: "fit-served" }),
+      "/api/regime/latest": () => REGIME,
+      "/api/freshness": () => freshness(),
+    });
+    const { client } = renderWithProviders(
+      <main id="main-content">
+        <RecessionScreen />
+      </main>,
+      { route: ROUTE },
+    );
+    await screen.findByRole("heading", { level: 1, name: "5.2%" });
+    const figure = () => text(document.querySelector("[data-figure='scenario']"));
+    await waitFor(() => expect(document.querySelector("[data-figure='scenario']")).not.toBeNull());
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    expect(figure()).not.toContain("6.1%");
+    baseline = 5.2;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["recession", "scenario"] });
+    });
+    await waitFor(() => expect(figure()).toContain("6.1%"));
+  });
+
   it("never shows a scenario without a baseline from an API that predates fit ids (outside review, 2026-12-04)", async () => {
     stubFetch({
       "/api/recession/probability": () => revised(),
@@ -526,8 +555,11 @@ describe("revised copy helpers", () => {
 
 describe("which fit a scenario belongs to (outside review, 2026-12-04)", () => {
   const served = { recession_prob: 4.2, model: { ...revised().model!, fit_id: "abc" } };
-  it("matches on the fit id when the API serves one, whatever the baseline", () => {
+  it("matches on the fit id and the headline when the API serves an id", () => {
     expect(sameFit({ baseline_prob: 4.2, fit_id: "abc" }, served)).toBe(true);
+    // Outside review (2026-12-07): a revised input month moves the headline under the same fit.
+    expect(sameFit({ baseline_prob: 5.2, fit_id: "abc" }, served)).toBe(false);
+    expect(sameFit({ baseline_prob: null, fit_id: "abc" }, served)).toBe(false);
     expect(sameFit({ baseline_prob: 4.2, fit_id: "xyz" }, served)).toBe(false);
     expect(sameFit({ baseline_prob: 4.2 }, served)).toBe(false);                     // one side without an id
     expect(sameFit({ baseline_prob: 4.2, fit_id: "abc" }, { recession_prob: 4.2, model: revised().model })).toBe(false);
@@ -540,7 +572,9 @@ describe("which fit a scenario belongs to (outside review, 2026-12-04)", () => {
     expect(sameFit(undefined, old)).toBe(false);
   });
   it("keys the scenario query on the fit id when served", () => {
-    expect(scenarioFit(revised({ model: { ...revised().model!, fit_id: "abc" } }))).toBe("fit:abc");
+    expect(scenarioFit(revised({ model: { ...revised().model!, fit_id: "abc" } }))).toBe("fit:abc|4.2");
+    // the same fit under a revised headline is another key, so the cached answer is not reused
+    expect(scenarioFit(revised({ recession_prob: 5.2, model: { ...revised().model!, fit_id: "abc" } }))).toBe("fit:abc|5.2");
     expect(scenarioFit(revised())).toBe("2027-01|4.2");
   });
   it("drops inputs written for another feature set, even while a debounce still holds them", () => {
