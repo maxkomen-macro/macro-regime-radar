@@ -324,8 +324,8 @@ export default function LandingPage() {
           >
             <p style={{ margin: 0, textWrap: "pretty" }}>
               This terminal reads the U.S. economy from primary data: growth, inflation, jobs, credit and interest
-              rates, refreshed each morning the pipeline runs and dated on every screen. A statistical model states
-              which of four regimes the market is in
+              rates, refreshed each morning the pipeline runs and dated on every screen. A rule-based classifier, reading
+              whether growth and inflation are rising or falling, states which of four regimes the market is in
               (Goldilocks, Overheating, Stagflation, or Recession Risk: the weather patterns that decide which assets
               work) and prints its odds next to the call.
             </p>

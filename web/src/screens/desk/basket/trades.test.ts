@@ -26,7 +26,7 @@ describe("Basket & Hedge's lead sentences", () => {
     expect(momentumLead(SAMPLE.index)).toBe("RSI(14) is 51, the index is 14.6% below its Jun 2, 2026 peak and the last 21 sessions moved at 40% a year.");
     expect(compareLead(SAMPLE, "1y")).toBe("Over the last year (since Sep 22, 2025) the basket returned +8.6%, against +23.7% for QQQ and +16.4% for SPY; over a year it has moved 1.71× QQQ, correlation 0.77.");
     expect(compareLead(SAMPLE, "6m")).toBe("Since Mar 24, 2026 the basket is +14.4%, against +27.2% for QQQ and +18.1% for SPY; over a year it has moved 1.71× QQQ, correlation 0.77.");
-    expect(rsLead(SAMPLE.compare!["6m"]!.points, SAMPLE.compare!["6m"]!.base_date)).toBe("Basket ÷ benchmark, 100 on Mar 24: against QQQ at 90, below its 50-day average; against SPY at 97, below its 50-day average.");
+    expect(rsLead(SAMPLE.compare!["6m"]!.points, SAMPLE.compare!["6m"]!.base_date)).toBe("Basket ÷ benchmark, 100 on Mar 24, 2026: against QQQ at 90, below its 50-day average; against SPY at 97, below its 50-day average.");
     expect(contributionLead(SAMPLE)).toBe("VRT added 33.0 of the index's 113.8 points since Mar 28; SMCI added the least, 2.5.");
     expect(concentrationLead(SAMPLE.concentration)).toBe("VRT, NVDA and AVGO are 59% of the basket at the last close; it holds like 6.1 equal-weight names, and its names' average pairwise correlation is 0.43.");
     expect(liquidityLead(SAMPLE)).toBe("At $1,000,000 the slowest name to trade is CEG: 0.00076 days at 20% of its 20-day average dollar volume.");

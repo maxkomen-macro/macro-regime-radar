@@ -37,7 +37,8 @@ import "./pipeline.css";
 export const LINEAGE: readonly { step: string; lines: readonly string[] }[] = [
   { step: "Sources", lines: ["FRED API", "Yahoo Finance", "EODHD (live tape, end-of-day options)"] },
   // The full refresh runs at 11:17 UTC daily and 00:23 UTC Tuesday to Saturday (the audit's §10 #21).
-  { step: "Fetch", lines: ["GitHub Actions", "full refresh daily", "news-only hourly"] },
+  // Site audit 2026-12-01 #16: the hourly news run is a schedule GitHub can delay, not a guarantee.
+  { step: "Fetch", lines: ["GitHub Actions", "full refresh daily", "news-only, scheduled hourly"] },
   { step: "Validate", lines: ["schema + range checks", "as-of ≤ today", "gap detection"] },
   { step: "Transform", lines: ["z-scores, MAs", "regime labels", "forward returns"] },
   { step: "Store", lines: ["SQLite snapshot", "published as release asset", "Snowflake-ready schema"] },
@@ -278,7 +279,7 @@ function Bridge() {
       <pre className="pl-schema" tabIndex={0} aria-label="The three-layer schema" data-board-copy>
         {SCHEMA_PREVIEW}
       </pre>
-      <p className="pl-mono-note">Same three-layer shape as the SQLite build today · RAW → CUR → MART · idempotent daily job</p>
+      <p className="pl-mono-note">RAW → CUR → MART · idempotent daily job · today the SQLite store keeps source rows and derived tables in one file</p>
       <div className="pl-buttons">
         <button type="button" className="dk-btn" data-kind="light" onClick={() => void exportStudy()} disabled={busy !== null}>
           Export current study → CSV

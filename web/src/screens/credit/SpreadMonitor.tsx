@@ -7,7 +7,7 @@
  * Crisis > 700, Stressed > 400, Tight IG > 150) plus the 1,000 bps distress
  * line for CCC; the meters are the served percentile ranks for HY and IG and
  * the served distress-line share for CCC (F1: no rank is served for BB or B,
- * so their meter slot is marked "No percentile served" over an empty track;
+ * so their meter slot is marked "Percentile not tracked for this rung" over an empty track;
  * Iteration 1 G3 keeps one slot layout across the five cards). The MoM colour rule of the pre-Phase-6
  * SpreadCard survives inside the first mono line: widening red, tightening
  * green, the text unchanged.
@@ -51,7 +51,7 @@ interface Tier {
 }
 
 /** The marked empty meter slot: no rank is served for this tier (F1). */
-const NO_RANK = { kind: "none" as const, pct: 0, label: "No percentile served" };
+const NO_RANK = { kind: "none" as const, pct: 0, label: "Percentile not tracked for this rung" };
 
 const rankMeter = (rank: number | null) =>
   rank != null ? { kind: "rank" as const, pct: rank, label: "Percentile since 1996" } : NO_RANK;
