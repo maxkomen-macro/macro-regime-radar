@@ -346,8 +346,8 @@ test.describe("credit (checklist 06 E.3)", () => {
       const text = await visibleText(card);
       expect(meters, `${CARD_NAMES[i]} meter`).toBe(1);
       if (i < 2) expect(text).toContain("Percentile since 1996");
-      else if (i < 4) expect(text).toContain("No percentile served");
-      else expect(text).toMatch(/Vs the 1,000 bps distress line|No percentile served/);
+      else if (i < 4) expect(text).toContain("Percentile not tracked for this rung");
+      else expect(text).toMatch(/Vs the 1,000 bps distress line|Percentile not tracked for this rung/);
       if (i >= 2) expect(text).not.toContain("Percentile since 1996");
       expect(text).not.toContain("Last alert");
       note(`card-${i + 1}`, `${CARD_NAMES[i]} · ${badge}`);

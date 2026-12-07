@@ -177,3 +177,85 @@
 .lg-table tbody tr:focus-visible th .dk-term {
   text-decoration-color: var(--dk-t4);
 }
+
+/* Site audit 2026-12-01 #8: on a phone the 960 px table scrolled sideways with no cue and cut its dates. Under 640 px
+   each row stacks: the signal's name across the top, then its seven figures in three columns, each under the label
+   its cell carries (data-label, the column head's words); the heads above become a wrapped key that still defines
+   each term. Wider than that the table and its scroll region are as before. */
+@media (max-width: 640px) {
+  .lg-table {
+    min-width: 0;
+  }
+  .lg-table,
+  .lg-table tbody {
+    display: block;
+  }
+  .lg-table colgroup {
+    display: none;
+  }
+  /* The column heads stay, as a wrapped key above the rows: each still opens its definition on a tap (pdf-polish 7). */
+  .lg-table thead {
+    display: block;
+    border-bottom: 1px solid var(--dk-border);
+  }
+  .lg-table thead tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    padding: 8px 0 10px;
+  }
+  .lg-table thead th,
+  .lg-table thead th:first-child {
+    display: block;
+    height: auto;
+    padding: 0;
+    text-align: left;
+    border-bottom: 0;
+  }
+  .lg-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px 12px;
+    height: auto;
+    padding: 10px 0 12px;
+  }
+  .lg-table tbody th[scope="row"] {
+    grid-column: 1 / -1;
+    padding: 0;
+    white-space: normal;
+  }
+  .lg-table tbody td {
+    display: block;
+    text-align: left;
+    white-space: normal;
+    min-width: 0;
+  }
+  .lg-table tbody td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 2px;
+    font-family: var(--dk-mono);
+    font-size: 10.5px;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    color: var(--dk-t4);
+  }
+  .lg-table .lg-verdict {
+    text-align: left;
+  }
+  /* Codex S-07: the table's fixed 92 px pill is wider than a third of a 320 or 360 px phone; here it fits its cell. */
+  .lg-table .lg-pill {
+    width: auto;
+    max-width: 100%;
+  }
+  /* "○ Quiet · Nov 30" and "● Firing · day 10" read whole: the Latest cell takes two of the three columns. */
+  .lg-table tbody td.lg-now {
+    grid-column: span 2;
+    white-space: nowrap;
+  }
+  .lg-table td.lg-unavailable,
+  .lg-table td.lg-empty {
+    grid-column: 1 / -1;
+    padding-left: 0;
+  }
+}

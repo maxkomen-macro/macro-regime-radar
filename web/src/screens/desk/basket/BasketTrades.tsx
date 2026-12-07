@@ -58,7 +58,7 @@ function IndexCard({ p, state, range, setRange }: { p: BasketPriceResponse | und
     <TradeCard
       className="bh-index"
       title="Basket index"
-      sub={p?.start ? `base 100 on ${dayShort(p.start)} · ${p.weighting === "cap" ? "cap-weighted · " : ""}${p.method === "monthly" ? "rebalanced monthly" : "buy-and-hold"}` : "base 100"}
+      sub={p?.start ? `base 100 on ${dayLong(p.start)} · ${p.weighting === "cap" ? "cap-weighted · " : ""}${p.method === "monthly" ? "rebalanced monthly" : "buy-and-hold"}` : "base 100"}
       lead={p ? indexLead(p) : null}
       state={state}
       extra={<RangeChips className="bh-range" ranges={BASKET_RANGES} value={range} onChange={setRange} />}
@@ -233,7 +233,7 @@ function CompareCard({ p, state, range }: { p: BasketPriceResponse | undefined; 
   const pts = c?.points ?? [];
   const ready = state === "ready" && !!c;
   return (
-    <TradeCard className="bh-compare" title="Against the Nasdaq and the S&P" sub={c?.base_date ? `rebased to 100 on ${dayShort(c.base_date)}` : "rebased to 100"} lead={ready && p ? compareLead(p, range) : null} state={state}>
+    <TradeCard className="bh-compare" title="Against the Nasdaq and the S&P" sub={c?.base_date ? `rebased to 100 on ${dayLong(c.base_date)}` : "rebased to 100"} lead={ready && p ? compareLead(p, range) : null} state={state}>
       {ready ? (
         <Lines
           pts={pts}

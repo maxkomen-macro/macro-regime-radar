@@ -1,6 +1,6 @@
 -- PROPOSED Snowflake export schema (not the current SQLite layout); nothing in this project creates it.
 -- Macro Regime Radar · Desk: the Snowflake landing (RAW → CUR → MART)
--- Same three-layer shape as the SQLite build; one idempotent daily job.
+-- Today the SQLite store keeps source rows and derived tables in one file; this splits them into three layers. One idempotent daily job.
 
 CREATE SCHEMA IF NOT EXISTS RAW;
 CREATE SCHEMA IF NOT EXISTS CUR;

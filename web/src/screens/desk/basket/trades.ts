@@ -165,7 +165,7 @@ export function rsLead(pts: readonly ComparePoint[], base: string | null | undef
   const s = rsWords(last.rs_spy, last.rs_spy_ma50);
   const parts = [q ? `against QQQ ${q}` : null, s ? `against SPY ${s}` : null].filter(Boolean) as string[];
   if (!parts.length) return null;
-  return `Basket ÷ benchmark, 100 on ${dayShort(base)}: ${parts.join("; ")}.`;
+  return `Basket ÷ benchmark, 100 on ${dayLong(base)}: ${parts.join("; ")}.`;
 }
 
 /** The legs with a served contribution, largest first. */

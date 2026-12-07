@@ -601,8 +601,39 @@ test.describe("desk v2", () => {
       expect(cut).toBe(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     }
-    // Reached from the keyboard, the scroll region shows its ring.
+    // Site audit 2026-12-01 #8: at 390 each row stacks (name, then its figures under their labels), so nothing scrolls
+    // sideways and no figure is cut; every value cell carries its column's label.
+    const stacked = await page.locator(".lg-table tbody tr:not([data-unavailable])").evaluateAll((trs) =>
+      trs.map((tr) => [...tr.querySelectorAll("td")].every((td) => td.getAttribute("data-label") && td.scrollWidth <= td.clientWidth + 1 && td.getBoundingClientRect().right <= window.innerWidth)),
+    );
+    expect(stacked.length).toBeGreaterThan(0);
+    expect(stacked.every(Boolean)).toBe(true);
+    // Codex S-07: on the narrowest phones too, each figure and verdict pill stays inside its own cell.
+    for (const width of [360, 320]) {
+      await page.setViewportSize({ width, height: 900 });
+      await settle(page, 250);
+      const narrow = await page.locator(".lg-table tbody tr:not([data-unavailable])").evaluateAll((trs) =>
+        trs.map((tr) =>
+          [...tr.querySelectorAll("td")].every((td) => {
+            const cell = td.getBoundingClientRect();
+            const pill = td.querySelector(".lg-pill")?.getBoundingClientRect();
+            return td.scrollWidth <= td.clientWidth + 1 && cell.right <= window.innerWidth && (!pill || pill.right <= cell.right + 0.5);
+          }),
+        ),
+      );
+      expect(narrow.length).toBeGreaterThan(0);
+      expect(narrow.every(Boolean)).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+    }
+    await page.setViewportSize({ width: 390, height: 900 });
+    await settle(page, 250);
     const region = page.getByRole("region", { name: "The signals table" });
+    expect(await region.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1);
+    // Between the phone layout and 960 px the table keeps its columns and scrolls in its own region; reached from the
+    // keyboard, the region shows its ring.
+    await page.setViewportSize({ width: 800, height: 900 });
+    await settle(page, 250);
+    expect(await region.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeGreaterThan(1);
     await region.focus();
     await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Tab");

@@ -26,13 +26,14 @@
  * which dedupes to the one request either way.
  */
 
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { Card, GaugeBar, MeterRow, SectionHeader, Tag } from "../../components";
 import { useRegimeDuration, useRegimeHistory, useRegimeLatest, useTransitions } from "../../api/queries";
 import type { Regime, RegimeDuration, TransitionOutlook } from "../../api/types";
 import { fmtMonYr, fmtProb, ordinal, tidyProse } from "../../lib/format";
+import { useBreakpoint } from "../../lib/useBreakpoint";
 import Jargon from "../shared/Jargon";
 import { Caption, MISSING, StateNote, eyebrowStyle, monoNoteStyle } from "../shared/screen-ui";
 import Disclosure from "../shared/Disclosure";
@@ -187,8 +188,26 @@ export function CycleSection({ duration, history }: { duration: UseQueryResult<R
 
 /* ── Transition outlook ─────────────────────────────────────────────────── */
 
-function OddsRows({ current, stay, rows, labelWidth = 112 }: { current: string; stay: number | null; rows: TransitionOutlook["transitions_3m"]; labelWidth?: number }) {
+// Site audit 2026-12-01 #10: 112 px cut "stays Overheating" and "→ Recession Risk" at desktop width. The longest
+// label, "stays Recession Risk" with its swatch, measures 137 px at the 13 px label size, so 148 px holds it whole
+// with room for font differences. Owner's review of PR 87: a fixed wider label left the bar 0 px at 320 and 1 px at
+// 640, so it is responsive. Below 768 px (useBreakpoint's isNarrow, the app's one width switch) the rows keep main's
+// fixed 112 px label exactly, bar and all. From 768 px the label track is up to 148 px and the bar keeps at least
+// ODDS_BAR_MIN px; MeterRow's 44 px value track is kept, so the percentage stays in its row. Owner's re-check: the
+// narrowest tile from 768 px is at 860 px with the sidebar open (a 250 px row), where a 168 px track with a 48 px
+// floor cut the label; 148 + 32 fits it whole.
+const NARROW_LABEL = 112;
+const ODDS_LABEL = 148;
+const ODDS_BAR_MIN = 32;
+function oddsStyle(labelWidth: number, narrow: boolean): CSSProperties | undefined {
+  if (narrow) return undefined;
+  return { gridTemplateColumns: `minmax(0, ${labelWidth}px) minmax(${ODDS_BAR_MIN}px, 1fr) 44px` };
+}
+function OddsRows({ current, stay, rows, labelWidth = ODDS_LABEL }: { current: string; stay: number | null; rows: TransitionOutlook["transitions_3m"]; labelWidth?: number }) {
   // An API that predates the served 6-month stay leaves its row out rather than computing one (D2).
+  const { isNarrow } = useBreakpoint();
+  const style = oddsStyle(labelWidth, isNarrow);
+  const width = isNarrow ? NARROW_LABEL : labelWidth;
   return (
     <>
       {stay != null ? (
@@ -198,7 +217,8 @@ function OddsRows({ current, stay, rows, labelWidth = 112 }: { current: string; 
           value={fmtProb(stay, "percent")}
           swatch={regimeHue(current)}
           color={regimeHue(current)}
-          labelWidth={labelWidth}
+          labelWidth={width}
+          style={style}
         />
       ) : null}
       {rows.map((tr) => (
@@ -210,7 +230,8 @@ function OddsRows({ current, stay, rows, labelWidth = 112 }: { current: string; 
           value={fmtProb(tr.probability, "percent")}
           swatch={regimeHue(tr.to)}
           color={regimeHue(tr.to)}
-          labelWidth={labelWidth}
+          labelWidth={width}
+          style={style}
         />
       ))}
     </>
