@@ -162,22 +162,50 @@ def _pair(old_q, new_q, why=("lattice bump term above 0.03 tolerances",), new_st
             "counterfactual": {G.VEGA: dict(nv) if cf is True else cf}}
 
 
-def test_g5_explains_only_a_lost_lattice_qualification():
+def test_g5_explains_nothing_without_recorded_inputs():
+    """Re-check RC-3: G-5 rebuilds every explanation from the recorded resolve() inputs, so a difference whose
+    quantity has none (stored fields and a stored counterfactual only) is unexplained, whatever they say. (Before
+    RC-3 the first case was explained from the stored counterfactual: this expectation is stricter.)"""
     def g5(*fulls):
         return A.report([], list(fulls), [], None)["G-5"]
-    assert g5(_pair(True, False))["unexplained"] == []
-    # CR6-AM9-1: a flip the sequence floor causes is not E.2's and stays unexplained, alone or beside the bump
+    assert len(g5(_pair(True, False))["unexplained"]) == 1
     assert len(g5(_pair(True, False, why=("lattice sequence uncertainty above 0.07 tolerances",)))["unexplained"]) == 1
-    assert len(g5(_pair(True, False, why=("lattice sequence uncertainty above 0.07 tolerances",
-                                          "lattice bump term above 0.03 tolerances")))["unexplained"]) == 1
-    assert len(g5(_pair(True, True))["unexplained"]) == 1                   # no qualification change
-    assert len(g5(_pair(False, False))["unexplained"]) == 1                 # unqualified under the frozen code too
-    assert len(g5(_pair(True, False, why=("lattice levels short",)))["unexplained"]) == 1
-    # outside review OR-4: the frozen resolver given P3-AM9's lattice values must reproduce the difference
+    assert len(g5(_pair(True, True))["unexplained"]) == 1
+    assert len(g5(_pair(False, False))["unexplained"]) == 1
     assert len(g5(_pair(True, False, cf=None))["unexplained"]) == 1
-    other = {"status": "unresolved: something else", "R": None, "u": None, "corroborated_by": [],
-             "corroborators": {"lattice": {"qualified": False, "agrees": False, "why": ["lattice bump term above 0.03 tolerances"]}}}
-    assert len(g5(_pair(True, False, cf=other))["unexplained"]) == 1
+
+
+def test_g5_rejects_a_mis_stated_bump(monkeypatch):
+    """Re-check RC-3, the reviewer's probe: raw 0.020 stated as 0.040 (E.2 gives 0.0267, still qualified). The
+    stored new reference, the stored counterfactual and the replay all agree with the wrong value; G-5 re-derives
+    4/3 of the raw difference and fails."""
+    monkeypatch.setattr(A, "_W", {"old_gr": frozen.load(frozen.REFERENCE), "cfg": G.GreekConfig(), "smooth": False})
+    refs, _ = _fake_study(1.0, 0.02)
+    monkeypatch.setattr(GR, "references", refs)
+    monkeypatch.setattr(GR, "lattice_seq", lambda r, c, sp, tol: {**_new_lattice(tol, raw=0.02, name=sp.name),
+                                                                    "u_bump": 0.04})
+    rec = A.fulljob(cases.case(A.DEV_SEED, "G1-nodiv", 0).to_json())
+    assert "error" not in rec and rec["quantities"][G.VEGA]["status"].startswith("unresolved")
+    g5 = A.report([], [json.loads(json.dumps(rec))], [], None)["G-5"]
+    assert g5["derivation_mismatch"] == [{"id": rec["id"], "quantity": G.VEGA, "fields": ["u_bump"]}]
+    assert len(g5["unexplained"]) == 1 and g5["pass"] is False
+
+
+def test_g5_rebuilds_the_frozen_reference_and_counterfactual_itself(monkeypatch):
+    """Re-check RC-3, the reviewer's second probe: an unrelated change to the stored references, with a stored
+    counterfactual edited to match, is caught by the rebuild from the recorded inputs."""
+    rec = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.025)))           # a genuine bump flip
+    g5 = A.report([], [rec], [], None)["G-5"]
+    assert g5["unexplained"] == [] and len(g5["differences"]) == 1 and g5["replay_mismatch"] == []
+    assert g5["inputs_checked"] == 1 and g5["rebuild_mismatch"] == [] and g5["derivation_mismatch"] == []
+    for field in ("quantities", "counterfactual"):
+        rec[field][G.VEGA]["R"] = 7.0
+    got = A.report([], [rec], [], None)["G-5"]
+    assert got["replay_mismatch"] == [{"id": rec["id"], "quantity": G.VEGA}] and got["pass"] is False
+    assert got["rebuild_mismatch"] == [{"id": rec["id"], "quantity": G.VEGA}]
+    rec2 = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.025)))
+    rec2["old"][G.VEGA]["status"] = "unresolved: edited"
+    assert A.report([], [rec2], [], None)["G-5"]["rebuild_mismatch"] == [{"id": rec2["id"], "quantity": G.VEGA}]
 
 
 def test_g4_needs_every_test_of_the_file_passed_at_this_commit(tmp_path):

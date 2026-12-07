@@ -162,3 +162,27 @@ def test_every_registered_field_is_the_frozen_resolver_s_or_its_flip(q):
         assert ("lattice_stricter_why" in new) is (frozen_bad and strict_bad and
                                                    (us > 0.07) + (GR.LATTICE_BUMP_F * raw > 0.03)
                                                    > (us_f > 0.07) + (raw > 0.03))
+
+
+@pytest.mark.parametrize("q", [None, Q_OK])
+@pytest.mark.parametrize("flags", [["lattice boundary not settled"], ["a", "b"]])
+@pytest.mark.parametrize("raw", [0.0, 0.02, 0.0225, 0.025, 0.03, 0.031])
+@pytest.mark.parametrize("us_f, us", [(0.02, 0.02), (0.02, 0.05), (0.069, 0.071), (0.3, 0.3)])
+def test_a_lattice_with_its_own_flag_keeps_the_frozen_registered_fields(q, flags, raw, us_f, us):
+    """Re-check RC-2: a lattice with a value and a flag of its own is already unqualified under the frozen rule, so
+    no stricter check (a bump of 4/3·raw, the 0.05 floor) may add a reason to the status or the corroborators, in
+    either resolver; the stricter reasons the frozen ones lack are a diagnostic only."""
+    lat = {"G": 0.0, "u_seq": us, "u_seq_frozen": us_f, "u_bump": GR.LATTICE_BUMP_F * raw, "u_bump_raw": raw,
+           "u_L": us + GR.LATTICE_BUMP_F * raw, "flags": list(flags)}
+    frozen_lat = {"G": 0.0, "u_seq": us_f, "u_bump": raw, "flags": list(flags)}
+    new, old = GR.resolve(1.0, _f(), lat, q), OLD.resolve(1.0, _f(), frozen_lat, q)
+    assert _cmp(new) == _cmp(old)
+    assert new["status"] == old["status"]
+    if q is not None:
+        assert new["corroborators"] == old["corroborators"]
+        assert new["corroborators"]["lattice"]["qualified"] is False
+    strict = [w for w, bad in ((GR.LATTICE_SEQ_WHY, us > 0.07), (GR.LATTICE_BUMP_WHY, GR.LATTICE_BUMP_F * raw > 0.03))
+              if bad]
+    frozen_why = [w for w, bad in ((GR.LATTICE_SEQ_WHY, us_f > 0.07), (GR.LATTICE_BUMP_WHY, raw > 0.03)) if bad]
+    extra = [w for w in strict if w not in frozen_why]
+    assert new.get("lattice_stricter_why", []) == extra

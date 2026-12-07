@@ -28,8 +28,12 @@ to be a lattice qualification lost under P3-AM9 for its bump term or its sequenc
 by the frozen resolve() given P3-AM9's stated bump and the frozen u_seq (the counterfactual; outside review OR-4,
 code review CR6-AM9-1): design D says the new floor changes no qualification, so a flip it causes is unexplained.
 Stage C checks the rebuilt frozen references against the frozen code itself, whole summaries; any mismatch fails
-G-5. Stage B also records each quantity's last resolve() inputs, and G-5 fails unless they replay to its
-reference, so a later resolver-only change can be re-checked without the studies.
+G-5. Stage B also records each quantity's last resolve() inputs (its last resolve() call, the one its reference
+comes from). The report trusts no stored derived value (re-check RC-3): from those inputs it re-derives the
+lattice's stated bump (4/3 of the raw difference), u_seq, the frozen u_seq and u_L, and rebuilds the P3-AM9
+reference, the frozen reference and the bump-only counterfactual itself; any disagreement with stage B's stored
+values fails G-5, and only the rebuilt results explain a difference. A resolver-only change can therefore be
+re-checked from the inputs without the studies.
 """
 
 from __future__ import annotations
@@ -216,6 +220,44 @@ def _inputs(tol: float, f: dict, lat: dict, q: dict | None, lat_tol: float) -> d
 def replay(inp: dict, resolver=None) -> dict:
     """resolve() on recorded inputs (`resolver` defaults to this checkout's GR.resolve)."""
     return (resolver or GR.resolve)(inp["tol"], inp["f"], inp["lattice"], inp["q"])
+
+
+def _frozen_reference():
+    from tests.fixtures import options_pre_am9 as frozen
+    return frozen.load(frozen.REFERENCE)
+
+
+def lattice_derivation(name: str, inp: dict, old_gr) -> list[str]:
+    """Re-check RC-3: the recorded lattice's derived values that disagree with their formulas from E, the raw
+    half-bump difference and the tolerance lattice_seq was given (exact: the same float operations)."""
+    lat, tl = inp["lattice"], inp.get("lattice_tol")
+    if lat.get("G") is None:
+        return [k for k in ("u_seq", "u_bump", "u_L") if lat.get(k) is not None]
+    if not isinstance(tl, (int, float)) or lat.get("E") is None or lat.get("u_bump_raw") is None:
+        return ["missing"]
+    want = {"u_seq": max(GR.LATTICE_F * lat["E"], GR.LATTICE_FLOOR.get(name, GR.REF_FLOOR) * tl),
+            "u_seq_frozen": max(old_gr.LATTICE_F * lat["E"], old_gr.REF_FLOOR * tl),
+            "u_bump": GR.LATTICE_BUMP_F * lat["u_bump_raw"]}
+    want["u_L"] = want["u_seq"] + want["u_bump"]
+    return [k for k, v in want.items() if lat.get(k) != v]
+
+
+def rebuild(inp: dict, old_gr) -> tuple[dict, dict, dict]:
+    """From one recorded resolve() call: the P3-AM9 reference (replay), the frozen reference (the frozen resolve()
+    on the frozen lattice: u_seq = max(3E, 0.02·tol given), the raw bump) and the bump-only counterfactual (the
+    frozen resolve() with only the bump stated as 4/3 of the raw difference), every value derived here."""
+    lat, tl = inp["lattice"], inp.get("lattice_tol")
+    if lat.get("G") is None:
+        old_lat = {"G": None, "u_seq": None, "u_bump": None, "flags": list(lat.get("flags") or [])}
+        cf_lat = old_lat
+    else:
+        old_lat = {"G": lat["G"], "u_seq": max(old_gr.LATTICE_F * lat["E"], old_gr.REF_FLOOR * tl),
+                   "u_bump": lat["u_bump_raw"], "flags": list(lat.get("flags") or [])}
+        cf_lat = {**old_lat, "u_bump": GR.LATTICE_BUMP_F * lat["u_bump_raw"]}
+    new = replay(inp)
+    old = old_gr.resolve(inp["tol"], inp["f"], old_lat, inp["q"])
+    cf = old_gr.resolve(inp["tol"], inp["f"], cf_lat, inp["q"])
+    return new, old, cf
 
 
 def fulljob(case_json: dict) -> dict:
@@ -548,24 +590,47 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
     # the same studies; each difference must be a lattice qualification flip: qualified under the frozen code and
     # not under the new, for the new lattice's bump term (E.2) or its sequence floor. Stage C checks stage B's
     # frozen references against the frozen code run whole: any mismatch fails the gate.
-    diffs, unexplained = [], []
+    # Re-check RC-3: the report trusts no stored derived value. From each quantity's recorded resolve() inputs it
+    # re-derives the lattice's stated values (u_bump = 4/3 of the raw difference, u_seq and the frozen u_seq from E
+    # and the tolerance lattice_seq was given, u_L) and fails on any that disagree; it rebuilds the P3-AM9 reference
+    # (replay), the frozen reference and the bump-only counterfactual itself, and fails where stage B's stored ones
+    # differ. A quantity without recorded inputs (no lattice) must not differ at all.
+    old_gr = _W.get("old_gr") or _frozen_reference()
+    diffs, unexplained, derivation_bad, rebuild_bad, replay_bad = [], [], [], [], []
     for x in fulls:
         if "error" in x:
             continue
         for q in sorted(x.get("quantities") or {}):
             nv, ov = x["quantities"][q], (x.get("old") or {}).get(q) or {}
-            a_, b_ = {k: nv.get(k) for k in CMP_KEYS}, {k: ov.get(k) for k in CMP_KEYS}
+            inp = (x.get("resolve_inputs") or {}).get(q)
+            stored_new, stored_old = {k: nv.get(k) for k in CMP_KEYS}, {k: ov.get(k) for k in CMP_KEYS}
+            cf = None
+            if inp is None:
+                a_, b_, lo, ln = stored_new, stored_old, {}, {}
+            else:
+                bad = lattice_derivation(q, inp, old_gr)
+                if bad:
+                    derivation_bad.append({"id": x["id"], "quantity": q, "fields": bad})
+                got_new, got_old, got_cf = rebuild(inp, old_gr)
+                a_, b_ = {k: got_new.get(k) for k in CMP_KEYS}, {k: got_old.get(k) for k in CMP_KEYS}
+                if a_ != stored_new:
+                    replay_bad.append({"id": x["id"], "quantity": q})
+                stored_cf = (x.get("counterfactual") or {}).get(q) or {}
+                if b_ != stored_old or {k: got_cf.get(k) for k in CMP_KEYS} != {k: stored_cf.get(k) for k in CMP_KEYS}:
+                    rebuild_bad.append({"id": x["id"], "quantity": q})
+                cf = {k: got_cf.get(k) for k in CMP_KEYS}
+                lo = (got_old.get("corroborators") or {}).get("lattice") or {}
+                ln = (got_new.get("corroborators") or {}).get("lattice") or {}
+                if bad:
+                    cf = None                     # a mis-stated lattice explains nothing
             if a_ == b_:
                 continue
-            lo = (ov.get("corroborators") or {}).get("lattice") or {}
-            ln = (nv.get("corroborators") or {}).get("lattice") or {}
             why = [w for w in (ln.get("why") or []) if w.startswith("lattice ")]
-            cf = (x.get("counterfactual") or {}).get(q)
             # explained only as a lattice qualification flip caused by E.2's stated bump alone, reproduced by the
-            # frozen resolver given that bump and the frozen u_seq (outside review OR-4, CR6-AM9-1)
+            # frozen resolver given that bump and the frozen u_seq, all rebuilt here (OR-4, CR6-AM9-1, RC-3)
             flip = (bool(lo.get("qualified")) and not ln.get("qualified") and why == [GR.LATTICE_BUMP_WHY]
-                    and cf is not None and {k: cf.get(k) for k in CMP_KEYS} == a_)
-            lat = nv.get("lattice") or {}
+                    and cf is not None and cf == a_)
+            lat = (inp or {}).get("lattice") or {}
             d = {"id": x["id"], "quantity": q, "old": b_, "new": a_, "new_lattice_why": why,
                  "raw_over_tol": (lat.get("u_bump_raw") / nv["tol"]) if lat.get("u_bump_raw") is not None and nv.get("tol") else None,
                  "lattice_tol_over_tol": (nv.get("lattice_tol") / nv["tol"]) if nv.get("lattice_tol") and nv.get("tol") else None,
@@ -583,23 +648,15 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
             st = (full[x["id"]].get("old") or {}).get(q) or {}
             if v != st:
                 mismatch.append({"id": x["id"], "quantity": q, "frozen_run": v, "stage_B": st})
-    # stage B's recorded resolve() inputs replay to its own P3-AM9 reference (a later resolver-only change can then
-    # be re-checked from them without the studies)
-    replay_bad = []
-    for x in fulls:
-        if "error" in x:
-            continue
-        for q, inp in (x.get("resolve_inputs") or {}).items():
-            got = replay(inp)
-            nv = x["quantities"][q]
-            if {k: got.get(k) for k in CMP_KEYS} != {k: nv.get(k) for k in CMP_KEYS}:
-                replay_bad.append({"id": x["id"], "quantity": q})
     g5 = {"contexts": len(full), "differences": diffs, "unexplained": unexplained,
           "by_cause": dict(Counter(d["cause"] for d in diffs)), "sample": want_c,
           "reconstruction_checked": len(refs), "reconstruction_mismatch": mismatch, "replay_mismatch": replay_bad,
+          "derivation_mismatch": derivation_bad, "rebuild_mismatch": rebuild_bad,
+          "inputs_checked": sum(len(x.get("resolve_inputs") or {}) for x in fulls if "error" not in x),
           "stricter_reason_only": sorted(f"{x['id']} {q}" for x in fulls if "error" not in x
                                          for q, v in (x.get("quantities") or {}).items() if v.get("lattice_stricter_why"))}
-    g5["pass"] = complete["pass"] and not unexplained and not mismatch and not replay_bad
+    g5["pass"] = (complete["pass"] and not unexplained and not mismatch and not replay_bad and not derivation_bad
+                  and not rebuild_bad)
     cpu = {"stage_A": sum(r.get("cpu_s", 0.0) for r in recs) / 3600.0,
            "stage_B": sum(x.get("cpu_s", 0.0) for x in fulls) / 3600.0,
            "stage_C": sum(x.get("cpu_s", 0.0) for x in refs) / 3600.0}

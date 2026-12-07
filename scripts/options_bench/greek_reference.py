@@ -447,8 +447,9 @@ def _lattice_reasons(lat: dict, tol: float) -> tuple[list, list]:
     """The lattice's failed budget checks (G not None): (strict, listed). `strict` tests P3-AM9's u_seq (its floor)
     and stated bump (4/3 of the raw difference) and alone decides qualification. `listed`, the reasons a reference
     writes into its status and corroborators, are the frozen (03f08323) checks (u_seq floored at REF_FLOOR, the raw
-    bump) whenever those already fail, so a stricter check that changes no qualification changes no registered
-    field; otherwise they are `strict` (empty, or the E.2 qualification flip). Outside review OR-4."""
+    bump) whenever the frozen rule already disqualifies the lattice (a failed frozen check or any flag of its own),
+    so a stricter check that changes no qualification changes no registered field; otherwise they are `strict`
+    (empty, or the E.2 qualification flip). Outside review OR-4, re-check RC-2."""
     def checks(u_seq, u_bump):
         why = []
         if u_seq is not None and u_seq > U_REF_MAX * tol:
@@ -458,7 +459,8 @@ def _lattice_reasons(lat: dict, tol: float) -> tuple[list, list]:
         return why
     strict = checks(lat["u_seq"], lat["u_bump"])
     frozen = checks(lat.get("u_seq_frozen", lat["u_seq"]), lat.get("u_bump_raw", lat["u_bump"]))
-    return strict, (frozen or strict)
+    frozen_out = bool(frozen) or bool(lat.get("flags"))     # the frozen rule's whole eligibility (RC-2)
+    return strict, (frozen if frozen_out else strict)
 
 
 def resolve(tol: float, f: dict, lat: dict | None, q: dict | None = None) -> dict:
