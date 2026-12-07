@@ -188,19 +188,22 @@ export function CycleSection({ duration, history }: { duration: UseQueryResult<R
 
 /* ── Transition outlook ─────────────────────────────────────────────────── */
 
-// Site audit 2026-12-01 #10: 112 px cut "stays Overheating" and "→ Recession Risk" at desktop width; up to 168 px
-// holds the longest label ("stays Recession Risk") whole at the 13 px label size. Owner's review of PR 87: a fixed
-// 168 px left the bar 0 px at 320 and 1 px at 640, so the wider label is responsive. Below 768 px (useBreakpoint's
-// isNarrow, the app's one width switch) the rows keep main's fixed 112 px label exactly, bar and all. From 768 px
-// the label track grows up to 168 px while the bar keeps at least ODDS_BAR_MIN px; MeterRow's 44 px value track
-// is kept, so the percentage stays in its row.
+// Site audit 2026-12-01 #10: 112 px cut "stays Overheating" and "→ Recession Risk" at desktop width. The longest
+// label, "stays Recession Risk" with its swatch, measures 137 px at the 13 px label size, so 148 px holds it whole
+// with room for font differences. Owner's review of PR 87: a fixed wider label left the bar 0 px at 320 and 1 px at
+// 640, so it is responsive. Below 768 px (useBreakpoint's isNarrow, the app's one width switch) the rows keep main's
+// fixed 112 px label exactly, bar and all. From 768 px the label track is up to 148 px and the bar keeps at least
+// ODDS_BAR_MIN px; MeterRow's 44 px value track is kept, so the percentage stays in its row. Owner's re-check: the
+// narrowest tile from 768 px is at 860 px with the sidebar open (a 250 px row), where a 168 px track with a 48 px
+// floor cut the label; 148 + 32 fits it whole.
 const NARROW_LABEL = 112;
-const ODDS_BAR_MIN = 48;
+const ODDS_LABEL = 148;
+const ODDS_BAR_MIN = 32;
 function oddsStyle(labelWidth: number, narrow: boolean): CSSProperties | undefined {
   if (narrow) return undefined;
   return { gridTemplateColumns: `minmax(0, ${labelWidth}px) minmax(${ODDS_BAR_MIN}px, 1fr) 44px` };
 }
-function OddsRows({ current, stay, rows, labelWidth = 168 }: { current: string; stay: number | null; rows: TransitionOutlook["transitions_3m"]; labelWidth?: number }) {
+function OddsRows({ current, stay, rows, labelWidth = ODDS_LABEL }: { current: string; stay: number | null; rows: TransitionOutlook["transitions_3m"]; labelWidth?: number }) {
   // An API that predates the served 6-month stay leaves its row out rather than computing one (D2).
   const { isNarrow } = useBreakpoint();
   const style = oddsStyle(labelWidth, isNarrow);
