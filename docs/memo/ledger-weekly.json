@@ -46,6 +46,27 @@
       "state": "skipped",
       "tries": 0,
       "updated_at": "2026-12-01T22:00:00Z"
+    },
+    "2026-W50": {
+      "memo_run_id": 47809015385,
+      "note": "",
+      "output_artifact": "memo-outcome-weekly-2026-W50-47809015385-1",
+      "overrides": [],
+      "paid_generation": null,
+      "run_attempt": 1,
+      "source": {
+        "db_sha256": "195e2c2f839dd62646896e8bab365fc502313b44c49e14deb83276007d97742d",
+        "origin_attempt": 1,
+        "origin_run_id": 47808335065,
+        "pin_session": "2026-12-04",
+        "reason": null,
+        "state": "source",
+        "validated_at": "2026-12-07T11:18:40Z",
+        "validation_sha256": "7b1b807c2d1ed758b4174a3cfbc223f8ee80c17e598db785847045c98bc6afda"
+      },
+      "state": "attempt",
+      "tries": 1,
+      "updated_at": "2026-12-07T11:21:24Z"
     }
   },
   "kind": "weekly",
