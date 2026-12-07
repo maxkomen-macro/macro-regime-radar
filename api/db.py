@@ -200,12 +200,21 @@ def list_series() -> list[str]:
     return [r["series_id"] for r in rows]
 
 
+# A stored value that is not a number (text in a row) is skipped, so each series
+# answers its newest numeric row under that row's own date: the response's float
+# field once raised on such a row and the whole list answered 500 (outside review,
+# 2026-12-07). Every row a refresh writes is numeric, so on a sound file this
+# changes nothing.
+_NUMERIC = "typeof(value) IN ('real', 'integer')"
+
+
 def latest_series_all() -> list[dict]:
     with closing(_connect()) as conn:
         rows = conn.execute(
             "SELECT r.series_id, r.date, r.value FROM raw_series r "
-            "JOIN (SELECT series_id, MAX(date) AS md FROM raw_series GROUP BY series_id) m "
+            f"JOIN (SELECT series_id, MAX(date) AS md FROM raw_series WHERE {_NUMERIC} GROUP BY series_id) m "
             "  ON r.series_id = m.series_id AND r.date = m.md "
+            f"WHERE {_NUMERIC.replace('value', 'r.value')} "
             "ORDER BY r.series_id"
         ).fetchall()
     return [dict(r) for r in rows]
@@ -215,7 +224,7 @@ def latest_series_one(series_id: str) -> dict | None:
     with closing(_connect()) as conn:
         row = conn.execute(
             "SELECT series_id, date, value FROM raw_series "
-            "WHERE series_id = ? ORDER BY date DESC LIMIT 1",
+            f"WHERE series_id = ? AND {_NUMERIC} ORDER BY date DESC LIMIT 1",
             (series_id,),
         ).fetchone()
     return dict(row) if row else None

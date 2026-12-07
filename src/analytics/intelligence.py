@@ -803,15 +803,20 @@ def generate_market_takeaway(
     else:
         spread_qual = "historically wide"
 
-    # Bands match the recession tab / Methodology classification (Low <20, Elevated 20–40, High ≥40)
+    # The recession model's own bands (src/analytics/recession.BAND_EDGES: Low < 10, Elevated 10–40,
+    # High ≥ 40 since the revision, plan v2) and its own words: a probability for the newest month it
+    # scores, ahead of today while the stored inputs are current (each input leads by its own lag).
+    from src.analytics.recession import BAND_EDGES
+    lo, hi = BAND_EDGES
+    rec_words = f"the recession model's probability of a US recession in the newest month it scores reads {rec_prob:.1f}%"
     if not rec_available:
         rec_context = ""
-    elif rec_prob < 20:
-        rec_context = f"the recession model's odds for this month, scored from inputs three months old, read {rec_prob:.1f}% — low"
-    elif rec_prob < 40:
-        rec_context = f"the recession model's odds for this month, scored from inputs three months old, read {rec_prob:.1f}% — elevated"
+    elif rec_prob < lo:
+        rec_context = f"{rec_words} — low"
+    elif rec_prob < hi:
+        rec_context = f"{rec_words} — elevated"
     else:
-        rec_context = f"the recession model's odds for this month, scored from inputs three months old, read {rec_prob:.1f}% — high, watch closely"
+        rec_context = f"{rec_words} — high, watch closely"
 
     if primary_signal == "Risk-On":
         implication = (

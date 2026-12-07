@@ -106,8 +106,12 @@ def _recession(ctx: dict) -> dict:
     from api.recession_cache import _to_jsonable
     from src.analytics.recession import get_recession_metrics
 
-    raw = get_recession_metrics()
+    # One selection and one fit for the generation (outside review, 2026-12-04): the headline, the
+    # scenario scorer (`recession_model`), the Desk's provenance and the assistant all read this fit,
+    # so a month turning between two items can never serve two models in one generation.
+    raw, fitted = get_recession_metrics(with_model=True)
     ctx["recession_raw"] = raw  # the assistant's view reads the same fit
+    ctx["recession_fit"] = fitted
     return _to_jsonable(raw)
 
 
@@ -122,9 +126,11 @@ def _assistant_recession(ctx: dict) -> dict:
 
 
 def _recession_model(ctx: dict):
-    from src.analytics.recession import train_recession_model
-
-    return train_recession_model()
+    """The fit the `recession` item scored its headline with (None without a
+    model): never a second fit."""
+    if "recession_fit" not in ctx:
+        raise RuntimeError("the recession model has no result in this generation")
+    return ctx["recession_fit"]
 
 
 def _lbo_defaults(ctx: dict) -> dict:

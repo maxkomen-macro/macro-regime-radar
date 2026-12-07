@@ -135,6 +135,7 @@ SCALES: dict[tuple[str, str], tuple[float, float]] = {
     ("/api/regime/duration", "percentile_duration"): PCT,
     ("/api/recession/probability", "recession_prob"): PCT,
     ("/api/recession/probability", "yield_curve_pct_rank"): PCT,
+    ("/api/recession/probability", "probability"): PCT,  # benchmark.probability, the NY Fed method's (plan v2)
     ("/api/regime/analogues", "recession_prob"): PCT,
 }
 BOUNDED_ENDPOINTS = sorted({p for p, _ in SCALES} | {"/api/regime/intelligence", "/api/credit/oas?days=90", "/api/freshness", "/api/lbo/defaults", "/api/priced", "/api/surprises?top_n=10"})
@@ -242,7 +243,16 @@ def test_ten_year_vix_and_hy_oas_are_one_value_across_endpoints():
     hy_bps = oas[BAML["HY"]]["value_bps"]
     assert _get("/api/credit/metrics")["hy_oas"] == pytest.approx(hy_bps, abs=1e-6)
     assert _get("/api/lbo/defaults")["hy_oas_pct"] * 100 == pytest.approx(hy_bps, abs=0.5)  # served to 2 dp in percent
-    assert _get("/api/recession/probability")["current_inputs"]["hy_oas"] == pytest.approx(hy_bps, abs=1e-6)
+    # Plan v2: the recession model no longer reads HY OAS; its served spread input is the stored GS10 minus the
+    # stored TB3MS on the bond-equivalent basis, in its own month (one value from the store to the page).
+    rec = _get("/api/recession/probability")
+    curve = next(f for f in rec["model"]["features"] if f["key"] == "curve_3m")
+    month = f"{curve['month']}-01"
+    gs10 = _q("SELECT value FROM raw_series WHERE series_id = 'GS10' AND date = ?", month)[0][0]
+    tb = _q("SELECT value FROM raw_series WHERE series_id = 'TB3MS' AND date = ?", month)[0][0]
+    d = tb / 100.0
+    assert curve["value"] == pytest.approx(gs10 - round(100 * 365 * d / (360 - 91 * d), 2), abs=1e-9)
+    assert rec["current_inputs"]["curve_3m"] == pytest.approx(curve["value"], abs=1e-12)
     vix_signal = next((s for s in _get("/api/signals/latest")["signals"] if s["signal_name"] == "vix_spike"), None)
     if vix_signal is not None:
         stored = _q("SELECT value FROM raw_series WHERE series_id = 'VIXCLS' AND date = ?", vix_signal["date"])

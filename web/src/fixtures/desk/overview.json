@@ -29,9 +29,15 @@
    "score": 0.11644217590049129,
    "probability_month": "2026-08",
    "inputs_through": "2026-05",
-   "band": "low",
+   "feature_months": {
+    "curve_3m": "2025-08",
+    "ebp": "2026-05"
+   },
+   "fallback": false,
+   "fallback_reason": null,
+   "band": "elevated",
    "band_edges": [
-    0.2,
+    0.1,
     0.4
    ],
    "freq": "monthly",

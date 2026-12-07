@@ -24,6 +24,11 @@ const RECORDS = (positions as { positions: PositionRecord[] }).positions;
 
 const fixture = overview as unknown as OverviewResponse;
 
+/** The pre-revision recession tile (bands at 20 / 40, no per-input months): the fixture serves the revised model
+ *  since plan v2, and the older API's shape keeps its own coverage here. */
+const LEGACY_REC = { ...fixture.tiles!.recession!, band: "low", band_edges: [0.2, 0.4], feature_months: undefined } as NonNullable<NonNullable<OverviewResponse["tiles"]>["recession"]>;
+const legacyOverview = () => ({ ...overview, tiles: { ...overview.tiles, recession: LEGACY_REC } });
+
 function renderOverview() {
   return renderWithProviders(
     <Routes>
@@ -71,9 +76,12 @@ describe("Overview words", () => {
     const r = fixture.tiles!.regime!;
     expect(regimeSub(r)).toBe("Growth rising, inflation rising");
     expect(regimeSub({ ...r, growth: undefined })).toBe("");
-    const rec = fixture.tiles!.recession!;
+    const rec = LEGACY_REC;
     // The fixture's score is August's, from May's inputs (the model's three-row shift, src/analytics/recession.py).
     expect(recessionWords(rec)).toBe("Low · scored for Aug\u00a02026 · inputs from May\u00a02026");
+    // Plan v2: the fixture now serves the revised model, its band on the 10 / 40 edges and its inputs each at its own lag.
+    expect(recessionWords(fixture.tiles!.recession!)).toBe("Elevated · scored for Aug\u00a02026 · inputs through May\u00a02026");
+    expect(recessionLag(fixture.tiles!.recession!)).toBe("The recession model reads each input at its own lag, three and twelve months earlier, so August's score uses readings up to May.");
     expect(recessionLag(rec)).toBe("The recession model reads data from three months earlier, so August's score uses May's readings.");
     // The owner's example, read from the served months: September's score from June's readings.
     expect(recessionLag({ ...rec, probability_month: "2026-09", inputs_through: "2026-06" })).toBe("The recession model reads data from three months earlier, so September's score uses June's readings.");
@@ -84,6 +92,8 @@ describe("Overview words", () => {
     const revised = { ...rec, probability_month: "2027-01", inputs_through: "2026-10", feature_months: { curve_3m: "2026-01", ebp: "2026-10" } };
     expect(recessionLag(revised)).toBe("The recession model reads each input at its own lag, three and twelve months earlier, so January's score uses readings up to October.");
     expect(recessionWords(revised)).toBe("Low · scored for Jan\u00a02027 · inputs through Oct\u00a02026");
+    // Outside review (2026-12-04): the tile names the all-FRED version when it serves.
+    expect(recessionWords({ ...revised, fallback: true, fallback_reason: "Why." })).toBe("Low · scored for Jan\u00a02027 · inputs through Oct\u00a02026 · all-FRED version");
     // The older model's five months are one month: its sentence is unchanged.
     expect(recessionLag({ ...rec, feature_months: { yield_curve: "2026-05", hy_spread: "2026-05" } })).toBe("The recession model reads data from three months earlier, so August's score uses May's readings.");
     // D6: the served half of the vintage; the band alone with neither month.
@@ -124,6 +134,7 @@ describe("Overview words", () => {
 
 describe("Overview tab", () => {
   it("prints the since-last-close line and the four tiles from /overview", async () => {
+    stubDesk({ "/api/desk/overview": legacyOverview });
     renderOverview();
     // desk/pdf-polish 2a: no line under the title.
     expect(await screen.findByRole("heading", { level: 1, name: "Overview" })).toBeInTheDocument();

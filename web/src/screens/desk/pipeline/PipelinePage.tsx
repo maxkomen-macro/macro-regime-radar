@@ -95,7 +95,8 @@ export function storedDay(d: string | null | undefined, freq: string | undefined
 /**
  * D2 (desk-upgrade): who supplied the stored rows, in words, from the served `stored` block only:
  * "Yahoo · all 9,277 rows"; mixed-source coverage names each provider with its rows and span, earliest first,
- * and the newest row's provider; a raw_series row says its provider is the table's one writer. Null: nothing stored.
+ * and the newest row's provider; a raw_series row says its provider is the series' one writer (FRED, or the Federal
+ * Reserve Board for the excess bond premium). Null: nothing stored.
  */
 export function storedWords(s: Pick<PipelineSeries, "stored" | "freq">): { main: string; detail: string | null } | null {
   const st = s.stored;
@@ -105,7 +106,7 @@ export function storedWords(s: Pick<PipelineSeries, "stored" | "freq">): { main:
     const p = providers[0];
     const n = typeof p.rows === "number" ? grouped(p.rows) : null;
     const rows = n ? `all ${n} ${p.rows === 1 ? "row" : "rows"}` : null;
-    const writer = st.basis === "table_writer" ? "the table's one writer" : null;
+    const writer = st.basis === "table_writer" ? "its one writer" : null;
     return { main: [p.name, rows].filter(Boolean).join(" · "), detail: writer };
   }
   // Spans can interleave, so each provider's row count is the measure; its dates bound its rows.

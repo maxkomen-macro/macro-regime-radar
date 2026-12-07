@@ -54,7 +54,7 @@ NEXT_PRINTS: tuple[tuple[str, str, str, str | None], ...] = (
 
 # §12.6 recession.data and plan R4: `_classify_prob`'s own edges
 # (src/analytics/recession.py), as fractions; a parity test pins the two.
-RECESSION_BAND_EDGES = (0.20, 0.40)
+RECESSION_BAND_EDGES = (0.10, 0.40)
 RECESSION_PEAK_FROM = "2015-01-01"
 
 
@@ -363,7 +363,7 @@ def release_times(conn: sqlite3.Connection) -> dict[str, list[str]]:
 
 
 def recession_band(score: float) -> str:
-    """Plan R4: low < 0.20 ≤ elevated < 0.40 ≤ high_risk (v3 §11)."""
+    """Plan R4, with the revised model's edges (plan v2, 2026-12-02): low < 0.10 ≤ elevated < 0.40 ≤ high_risk."""
     lo, hi = RECESSION_BAND_EDGES
     return "low" if score < lo else ("elevated" if score < hi else "high_risk")
 
@@ -382,7 +382,9 @@ def recession_block(ctx: dict) -> dict:
         raise absent()
     from src.analytics.recession import recession_provenance
 
-    prov = recession_provenance()
+    # The generation's own fit (the `recession` item's), so the tile's months and model are the
+    # headline's; a context without one (a direct call) selects for itself.
+    prov = recession_provenance(ctx["recession_fit"]) if "recession_fit" in ctx else recession_provenance()
     if prov is None or prov["training"] is None:
         raise absent()
     points = rec.get("recession_prob_series") or []
@@ -406,6 +408,10 @@ def recession_block(ctx: dict) -> dict:
         "probability_month": month,
         "inputs_through": prov["inputs_through"],
         "feature_months": prov["feature_months"],
+        # Which version serves (outside review, 2026-12-04): the all-FRED version, when the premium is
+        # missing, broken or late, and why, as /api/recession/probability's model block says.
+        "fallback": bool(prov.get("fallback", False)),
+        "fallback_reason": prov.get("fallback_reason"),
         "band": recession_band(score),
         "band_edges": list(RECESSION_BAND_EDGES),
         "year_ago": year_ago,

@@ -19,18 +19,35 @@ from src.utils.format import ordinal
 
 # ── Caching ──────────────────────────────────────────────────────────────────
 
-@st.cache_resource
+def _recession_cache_key() -> tuple:
+    """What the served model depends on: the database file (its path, size and
+    modification time) and the current month, which decides whether the
+    Board's premium is recent enough to serve (recession._select)."""
+    from src.analytics import recession
+    try:
+        st_db = recession.DB_PATH.stat()
+        db = (str(recession.DB_PATH), st_db.st_size, st_db.st_mtime_ns)
+    except OSError:
+        db = (str(recession.DB_PATH), None, None)
+    return db, recession._today().strftime("%Y-%m")
+
+
+@st.cache_resource(ttl=3600)
+def _get_recession_bundle(key: tuple):
+    """The metrics and the fitted model they were scored with, cached together
+    (cache_resource: the fit is a scikit-learn object) under one key, so the
+    sensitivity panel always scores the model behind the headline (Codex A-03:
+    an indefinitely cached fit outlived a fallback switch in the metrics)."""
+    from src.analytics.recession import get_recession_metrics_and_model
+    return get_recession_metrics_and_model()
+
+
 def _get_trained_model():
-    """Cache sklearn objects across sessions (not serializable via cache_data)."""
-    from src.analytics.recession import train_recession_model
-    return train_recession_model()
+    return _get_recession_bundle(_recession_cache_key())[1]
 
 
-@st.cache_data(ttl=3600)
 def _get_recession_data():
-    """Cache serializable metrics for 1 hour."""
-    from src.analytics.recession import get_recession_metrics
-    return get_recession_metrics()
+    return _get_recession_bundle(_recession_cache_key())[0]
 
 
 # ── Constants ─────────────────────────────────────────────────────────────────
@@ -126,15 +143,17 @@ def _gauge_svg(prob: float, color: str) -> str:
     ARC_LEN  = math.pi * 80
     fill_len = ARC_LEN * (prob / 100.0)
     gap_len  = ARC_LEN - fill_len + 1000
-    # Band boundaries match _classify_prob (src/analytics/recession.py) and the
-    # Methodology tab: Low <20%, Elevated 20-40%, High >=40%. The arc must show
-    # the same bands the badge announces.
-    g_end    = ARC_LEN * 0.20
-    o_end    = ARC_LEN * 0.40
+    # Band boundaries are _classify_prob's (src/analytics/recession.BAND_EDGES:
+    # Low <10%, Elevated 10-40%, High >=40% since the revision, plan v2). The
+    # arc must show the same bands the badge announces.
+    from src.analytics.recession import BAND_EDGES
+    lo, hi = BAND_EDGES
+    g_end    = ARC_LEN * lo / 100.0
+    o_end    = ARC_LEN * hi / 100.0
     angle_rad = math.radians(180.0 - (prob / 100.0) * 180.0)
     nx = round(100 + 65 * math.cos(angle_rad), 2)
     ny = round(100 - 65 * math.sin(angle_rad), 2)
-    fill_color = "#2ecc71" if prob < 20 else "#e67e22" if prob < 40 else "#e74c3c"
+    fill_color = "#2ecc71" if prob < lo else "#e67e22" if prob < hi else "#e74c3c"
     return (
         f'<svg viewBox="0 0 200 120" xmlns="http://www.w3.org/2000/svg"'
         f' style="width:100%;max-width:200px;display:block;margin:0 auto;">'
@@ -215,20 +234,25 @@ def _generate_interpretation(m: dict) -> str:
     div_label  = m["divergence_label"]
     div_score  = m["divergence_score"] or 0.0
 
-    if prob < 20:
+    from src.analytics.recession import BAND_EDGES
+    lo, hi = BAND_EDGES
+    base = (m.get("model") or {}).get("base_rate")
+    base_words = f"the {base:.0f}% of its training months in recession" if base is not None else "its training base rate"
+    month = m.get("probability_month") or "its target month"
+    if prob < lo:
         p_sent = (
-            f"The model assigns a <b style='color:{color}'>{prob:.1f}% recession probability</b> "
-            f"— below the historical base rate of ~15%, consistent with ongoing expansion."
+            f"The model assigns a <b style='color:{color}'>{prob:.1f}% probability of recession in {month}</b> "
+            f"— below {base_words}."
         )
-    elif prob < 40:
+    elif prob < hi:
         p_sent = (
-            f"The model assigns an <b style='color:{color}'>elevated {prob:.1f}% recession probability</b> "
-            f"— above the historical base rate, warranting closer monitoring."
+            f"The model assigns an <b style='color:{color}'>elevated {prob:.1f}% probability of recession in {month}</b> "
+            f"— against {base_words}, warranting closer monitoring."
         )
     else:
         p_sent = (
-            f"The model assigns a <b style='color:{color}'>high {prob:.1f}% recession probability</b> "
-            f"— well above the historical base rate, signaling material deterioration."
+            f"The model assigns a <b style='color:{color}'>high {prob:.1f}% probability of recession in {month}</b> "
+            f"— well above {base_words}."
         )
 
     if spread_bps is not None and spread_bps < 0:
@@ -273,8 +297,9 @@ def render() -> None:
     from utils.tab_context import register_tab_context
     m = _get_recession_data()
     register_tab_context("Recession Risk", {
-        "shows": "12-month recession probability, yield-curve 2s10s spread, model vs market divergence, inversion duration",
-        "recession_probability_12m": m.get("recession_prob"),
+        "shows": "recession probability for the model's scored month, yield-curve 2s10s spread, model vs market divergence, inversion duration",
+        "recession_probability_pct": m.get("recession_prob"),
+        "probability_month":         m.get("probability_month"),
         "recession_label":           m.get("recession_label"),
         "yield_curve_2s10s":         m.get("yield_curve_spread"),
         "is_inverted":               m.get("is_inverted"),
@@ -303,10 +328,10 @@ def render() -> None:
             padding:4px 12px;border-radius:12px;font-size:13px;font-weight:600;">
             {label}</span>
             <span style="font-size:22px;font-weight:700;color:{color};">{prob:.1f}%</span>
-            <span style="font-size:12px;color:#8b949e;">12-month recession probability</span>
+            <span style="font-size:12px;color:#8b949e;">probability of recession in {m.get("probability_month") or "its target month"}</span>
           </div>
           <span style="font-size:11px;color:#586069;">
-            Logistic regression · trained on NBER recession dates · monthly inputs through {m.get("data_as_of", "—")}
+            Logistic regression · trained on NBER recession dates · inputs through {m.get("inputs_through") or "—"}
           </span>
         </div>""",
         unsafe_allow_html=True,
@@ -327,12 +352,15 @@ def render() -> None:
 
     with col1:
         gauge_svg = _gauge_svg(prob, color)
+        # Codex A-01: the served model's own base rate, never a hand-typed one; it scores one target month.
+        _base = (m.get("model") or {}).get("base_rate")
+        base_ctx = f"Training base rate {_base:.1f}% of months in recession" if _base is not None else "One target month, not a 12-month window"
         _html(f"""
 <div class="card card-accent" style="--accent:{color}">
   <div class="label">Recession Probability</div>
   {gauge_svg}
-  <div class="sub" style="text-align:center;margin-top:4px;">12-month recession probability</div>
-  <div class="context" style="text-align:center;">Historical base rate ~15% · 2008 peak ~89%</div>
+  <div class="sub" style="text-align:center;margin-top:4px;">Probability of recession in {m.get("probability_month") or "its target month"}</div>
+  <div class="context" style="text-align:center;">{base_ctx}</div>
 </div>""", height=200)
 
     with col2:
@@ -545,61 +573,29 @@ def render() -> None:
     # ── SECTION 5: Sensitivity panel ──────────────────────────────────────────
     st.divider()
     with st.expander("Recession probability sensitivity — adjust inputs", expanded=True):
-        model, scaler, feat_names = _get_trained_model()
-        if model is None:
+        fitted = _get_trained_model()
+        info = m.get("model") or {}
+        if fitted is None or not info.get("features") or fitted.model_id != info.get("id"):
             st.warning("Model not available — run python main.py first.")
         else:
-            default_spread = int(m["yield_curve_spread"] or 0)
-            default_unrate = float(m.get("_current_unrate", 4.0))
-            default_hy     = int(m.get("_current_hy_oas", 350))
-            default_indpro = float(m.get("_current_indpro_yoy", 0.0))
-            default_lei    = float(m.get("_current_lei", 0.0))
-
-            # Clamp live defaults into each slider's bounds — st.slider raises
-            # StreamlitAPIException (breaking the whole tab) when value falls
-            # outside min/max, and crisis readings can exceed these ranges
-            # (HY OAS peaked ~2,182 bps in 2008 vs the 2,000 slider max).
-            default_spread = max(-200, min(300, default_spread))
-            default_unrate = max(2.0, min(15.0, default_unrate))
-            default_hy     = max(100, min(2000, default_hy))
-            default_indpro = max(-20.0, min(10.0, default_indpro))
-
-            if st.button("Reset to current values", key="rec_reset"):
-                st.session_state.pop("rec_yc",    None)
-                st.session_state.pop("rec_ur",    None)
-                st.session_state.pop("rec_hy",    None)
-                st.session_state.pop("rec_ip",    None)
-                st.session_state.pop("rec_lei",   None)
-
-            s1, s2, s3 = st.columns(3)
-            with s1:
-                yc_in = st.slider("Yield curve 2s10s (bps)", -200, 300,
-                                  value=default_spread, step=5, key="rec_yc")
-                ur_in = st.slider("Unemployment rate (%)", 2.0, 15.0,
-                                  value=default_unrate, step=0.1, key="rec_ur")
-            with s2:
-                hy_in = st.slider("HY OAS (bps)", 100, 2000,
-                                  value=default_hy, step=10, key="rec_hy")
-                ip_in = st.slider("Industrial production YoY (%)", -20.0, 10.0,
-                                  value=default_indpro, step=0.5, key="rec_ip")
-            with s3:
-                lei_in = st.slider("LEI proxy", -5.0, 5.0,
-                                   value=max(-5.0, min(5.0, default_lei)),
-                                   step=0.1, key="rec_lei")
-
-            # Recompute probability
+            feats = info["features"]
+            if st.button("Reset to the scored inputs", key="rec_reset"):
+                for f in feats:
+                    st.session_state.pop(f"rec_{f['key']}", None)
+            cols = st.columns(len(feats))
+            values = {}
+            for col, f in zip(cols, feats):
+                lo_s, hi_s, step = f["slider"]["min"], f["slider"]["max"], f["slider"]["step"]
+                start = f["value"] if f["value"] is not None else (lo_s + hi_s) / 2.0
+                with col:
+                    values[f["key"]] = st.slider(
+                        f"{f['label']} ({f['unit']}, {f['lag_months']} months before)",
+                        float(lo_s), float(hi_s), value=float(max(lo_s, min(hi_s, start))),
+                        step=float(step), key=f"rec_{f['key']}")
             try:
-                X_user = np.array([[
-                    yc_in / 100.0,   # convert bps → % to match training data
-                    ur_in,
-                    hy_in,
-                    ip_in,
-                    lei_in,
-                ]])
-                X_scaled = scaler.transform(X_user)
-                rec_idx  = list(model.classes_).index(1) if 1 in model.classes_ else -1
-                adj_prob = float(model.predict_proba(X_scaled)[0, rec_idx]) * 100.0
-                adj_lbl, adj_col = _classify(adj_prob)
+                from src.analytics.recession import _classify_prob, score_inputs
+                adj_prob = score_inputs(fitted, values)
+                adj_lbl, adj_col = _classify_prob(adj_prob)
 
                 st.markdown(
                     f"""<div style="margin-top:12px;padding:14px 20px;background:#161b22;
@@ -626,21 +622,10 @@ def render() -> None:
 
     with left_col:
         coef = m["feature_coefficients"]
-        feat_labels = {
-            "yield_curve":  "Yield Curve (2s10s)",
-            "unemployment": "Unemployment Rate",
-            "hy_spread":    "HY OAS",
-            "indpro_yoy":   "Industrial Prod. YoY",
-            "lei_proxy":    "LEI Proxy",
-        }
-        # Build current values for display
-        cur_vals = {
-            "yield_curve":  f"{m['yield_curve_spread']:.0f} bps" if m["yield_curve_spread"] is not None else "N/A",
-            "unemployment": f"{m.get('_current_unrate', 0):.1f}%",
-            "hy_spread":    f"{m.get('_current_hy_oas', 0):.0f} bps",
-            "indpro_yoy":   f"{m.get('_current_indpro_yoy', 0):.1f}%",
-            "lei_proxy":    f"{m.get('_current_lei', 0):.2f}",
-        }
+        served = {f["key"]: f for f in (m.get("model") or {}).get("features") or []}
+        feat_labels = {k: f"{f['label']} ({f['lag_months']} months before)" for k, f in served.items()}
+        cur_vals = {k: (f"{f['value']:+.2f} {f['unit']} · {f['month']}" if f["value"] is not None else "N/A")
+                    for k, f in served.items()}
         sorted_feats = sorted(coef.items(), key=lambda x: abs(x[1]), reverse=True)
         rows_html = "".join(
             f"""<tr>
@@ -666,36 +651,39 @@ def render() -> None:
 
     with right_col:
         n = m["n_training_samples"]
-        feats = ", ".join(m["model_features"])
+        info = m.get("model") or {}
+        feats = ", ".join(f"{f['label']} ({f['lag_months']}m)" for f in info.get("features") or [])
         as_of = m["data_as_of"]
+        held = info.get("heldout") or {}
+        held_row = (f"AUC {held['auc']:.3f} · Brier {held['brier']:.4f}" if held else "not computed")
+        fallback = info.get("fallback_reason") or ""
         _html(f"""
 <div class="card">
   <div class="label" style="margin-bottom:10px;">Model Metadata</div>
   <table>
-    <tr><td style="color:#8b949e;">Training samples</td><td style="text-align:right;">{n} months</td></tr>
+    <tr><td style="color:#8b949e;">Training samples</td><td style="text-align:right;">{n} months since {info.get('sample_start') or '?'}</td></tr>
     <tr><td style="color:#8b949e;">Features</td><td style="text-align:right;font-size:10px;">{feats}</td></tr>
+    <tr><td style="color:#8b949e;">Scored month</td><td style="text-align:right;">{m.get('probability_month') or 'N/A'}</td></tr>
     <tr><td style="color:#8b949e;">Data as of</td><td style="text-align:right;">{as_of}</td></tr>
-    <tr><td style="color:#8b949e;">Look-ahead bias</td><td style="text-align:right;">3-month lag applied</td></tr>
+    <tr><td style="color:#8b949e;">Held out</td><td style="text-align:right;">{held_row}</td></tr>
     <tr><td style="color:#8b949e;">Target</td><td style="text-align:right;">NBER USREC indicator</td></tr>
   </table>
   <div style="font-size:10px;color:#586069;margin-top:10px;line-height:1.5;">
-    Logistic regression with 3-month lagged inputs to avoid look-ahead bias.
-    Trained on NBER recession dates 1990–present.<br><br>
+    Unweighted logistic regression, so its output is a probability; each input is read at its own lag
+    before the scored month, fitted in-sample on NBER recession months since 1973.
+    {fallback}<br><br>
     <strong style="color:#8b949e;">Note:</strong> USREC is updated retroactively — recent
     months may show 0 even if a recession has begun.
     This model is a quantitative indicator, not a forecast.
   </div>
-</div>""", height=340)
+</div>""", height=360)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _classify(p: float) -> tuple[str, str]:
-    if p < 20:
-        return "Low Risk", "#2ecc71"
-    elif p < 40:
-        return "Elevated", "#e67e22"
-    return "High Risk", "#e74c3c"
+    from src.analytics.recession import _classify_prob
+    return _classify_prob(p)
 
 
 def _build_recession_bands(usrec: pd.Series) -> list[pd.DataFrame]:

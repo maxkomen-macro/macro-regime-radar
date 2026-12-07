@@ -7,8 +7,9 @@ The Data Pipeline tab lists every stored series a Desk panel reads, grouped:
   (src/desk/series.py): read through the engine's reader, so a row is dated
   by the observations the Desk can read;
 - the raw_series series a Desk panel reads: INDPRO and CPIAUCSL (the regime),
-  UNRATE, T10YIE and T5YIE (inputs of the recession model), USREC (its
-  training target) and BAMLC0A0CM (the Macro tab's IG level).
+  GS10, TB3MS, EBP and BAA (what the recession model's inputs are built from,
+  BAA for its all-FRED fallback; plan v2, 2026-12-02), USREC (its training
+  target) and BAMLC0A0CM (the Macro tab's IG level).
 
 The relay, the intraday bars and the news are no Desk panel's input and are
 left out. `desk_pipeline` is the worker item (what depends on the generation:
@@ -41,11 +42,13 @@ from typing import Any
 # (spec §12.9 names no groups; these are session A's fixture's,
 # web/src/fixtures/desk/pipeline.json, and FRAME3_DATA_AUDIT.md §1's).
 PIPELINE_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("Rates", ("DGS3MO", "DGS2", "T10Y2Y", "DGS5", "DGS10", "DGS30", "T10YIE", "T5YIE")),
+    ("Rates", ("DGS3MO", "DGS2", "T10Y2Y", "DGS5", "DGS10", "DGS30")),
     ("Credit", ("BAMLH0A0HYM2", "BAMLC0A0CM")),
     ("Equities & vol", ("^GSPC", "^NDX", "^RUT", "^VIX")),
     ("FX & commodities", ("DX-Y.NYB", "JPY=X", "GC=F", "DCOILWTICO")),
-    ("Macro (monthly)", ("CPIAUCSL", "INDPRO", "UNRATE", "USREC")),
+    ("Macro (monthly)", ("CPIAUCSL", "INDPRO", "USREC")),
+    # the recession model's inputs (plan v2): monthly averages from FRED and the Board's premium
+    ("Recession model inputs (monthly)", ("GS10", "TB3MS", "EBP", "BAA")),
     # desk/fill-etf: the ETFs the full refresh stores in asset_prices (src/desk/series.py)
     ("Sector ETFs", ("XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY")),
     ("Equity ETFs", ("SPY", "RSP", "IWM", "QQQ", "SMH", "SOXX", "IGV")),
@@ -53,7 +56,7 @@ PIPELINE_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 # The raw_series rows (plan §1.9 "the row set"): read from raw_series, labelled
 # and dated by api/freshness.SERIES_REGISTRY.
-RAW_SERIES_ROWS: tuple[str, ...] = ("INDPRO", "CPIAUCSL", "UNRATE", "T10YIE", "T5YIE", "USREC", "BAMLC0A0CM")
+RAW_SERIES_ROWS: tuple[str, ...] = ("INDPRO", "CPIAUCSL", "GS10", "TB3MS", "EBP", "BAA", "USREC", "BAMLC0A0CM")
 
 # S-02: the Desk tabs that read each series, derived from what each tab's served
 # values are computed from (spec §12; FRAME3_API_PLAN.md §1), never from a
@@ -65,7 +68,7 @@ RAW_SERIES_ROWS: tuple[str, ...] = ("INDPRO", "CPIAUCSL", "UNRATE", "T10YIE", "T
 # - the recession model (src/analytics/recession.py), whose inputs are
 #   api/main.RECESSION_INPUTS and whose training target is USREC.
 REGIME_INPUTS: tuple[str, ...] = ("INDPRO", "CPIAUCSL")
-RECESSION_MODEL: tuple[str, ...] = ("DGS10", "DGS2", "BAMLH0A0HYM2", "T10YIE", "T5YIE", "UNRATE", "INDPRO", "USREC")
+RECESSION_MODEL: tuple[str, ...] = ("GS10", "TB3MS", "EBP", "BAA", "USREC")
 # Each catalog study's inputs (spec §12.3: shock, condition series, target, as
 # registry keys; api/desk_catalog on desk/frame-3-api), and the Ledger's rows
 # (spec §8; the two RSI rows read the S&P's closes, desk/fill-compute).
@@ -180,13 +183,18 @@ PROVIDER_DESK_MARKET = "EODHD first, Yahoo disclosed fallback (Desk daily histor
 # symbol) and takes Yahoo when EODHD does not answer; with no EODHD code it asks
 # Yahoo alone. FRED rows have one source.
 POLICY_FRED = "FRED"
+POLICY_BOARD = "Federal Reserve Board"
+# raw_series series written by a module other than src/fetch_data.py: series id → provider code.
+RAW_WRITER_CODE: dict[str, str] = {"EBP": "board"}
 POLICY_EODHD_FIRST = "EODHD first, Yahoo fallback"
 POLICY_YAHOO_ONLY = "Yahoo only (EODHD does not carry it)"
 # The stored provider column's codes in words (api/desk_items_etf.PROVIDER_WORDS, plus FRED);
 # a code outside this table is shown as stored, never renamed.
-PROVIDER_WORDS = {"fred": "FRED", "yfinance": "Yahoo", "eodhd": "EODHD"}
+PROVIDER_WORDS = {"fred": "FRED", "yfinance": "Yahoo", "eodhd": "EODHD", "board": "Federal Reserve Board"}
 # How a row's stored provider is known: each row's own provider column, or (raw_series, which has
-# none) the table's one writer, src/fetch_data.py, which stores FRED observations only.
+# none) the series' one writer: src/fetch_data.py, which stores FRED observations only, for every
+# series but the excess bond premium, which src/fetch_ebp.py stores from the Federal Reserve Board's
+# file (recession model revision, plan v2).
 BASIS_ROW = "row_provider"
 BASIS_WRITER = "table_writer"
 STATE_WORD = {"close": "current", "current": "current", "delayed": "current", "stale": "stale"}
@@ -343,10 +351,14 @@ def _raw_row(conn: sqlite3.Connection, sid: str, watermarks: dict, raw_table: bo
     stamp = last
     if meta["cadence"] == "daily":
         last = _date_or_none((watermarks.get(f"fred:{sid}") or {}).get("last_obs")) if n else None
-    # D2: raw_series has no provider column; its one writer (src/fetch_data.py) stores FRED only, so the
-    # block says so (basis "table_writer") and spans the stored stamps, never the watermark
-    stored = _summary(BASIS_WRITER, [("fred", n, first, stamp)]) if n and first and stamp else None
-    return {"label": meta["label"], "id": sid, "key": None, "provider": desk_mod.SOURCE_BY_KIND["fred"], "policy": POLICY_FRED,
+    # D2: raw_series has no provider column; each series has one writer (src/fetch_data.py, FRED only, or
+    # src/fetch_ebp.py for the Board's premium), so the block says so (basis "table_writer") and spans the
+    # stored stamps, never the watermark
+    code = RAW_WRITER_CODE.get(sid, "fred")
+    stored = _summary(BASIS_WRITER, [(code, n, first, stamp)]) if n and first and stamp else None
+    provider = desk_mod.SOURCE_BY_ID[sid] if code != "fred" else desk_mod.SOURCE_BY_KIND["fred"]
+    return {"label": meta["label"], "id": sid, "key": None, "provider": provider,
+            "policy": POLICY_BOARD if code == "board" else POLICY_FRED,
             "stored": stored, "freq": meta["cadence"], "first": first, "last": last, "feeds": feeds_of(sid),
             "note": _with_reader_note(sid, None), "store": "raw_series", "stamp": stamp, "has_rows": n > 0}
 

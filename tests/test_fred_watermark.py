@@ -39,7 +39,7 @@ def _legacy_monthly(raw: pd.Series) -> pd.Series:
 @pytest.fixture()
 def stub_download(monkeypatch):
     raw = _daily()
-    monkeypatch.setattr(fred_client, "_download", lambda series_id, lookback_years: raw.dropna().sort_index())
+    monkeypatch.setattr(fred_client, "_download", lambda series_id, lookback_years, start=None: raw.dropna().sort_index())
     return raw
 
 
@@ -79,7 +79,8 @@ def test_fetch_all_series_records_true_dates_beside_month_stamped_rows(monkeypat
     monkeypatch.setattr(fetch_data, "SERIES", {"ten_year": "DGS10"})
     monkeypatch.setattr(
         fetch_data, "fetch_series_observed",
-        lambda series_id, years: (fred_client._to_monthly(raw), "2026-09-16", float(raw.iloc[-1])),
+        # start: a series' full-history start (src/config.HISTORY_START, plan v2), None for the rest
+        lambda series_id, years, start=None: (fred_client._to_monthly(raw), "2026-09-16", float(raw.iloc[-1])),
     )
     fetch_data.fetch_all_series()
     c = connect()

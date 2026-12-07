@@ -382,7 +382,12 @@ def test_inventory_rows_join_is_pure_and_complete():
     ]
     rows = desk_mod.inventory_rows(series)
     assert [r["id"] for r in rows] == ["DGS10", "market_daily", "brand_new"]
-    assert rows[0]["source"] == "FRED" and rows[0]["source_id"] == "DGS10" and "Recession model" in rows[0]["feeds"]
+    assert rows[0]["source"] == "FRED" and rows[0]["source_id"] == "DGS10" and rows[0]["feeds"] == desk_mod.FEEDS["DGS10"]
+    # Recession model revision (plan v2): the model reads the monthly GS10 and TB3MS and the Board's premium,
+    # no longer the daily DGS10, and an inventory row says so.
+    gs10 = desk_mod.inventory_rows([{**series[0], "id": "GS10", "label": "10-year Treasury (monthly)", "cadence": "monthly"}])
+    assert gs10[0]["source"] == "FRED" and gs10[0]["source_id"] == "GS10" and "Recession model" in gs10[0]["feeds"]
+    assert "Recession model" not in rows[0]["feeds"]
     assert rows[1]["source"].startswith("yfinance") and rows[1]["source_id"] is None
     # An id the map does not know still gets a provider word and an empty reader list, never a KeyError.
     assert rows[2]["source"] == "stored market data" and rows[2]["feeds"] == []
@@ -604,7 +609,7 @@ ROUTES: dict[tuple[str, str], tuple[str, int, dict | None]] = {
     # calculators over stored data
     ("POST", "/api/regime/scenario"): ("/api/regime/scenario", 200, {"scenario_key": "rate_shock"}),
     ("POST", "/api/recession/scenario"): ("/api/recession/scenario", 200,
-                                          {"yield_curve_bps": 50, "unemployment": 4.3, "hy_oas_bps": 350, "indpro_yoy": 1.0, "lei": 0.0}),
+                                          {"inputs": {"curve_3m": 0.5, "ebp": 0.1}}),
     ("POST", "/api/lbo/run"): ("/api/lbo/run", 200, LBO_BODY),
     # the on-demand symbol layer, tokenless: typed 503 missing_token
     ("GET", "/api/market/search"): ("/api/market/search?q=SPY", 503, None),

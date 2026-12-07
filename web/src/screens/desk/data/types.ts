@@ -143,7 +143,8 @@ export interface PipelineProvider {
 
 /** §12.9 (D2): the providers of the stored rows. More than one entry is mixed-source coverage. */
 export interface PipelineStored {
-  /** row_provider: each row's own provider column; table_writer: raw_series, whose one writer is FRED. */
+  /** row_provider: each row's own provider column; table_writer: a raw_series row, named by the series' one writer
+   * (FRED, or the Federal Reserve Board for the excess bond premium). */
   basis: "row_provider" | "table_writer";
   rows: number;
   /** The provider of the newest stored row, in words. */
@@ -224,6 +225,9 @@ export interface RecessionScore {
   score: number | null;
   probability_month?: string;
   inputs_through?: string;
+  /** Whether the all-FRED version serves (the premium missing, broken or late), and why; an older API omits both. */
+  fallback?: boolean | null;
+  fallback_reason?: string | null;
   band?: RecessionBand;
   band_edges?: [number, number] | null;
   freq?: string;

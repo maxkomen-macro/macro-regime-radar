@@ -273,6 +273,8 @@ function Recession({ r, state }: { r: RegimeResponse | undefined; state: State }
             {band ? <span className="rg-rec-words">{band}.</span> : null}
           </p>
           {scoredFor ? <p className="rg-rec-for">{scoredFor}</p> : null}
+          {/* Which version serves (outside review, 2026-12-04): the served reason, never typed here. */}
+          {rec.fallback ? <p className="rg-rec-for" data-fallback="">{rec.fallback_reason || "The all-FRED version is serving."}</p> : null}
           {edges && fin(edges[0]) && fin(edges[1]) ? (
             <Gauge
               min={0}

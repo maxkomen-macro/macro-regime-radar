@@ -63,10 +63,33 @@ SERIES.update(CREDIT_SERIES)
 
 # ── Recession Risk Series ───────────────────────────────────────────────────
 RECESSION_SERIES = {
-    "usrec": "USREC",    # NBER recession indicator (0/1, monthly)
+    "usrec": "USREC",    # NBER recession indicator (0/1, monthly): the recession model's training target
     "lei":   "USSLIND",  # Philadelphia Fed Leading Index for the US (monthly), discontinued after Feb 2020; kept for the staleness check only
+    # Recession model revision (plan v2, approved by the owner 2026-12-02): the 10y-3m spread is the
+    # NY Fed's definition, GS10 minus the bond-equivalent TB3MS, both monthly averages (not the daily
+    # DGS series every other screen reads); BAA - GS10 is the all-FRED credit input the model falls
+    # back to when the Board's excess bond premium file is missing, invalid or stale.
+    "gs10_monthly": "GS10",   # 10-Year Treasury Constant Maturity, monthly average
+    "tb3ms":        "TB3MS",  # 3-Month Treasury Bill secondary market rate (discount basis), monthly average
+    "baa":          "BAA",    # Moody's Seasoned Baa Corporate Bond Yield, monthly average
 }
 SERIES.update(RECESSION_SERIES)
+
+# Not FRED, so never merged into SERIES: the Federal Reserve Board's excess bond premium, stored as
+# raw_series "EBP" by src/fetch_ebp.py (main.py runs it after the FRED fetch). Listed here so the
+# freshness registry's parity with this file (tests/test_freshness_state.py) covers it.
+BOARD_SERIES = {"ebp": "EBP"}
+
+# The recession model trains on target months from 1973-04 (the excess bond premium starts
+# 1973-01; the spread is read 12 months earlier), so these series are fetched from a fixed
+# start, not the rolling LOOKBACK_YEARS window that would move their first month forward
+# every year. The store keeps older rows either way (the upsert never deletes).
+HISTORY_START = {
+    "USREC": "1959-01-01",
+    "GS10":  "1959-01-01",
+    "TB3MS": "1959-01-01",
+    "BAA":   "1959-01-01",
+}
 
 # ── Polygon API (optional — no raise) ──────────────────────────────────────
 POLYGON_API_KEY             = os.getenv("POLYGON_API_KEY")
