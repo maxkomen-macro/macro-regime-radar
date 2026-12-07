@@ -264,8 +264,14 @@ def test_three_months_behind_still_serves_the_premium(db, monkeypatch):
     ("DELETE FROM raw_series WHERE series_id = 'EBP' AND date = ?", ("1990-05-01",), "missing 1 month"),
     ("DELETE FROM raw_series WHERE series_id = 'EBP' AND date < ?", ("1974-01-01",), "starts Jan 1974"),
     # Outside review (2026-12-04): a stored value that is not a number once raised before selection, and the
-    # model served nothing at all; it now reads as a gap, and the all-FRED version serves.
-    ("UPDATE raw_series SET value = 'n/a' WHERE series_id = 'EBP' AND date = ?", ("1990-05-01",), "missing 1 month"),
+    # model served nothing at all; the all-FRED version now serves and names the month. Outside review
+    # (2026-12-07): in the newest row it once vanished, and the premium model scored a month earlier.
+    ("UPDATE raw_series SET value = 'n/a' WHERE series_id = 'EBP' AND date = ?", ("1990-05-01",),
+     "not a number in May 1990"),
+    ("UPDATE raw_series SET value = 'n/a' WHERE series_id = 'EBP' AND date = ?", ("2026-06-01",),
+     "not a number in Jun 2026"),
+    ("UPDATE raw_series SET value = '' WHERE series_id = 'EBP' AND date = ?", ("2026-06-01",),
+     "not a number in Jun 2026"),
 ])
 def test_each_premium_problem_serves_the_fallback_with_its_reason(db, monkeypatch, sql, args, words):
     freeze(monkeypatch, "2026-09-15")
@@ -628,3 +634,31 @@ def test_the_fit_id_names_one_fit(db, monkeypatch):
     freeze(monkeypatch, "2026-09-15")
     edit(db, "UPDATE raw_series SET value = value + 0.5 WHERE series_id = 'GS10' AND date = ?", "2000-01-01")
     assert rec.train_recession_model().fit_id != a.fit_id    # another fit on changed data
+
+
+def test_a_broken_newest_spread_row_serves_no_model_rather_than_an_older_month(db, monkeypatch):
+    """The spread has no substitute: a newest GS10 row that is not a number stops the model and says why,
+    where it once dropped out and the headline moved a month back."""
+    freeze(monkeypatch, "2026-09-15")
+    newest = sqlite3.connect(db).execute("SELECT MAX(date) FROM raw_series WHERE series_id = 'GS10'").fetchone()[0]
+    edit(db, "UPDATE raw_series SET value = 'n/a' WHERE series_id = 'GS10' AND date = ?", newest)
+    m = rec.get_recession_metrics()
+    assert m["model"] is None and m["recession_prob"] is None
+    assert "FRED GS10" in m["model_unavailable_reason"] and "not a number" in m["model_unavailable_reason"]
+
+
+def test_a_revised_scored_input_changes_the_fit_id_even_when_the_coefficients_do_not(db, monkeypatch):
+    """Outside review (2026-12-07): raising only the newest premium month by 0.10 pp moved the headline but
+    kept the id, because that month lies past the training sample, so a cached scenario delta read against the
+    revised headline. The id now names the scored inputs too."""
+    freeze(monkeypatch, "2026-09-15")
+    head_a, a = rec.get_recession_metrics(with_model=True)
+    edit(db, "UPDATE raw_series SET value = value + 0.10 WHERE series_id = 'EBP' AND date = ?", "2026-06-01")
+    head_b, b = rec.get_recession_metrics(with_model=True)
+    assert b.model_id == a.model_id == "curve_ebp"
+    assert head_b["probability_month"] == head_a["probability_month"] == "2026-09"
+    np.testing.assert_array_equal(b.clf.coef_, a.clf.coef_)       # the fit itself did not move
+    assert head_b["recession_prob"] != head_a["recession_prob"]   # the headline did
+    assert b.fit_id != a.fit_id
+    assert head_b["model"]["fit_id"] == b.fit_id
+

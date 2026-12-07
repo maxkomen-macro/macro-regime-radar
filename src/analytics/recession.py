@@ -21,7 +21,8 @@ the newest month whose inputs are stored (T = newest premium month + 3), so the
 headline is the probability for that month (ahead of today while the stored
 inputs are current), and the served series runs to it.
 
-When the Board's file is not stored, fails a check, starts after 1973-01 or is
+When the Board's file is not stored, fails a check, holds a value that is not a
+number in any month (the newest included), starts after 1973-01 or is
 more than EBP_MAX_LAG_MONTHS behind the current month, the all-FRED version
 serves in its place: the same spread at T−12 and Moody's Baa minus GS10
 (Baa−10y) at T−3, and the served `model` block says so and why. Without the
@@ -182,10 +183,22 @@ def bond_equivalent(tb_discount: pd.Series) -> pd.Series:
     return (100.0 * 365.0 * d / (360.0 - 91.0 * d)).round(2)
 
 
-def _series_problem(s: pd.Series, need_from: pd.Timestamp, name: str) -> str | None:
+def _not_a_number(s: pd.Series) -> pd.Timestamp | None:
+    """The newest stored month whose value is not a number (text, a blank),
+    or None. Read before `_month_start` drops blanks: a broken newest row once
+    vanished there, and the model silently scored a month earlier on the
+    premium it still had (outside review, 2026-12-07)."""
+    bad = s[~np.isfinite(s.to_numpy(dtype=float))]
+    return None if bad.empty else bad.index.max()
+
+
+def _series_problem(s: pd.Series, need_from: pd.Timestamp, name: str,
+                    not_a_number: pd.Timestamp | None = None) -> str | None:
     """Why a monthly series cannot feed the fit, or None: it must be stored,
-    start by `need_from`, have every month from its first to its newest, and
-    hold finite values."""
+    every stored row must hold a number, it must start by `need_from`, have
+    every month from its first to its newest, and hold finite values."""
+    if not_a_number is not None:
+        return f"{name} holds a value that is not a number in {_month_words(not_a_number)}"
     if s.empty:
         return f"{name} is not stored"
     if s.index[0] > need_from:
@@ -215,13 +228,15 @@ class Selection:
 
 
 def _select(conn: sqlite3.Connection) -> Selection:
-    raw = {sid: _month_start(_load_raw(sid, conn)) for sid in MODEL_SERIES}
+    loaded = {sid: _load_raw(sid, conn) for sid in MODEL_SERIES}
+    broken = {sid: _not_a_number(s) for sid, s in loaded.items()}
+    raw = {sid: _month_start(s) for sid, s in loaded.items()}
     newest = {sid: s.index[-1] for sid, s in raw.items() if not s.empty}
     curve_from = SAMPLE_START - pd.DateOffset(months=FEATURES["curve_3m"]["lag"])
     credit_from = SAMPLE_START - pd.DateOffset(months=FEATURES["ebp"]["lag"])
     for sid, need, label in (("GS10", curve_from, "FRED GS10"), ("TB3MS", curve_from, "FRED TB3MS"),
                              ("USREC", SAMPLE_START, "FRED USREC")):
-        problem = _series_problem(raw[sid], need, label)
+        problem = _series_problem(raw[sid], need, label, broken[sid])
         if problem:
             return Selection(None, f"The recession model needs {label} from {_month_words(need)}: {problem}.",
                              series_newest=newest)
@@ -232,14 +247,14 @@ def _select(conn: sqlite3.Connection) -> Selection:
         "baa_10y": raw["BAA"] - raw["GS10"],
     })
     now = pd.Timestamp(_today()).to_period("M").to_timestamp()
-    ebp_problem = _series_problem(raw["EBP"], credit_from, "The Board's excess bond premium file")
+    ebp_problem = _series_problem(raw["EBP"], credit_from, "The Board's excess bond premium file", broken["EBP"])
     if ebp_problem is None and _months_between(raw["EBP"].index[-1], now) > EBP_MAX_LAG_MONTHS:
         ebp_problem = (f"The Board's excess bond premium file last covered {_month_words(raw['EBP'].index[-1])}, "
                        f"more than {EBP_MAX_LAG_MONTHS} months before {_month_words(now)}")
     if ebp_problem is None:
         model_id, reason = PRIMARY, None
     else:
-        baa_problem = _series_problem(raw["BAA"], credit_from, "FRED BAA")
+        baa_problem = _series_problem(raw["BAA"], credit_from, "FRED BAA", broken["BAA"])
         if baa_problem:
             return Selection(None, f"{ebp_problem}, and the all-FRED version cannot serve either: {baa_problem}.",
                              series_newest=newest)
@@ -279,8 +294,10 @@ class FittedModel:
 
     @property
     def fit_id(self) -> str:
-        """Names this fit: the model, its features, the fitted scaler and
-        coefficients, the training sample and the newest scored month. Every
+        """Names this fit and what it scored: the model, its features, the
+        fitted scaler and coefficients, the training sample, the newest scored
+        month and every scored input row, so two headlines from different
+        inputs never share an id. Every
         surface that reads this generation's fit (the headline, the scenario
         scorer, the Desk) carries it, so a client can tell two fits apart even
         when their headlines round alike."""
@@ -294,6 +311,11 @@ class FittedModel:
             "intercept": repr(float(self.clf.intercept_[0])),
             "training": [_month(sel.training.index[0]), _month(sel.training.index[-1]), int(len(sel.training))],
             "target": _month(sel.scoring.index[-1]),
+            # The scored inputs, every month: a revision that leaves the coefficients alone (a premium month
+            # past the training sample) still moves the headline, so it must also change the id, or a cached
+            # scenario delta reads against the revised headline (outside review, 2026-12-07).
+            "scored": hashlib.sha256(
+                sel.scoring.to_csv(float_format="%.17g").encode()).hexdigest(),
         }
         return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
 
