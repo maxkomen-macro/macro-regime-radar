@@ -52,30 +52,47 @@ const n = (v: number): number => Math.round(v);
 
 /**
  * Site audit 2026-12-01 #3: what the tight-tercile sentences must not talk over.
- * `hyWidened` / `cccWidened`: that series' spread widened month over month
- * (sign only, served fields; never a magnitude threshold, G5). They are kept
- * apart so a sentence names the series that moved: with the HY index down and
- * CCC up, "spreads widened" would misstate the index (owner's review, PR 87).
+ * `hy`: the HY index's month-over-month spread change by sign: "widened" (> 0),
+ * "not_widened" (<= 0) or "unknown" (not served; never read as "did not widen",
+ * owner's re-check of PR 87). `rungs`: the ladder rungs (BB, B, CCC, in the
+ * ladder's order) whose spread widened on the month; sign only, served fields,
+ * never a magnitude threshold (G5). The sentence names whichever series moved:
+ * with the HY index down and CCC up, "spreads widened" would misstate the index,
+ * and with BB, B and CCC all up, "only CCC" would misstate the ladder (owner's
+ * reviews, PR 87). The magnitudes follow in the ladder sentence.
  * `distressed`: CCC at or past the 1,000 bps distress line, the same rule that
  * badges the CCC card "Distressed" (SpreadMonitor.tsx). Any of them softens the
  * tight-tercile sentences, so the hero never says "little default stress"
  * beside a widening ladder or a Distressed CCC card.
  */
+export type RungName = "BB" | "B" | "CCC";
 export interface LadderStress {
-  hyWidened: boolean;
-  cccWidened: boolean;
+  hy: "widened" | "not_widened" | "unknown";
+  rungs: RungName[];
   distressed: boolean;
 }
 
-const CALM: LadderStress = { hyWidened: false, cccWidened: false, distressed: false };
+const CALM: LadderStress = { hy: "not_widened", rungs: [], distressed: false };
 
-export function ladderStress(m: Pick<CreditMetrics, "hy_1w_change" | "ccc_1w_change" | "ccc_oas"> | null | undefined): LadderStress {
+type StressFields = "hy_1w_change" | "bb_1w_change" | "b_1w_change" | "ccc_1w_change" | "ccc_oas";
+
+export function ladderStress(m: Pick<CreditMetrics, StressFields> | null | undefined): LadderStress {
   if (!m) return CALM;
+  const up = (v: number | null | undefined) => v != null && v > 0;
+  const rungs: RungName[] = [];
+  if (up(m.bb_1w_change)) rungs.push("BB");
+  if (up(m.b_1w_change)) rungs.push("B");
+  if (up(m.ccc_1w_change)) rungs.push("CCC");
   return {
-    hyWidened: m.hy_1w_change != null && m.hy_1w_change > 0,
-    cccWidened: m.ccc_1w_change != null && m.ccc_1w_change > 0,
+    hy: m.hy_1w_change == null ? "unknown" : m.hy_1w_change > 0 ? "widened" : "not_widened",
+    rungs,
     distressed: m.ccc_oas != null && m.ccc_oas >= 1000,
   };
+}
+
+/** "CCC", "B and CCC", "BB, B and CCC". */
+function rungList(rungs: RungName[]): string {
+  return rungs.length <= 1 ? rungs.join("") : `${rungs.slice(0, -1).join(", ")} and ${rungs[rungs.length - 1]}`;
 }
 
 /** The C4 why sentence by HY-percentile tercile (CreditScreen.tsx:321-325);
@@ -83,21 +100,25 @@ export function ladderStress(m: Pick<CreditMetrics, "hy_1w_change" | "ccc_1w_cha
  * index's rank in its history since 1996 (the subhead names it), so the
  * sentence names that basis too: Desk > Macro ranks the same spread against
  * three years and can call it wide (site audit 2026-12-01 #3). In the tight
- * third it names whichever series moved, and never says the index widened
- * when only CCC did. */
+ * third it names every series that widened, says the index did not widen only
+ * when its change is served, and leaves the sizes to the ladder sentence. */
 export function whySentence(rank: number | null | undefined, stress: LadderStress = CALM): string | null {
   if (rank == null) return null;
   if (rank <= 33) {
-    const { hyWidened, cccWidened, distressed } = stress;
+    const { hy, rungs, distressed } = stress;
+    const below = rungs.length ? `${rungList(rungs)} spread${rungs.length > 1 ? "s" : ""} widened on the month` : null;
     if (distressed) {
-      const moved = hyWidened && cccWidened ? ", and both HY and CCC spreads widened on the month" : hyWidened ? ", and the HY spread widened on the month" : cccWidened ? ", and CCC spreads widened on the month" : "";
+      const moved = hy === "widened" ? ", and the HY spread widened on the month" : "";
       return `The HY index still sits in the tight third since 1996, but CCC is at or past the 1,000 bps distress line${moved}: the weakest credits are priced for real default risk.`;
     }
-    if (hyWidened) {
-      return `The HY spread still sits in the tight third since 1996 but widened on the month${cccWidened ? ", as did CCC" : ""}, from a level that leaves little cushion.`;
+    if (hy === "widened") {
+      return `The HY spread still sits in the tight third since 1996 but widened on the month${below ? `, as did ${rungList(rungs)}` : ""}, from a level that leaves little cushion.`;
     }
-    if (cccWidened) {
-      return "The HY index sits in the tight third since 1996 and did not widen on the month; only CCC spreads did, so the added stress is in the weakest credits.";
+    if (below && hy === "not_widened") {
+      return `The HY index sits in the tight third since 1996 and did not widen on the month, but the ${below}: the added stress is below the index.`;
+    }
+    if (below) {
+      return `The HY index sits in the tight third since 1996; the ${below}, so stress is building below the index.`;
     }
     return "Lenders are pricing little default stress: spreads in the tight third since 1996 leave little cushion, so the risk is asymmetric to widening, not to further tightening.";
   }
@@ -117,8 +138,8 @@ export function chartTercile(rank: number | null | undefined, stress: LadderStre
   const head = "The latest monthly HY reading sits";
   if (rank <= 33) {
     if (stress.distressed) return `${head} in the tight third since 1996, though CCC is at or past its distress line.`;
-    if (stress.hyWidened) return `${head} in the tight third since 1996, though it widened on the month.`;
-    if (stress.cccWidened) return `${head} in the tight third since 1996, though CCC widened on the month.`;
+    if (stress.hy === "widened") return `${head} in the tight third since 1996, though it widened on the month.`;
+    if (stress.rungs.length) return `${head} in the tight third since 1996, though ${rungList(stress.rungs)} widened on the month.`;
     return `${head} in the tight third since 1996: the index prices little default stress.`;
   }
   if (rank <= 67) return `${head} mid-range since 1996: neither stress nor complacency.`;

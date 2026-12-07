@@ -143,8 +143,9 @@ const ERROR_HEADLINE = "Credit metrics unavailable: the data service did not ans
 const LOADING_HEADLINE = "Reading credit spreads…";
 const SUBHEAD = "High yield at 312 bps, the 12th percentile since 1996, with investment grade at 94 bps.";
 // The default fixture widens on the month (HY +6, CCC +29) with CCC at 1,042 bps: the softened tight-tercile
-// sentences (site audit #3, Codex S-01).
-const TERCILE_TIGHT = "The HY index still sits in the tight third since 1996, but CCC is at or past the 1,000 bps distress line, and both HY and CCC spreads widened on the month: the weakest credits are priced for real default risk.";
+// sentences (site audit #3, Codex S-01). The distress sentence names the HY move; the rungs' moves follow in the
+// ladder sentence (owner's re-check of PR 87).
+const TERCILE_TIGHT = "The HY index still sits in the tight third since 1996, but CCC is at or past the 1,000 bps distress line, and the HY spread widened on the month: the weakest credits are priced for real default risk.";
 const LADDER_SENTENCE = "CCC moved +29 bps in the month, BB -3 bps and B +2 bps.";
 const CHART_TERCILE_TIGHT = "The latest monthly HY reading sits in the tight third since 1996, though CCC is at or past its distress line.";
 // Iteration 1 step 5 (G4): two visible sentences; the IG sentence sits behind Details (CAPTION_C10_MORE).
