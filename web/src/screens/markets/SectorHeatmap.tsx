@@ -54,11 +54,14 @@ export default function SectorHeatmap({ board, status = "ready" }: Props) {
         right={<MetaWithStamp meta="daily closes" stamp={<Stamp source={SRC.closes} label={report.series(eleven ? "asset_prices" : "market_daily")} />} />}
       />
       {/* Homogeneous tiles: auto-fit reflows them (2-up at 375) with no width
-          conditional at all; the eleven take a narrower minimum. */}
+          conditional at all. */}
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: `repeat(auto-fit,minmax(${eleven ? 132 : 120}px,1fr))`,
+          // The eleven: at most six across (six and five, never nine and two).
+          gridTemplateColumns: eleven
+            ? "repeat(auto-fit,minmax(max(132px,calc((100% - 5 * var(--gap-tile)) / 6)),1fr))"
+            : "repeat(auto-fit,minmax(120px,1fr))",
           gap: "var(--gap-tile)",
         }}
       >
