@@ -94,10 +94,10 @@ const HERO_ACTIONS = [
   { label: "View model details", to: "/app/methodology#models" },
 ];
 
-/** The D5 lede with the Jargon affordance on "model confidence" (the copy is
+/** The D5 lede with the Jargon affordance on "classifier confidence" (the copy is
  * plain text from hero-copy.ts; the affordance is a render concern). */
 function renderLede(lede: string): ReactNode {
-  const marker = "model confidence";
+  const marker = "classifier confidence";
   const at = lede.indexOf(marker);
   if (at < 0) return lede;
   return (
@@ -365,7 +365,7 @@ export default function DashboardScreen() {
     rows.push(
       {
         id: "model-regime",
-        label: "Model regime",
+        label: "Regime call",
         value: (
           <Link to="/app/regime-lab" style={kvLinkStyle}>
             <Metric id="regime" value={r.label}>
@@ -392,7 +392,7 @@ export default function DashboardScreen() {
           </div>
         ),
       },
-      { id: "model-confidence", label: "Model confidence", value: `${conviction} (${fmtWholePct(r.confidence)})` },
+      { id: "model-confidence", label: "Classifier confidence", value: `${conviction} (${fmtWholePct(r.confidence)})` },
       divergenceRow,
       transitionRow,
       takeawayRow,
@@ -490,10 +490,10 @@ export default function DashboardScreen() {
     );
   } else {
     rows.push(
-      { id: "model-regime", label: "Model regime", value: regimeNote },
+      { id: "model-regime", label: "Regime call", value: regimeNote },
       { id: "model-probability", label: "Leading odds", value: regimeNote },
       { id: "odds", label: "Odds", value: regimeNote },
-      { id: "model-confidence", label: "Model confidence", value: regimeNote },
+      { id: "model-confidence", label: "Classifier confidence", value: regimeNote },
       divergenceRow,
       transitionRow,
       takeawayRow,

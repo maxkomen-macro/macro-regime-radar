@@ -38,19 +38,19 @@ describe("Jargon tooltip (WCAG 1.4.13)", () => {
   });
 
   // Phase 6 (checklist 06 C.5 / E.1): the decision-3 glossary entry.
-  it("term=\"Tight\" renders the decision-3 sentence in the tooltip on focus, and Escape dismisses it without moving focus", () => {
+  it("term=\"Strained\" (the stored Tight state's on-screen name, owner 2026-12-07) renders the decision-3 sentence in the tooltip on focus, and Escape dismisses it without moving focus", () => {
     render(
       <p>
-        The ladder's <Jargon term="Tight">Tight</Jargon> rung.
+        The ladder's <Jargon term="Strained">Strained</Jargon> rung.
       </p>,
     );
-    const trigger = screen.getByRole("button", { name: "Tight" });
+    const trigger = screen.getByRole("button", { name: "Strained" });
     expect(trigger).toHaveClass("jargon");
     expect(screen.queryByRole("tooltip")).toBeNull();
     fireEvent.focus(trigger);
     const tip = screen.getByRole("tooltip");
     expect(tip).toBeVisible();
-    expect((tip.textContent ?? "").startsWith("IG spreads above 150 bps: financing strain")).toBe(true);
+    expect((tip.textContent ?? "").startsWith("IG spreads above 150 bps with high yield still at or under 400 bps")).toBe(true);
     expect(tip.textContent).not.toContain("—");
     expect(trigger.getAttribute("aria-describedby")).toBe(tip.id);
     trigger.focus();

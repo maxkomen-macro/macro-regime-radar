@@ -26,6 +26,7 @@ import { MetaWithStamp, SRC, Stamp } from "../shared/Stamp";
 import { useFreshReport } from "../shared/useFreshReport";
 import type { CreditPanelProps } from "./panel-props";
 import SpreadLinesChart from "./SpreadLinesChart";
+import { creditStateName } from "./state-name";
 
 /** The null-value glyph the ledger prints (U+2014), never an em-dash aside. */
 const DASH = "—";
@@ -151,7 +152,7 @@ function DistressTile({ m }: { m: CreditMetrics }) {
           <>
             CCC spreads sit at {fmtBpsLevel(m.ccc_oas)}, {distressPct?.toFixed(0)}% of the
             1,000 bps <Jargon term="distress">distress</Jargon> line. The weakest credits run
-            hot even while the broad market reads {m.credit_label} at{" "}
+            hot even while the broad market reads {creditStateName(m.credit_label)} at{" "}
             {m.hy_oas != null ? fmtBpsLevel(m.hy_oas) : `${DASH} bps`}; the two statements are about
             different rungs of the ladder, not a contradiction.
           </>
@@ -173,7 +174,7 @@ function TensionCallout({ m }: { m: CreditMetrics }): ReactNode {
     <Card accentBar tone="watch" style={{ marginTop: 12 }}>
       <div style={{ ...eyebrowStyle, color: "var(--amber)" }}>Analytical callout · quality ladder tension</div>
       <p className="mrr-prose" style={prose}>
-        The index says {m.credit_label}; the weakest rung says stress. CCC spreads sit at {fmtBpsLevel(m.ccc_oas)},{" "}
+        The index says {creditStateName(m.credit_label)}; the weakest rung says stress. CCC spreads sit at {fmtBpsLevel(m.ccc_oas)},{" "}
         {distressPct.toFixed(0)}% of the 1,000 bps <Jargon term="distress">distress</Jargon> line, while the broad
         high-yield index holds {m.hy_oas != null ? fmtBpsLevel(m.hy_oas) : `${DASH} bps`}.
       </p>

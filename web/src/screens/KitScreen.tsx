@@ -953,7 +953,7 @@ function useDriftingQuotes() {
 const SUMMARY_ROWS: SummaryRow[] = [
   {
     id: "regime",
-    label: "Model regime",
+    label: "Regime call",
     value: (
       <Link to="/app/regime-lab" style={kvLinkStyle}>
         Goldilocks
@@ -966,7 +966,7 @@ const SUMMARY_ROWS: SummaryRow[] = [
     value: <ProbabilityBar probs={ODDS} height={6} />,
   },
   { id: "probability", label: "Model probability", value: "64%" },
-  { id: "confidence", label: "Model confidence", value: "Medium (50%)" },
+  { id: "confidence", label: "Classifier confidence", value: "Medium (50%)" },
   {
     id: "vs-market",
     label: "Model vs market",
@@ -1008,13 +1008,13 @@ const CREDIT_ROWS: SummaryRow[] = [
 ];
 
 const LOADING_ROWS: SummaryRow[] = [
-  { id: "regime", label: "Model regime", value: <StateNote loading /> },
+  { id: "regime", label: "Regime call", value: <StateNote loading /> },
   {
     id: "probability",
     label: "Model probability",
     value: <StateNote loading />,
   },
-  { id: "confidence", label: "Model confidence", value: <StateNote loading /> },
+  { id: "confidence", label: "Classifier confidence", value: <StateNote loading /> },
   { id: "vs-market", label: "Model vs market", value: <StateNote loading /> },
 ];
 
@@ -1109,7 +1109,7 @@ export default function KitScreen() {
                 ]}
                 footnote={[
                   "Macro regime for Jul 2026",
-                  "Model confidence: Medium (50%)",
+                  "Classifier confidence: Medium (50%)",
                   "Read Sep 09, 2026",
                 ]}
                 freshness={[

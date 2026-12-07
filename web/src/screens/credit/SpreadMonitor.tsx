@@ -26,6 +26,7 @@ import { CREDIT_OAS_IDS } from "../shared/fresh-state";
 import { MetaWithStamp, Metric, SRC, Stamp } from "../shared/Stamp";
 import { useFreshReport, type FreshReport } from "../shared/useFreshReport";
 import type { CreditPanelProps } from "./panel-props";
+import { creditStateName } from "./state-name";
 
 /** The null-value glyph the ledger prints (U+2014), never an em-dash aside. */
 const DASH = "—";
@@ -76,9 +77,9 @@ const TIERS: Tier[] = [
     chg: (m) => m.ig_1w_change,
     spark: (m) => m.ig_sparkline,
     meter: (m) => rankMeter(m.ig_pct_rank),
-    // The Tight badge is the decision-3 affordance: a Tag wrapping a Jargon.
-    badge: (v) => (v <= 150 ? { badge: "Normal", tone: "clear" } : { badge: <Jargon term="Tight">Tight</Jargon>, tone: "info" }),
-    second: () => "BBB- or better · Tight above 150 bps.",
+    // The Strained badge (stored state Tight, state-name.ts) is the decision-3 affordance: a Tag wrapping a Jargon.
+    badge: (v) => (v <= 150 ? { badge: "Normal", tone: "clear" } : { badge: <Jargon term="Strained">{creditStateName("Tight")}</Jargon>, tone: "info" }),
+    second: () => "BBB- or better · Strained above 150 bps.",
   },
   {
     key: "bb",

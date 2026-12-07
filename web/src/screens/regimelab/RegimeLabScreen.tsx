@@ -226,7 +226,7 @@ export default function RegimeLabScreen() {
         regimeNote
       ),
     },
-    { id: "model-confidence", label: "Model confidence", value: r ? `${convictionWord(r.confidence)} (${fmtWholePct(r.confidence)})` : regimeNote },
+    { id: "model-confidence", label: "Classifier confidence", value: r ? `${convictionWord(r.confidence)} (${fmtWholePct(r.confidence)})` : regimeNote },
     {
       id: "next-3m",
       label: "Next 3 months",

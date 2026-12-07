@@ -29,6 +29,7 @@ import { CREDIT_OAS_IDS } from "../shared/fresh-state";
 import { SRC, Stamp } from "../shared/Stamp";
 import { useFreshReport } from "../shared/useFreshReport";
 import type { CreditPanelProps } from "./panel-props";
+import { creditStateName } from "./state-name";
 
 /** The four served credit states in matrix order (CreditScreen.tsx:33 before Phase 6, kept). */
 export const CREDIT_STATES = ["Normal", "Tight", "Stressed", "Crisis"] as const;
@@ -62,6 +63,7 @@ export default function CreditStateOdds({ m, status }: CreditPanelProps): JSX.El
   let body: React.ReactNode;
   if (ready && m) {
     const label = m.credit_label;
+    const name = creditStateName(label);
     const matrix = horizon === "3m" ? m.transition_3m : m.transition_6m;
     const obs = (horizon === "3m" ? m.transition_obs_3m : m.transition_obs_6m) ?? null;
     const empty = !matrix || Object.keys(matrix).length === 0;
@@ -100,10 +102,10 @@ export default function CreditStateOdds({ m, status }: CreditPanelProps): JSX.El
                 ariaLabel={ariaLabel}
                 rows={CREDIT_STATES.map((st) => ({
                   key: st,
-                  label: st === "Tight" ? <Jargon term="Tight">Tight</Jargon> : st,
+                  label: st === "Tight" ? <Jargon term="Strained">{creditStateName(st)}</Jargon> : st,
                   current: st === label,
                 }))}
-                cols={CREDIT_STATES.map((st) => ({ key: st, label: `→ ${st}` }))}
+                cols={CREDIT_STATES.map((st) => ({ key: st, label: `→ ${creditStateName(st)}` }))}
                 cells={cells}
                 style={{ minWidth: isNarrow ? 360 : undefined }}
               />
@@ -111,14 +113,14 @@ export default function CreditStateOdds({ m, status }: CreditPanelProps): JSX.El
           )}
           {!empty && counted.length ? (
             <div data-role="months-counted" style={{ ...monoNoteStyle, marginTop: 10 }}>
-              Months counted · {counted.map((st) => `${st} ${obs?.[st]}`).join(" · ")}
+              Months counted · {counted.map((st) => `${creditStateName(st)} ${obs?.[st]}`).join(" · ")}
             </div>
           ) : null}
         </Card>
         <div style={{ display: "grid", gap: "var(--gap-tile)", alignContent: "start", minWidth: 0 }}>
           {empty ? null : (
             <Card variant="tile" padding="12px 18px" style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0,1fr))", gap: 10 }}>
-              <StatTile size="sm" label={`Stays ${label} · 3m`} value={pctText(stay3)} />
+              <StatTile size="sm" label={`Stays ${name} · 3m`} value={pctText(stay3)} />
               <StatTile size="sm" label={`To ${to} · 3m`} value={pctText(cellPct(m.transition_3m, label, to))} />
               <StatTile size="sm" label={`To ${to} · 6m`} value={pctText(cellPct(m.transition_6m, label, to))} />
             </Card>
@@ -130,20 +132,20 @@ export default function CreditStateOdds({ m, status }: CreditPanelProps): JSX.El
               {stay3 != null && (
                 <>
                   {" "}
-                  From today&apos;s {label} state, spreads stayed {label} three months later {pctText(stay3)} of the time.
+                  From today&apos;s {name} state, spreads stayed {name} three months later {pctText(stay3)} of the time.
                 </>
               )}
             </Caption>
             <Disclosure variant="quiet" title="Details">
               <Caption style={{ marginTop: 0 }}>
                 {empty ? null : "The outlined row is today's state."}
-                {!empty && otherStay != null ? ` ${horizon === "3m" ? "6-month" : "3-month"} view: ${label} stays ${pctText(otherStay)}.` : null}
+                {!empty && otherStay != null ? ` ${horizon === "3m" ? "6-month" : "3-month"} view: ${name} stays ${pctText(otherStay)}.` : null}
                 {m.tight_count < 5 && (
                   <>
                     {" "}
                     {m.tight_count === 0
-                      ? "The Tight state has never occurred since 1996; its row reads No history, not zero risk."
-                      : `Tight-state rows rest on only ${m.tight_count} historical months; treat those odds as anecdote.`}
+                      ? "The Strained state has never occurred since 1996; its row reads No history, not zero risk."
+                      : `Strained-state rows rest on only ${m.tight_count} historical months; treat those odds as anecdote.`}
                   </>
                 )}
               </Caption>

@@ -275,10 +275,14 @@ def test_the_direction_word_follows_the_move():
 def test_the_unemployment_sentence_says_what_the_weekly_difference_measures():
     f = z_interpretation
     assert f("UNRATE_weekly_chg_z", "Unemployment rate", 2.0, 0.2) == (
-        "Unemployment rate surged notably (+0.20pp, latest print vs a week earlier) — 2.0σ move")
+        "Unemployment rate surged notably (+0.20pp from the previous monthly print) — 2.0σ move")
     # a week with no new print
     assert f("UNRATE_weekly_chg_z", "Unemployment rate", 0.3, 0.0) == (
-        "Unemployment rate was unchanged (+0.00pp, latest print vs a week earlier) — 0.3σ above its usual move")
+        "Unemployment rate was unchanged (no change in the monthly print this week) — 0.3σ above its usual move")
+    # site audit 2026-12-01 #11: a fall, as the Markets card showed it, names the monthly print, never a weekly reading
+    assert f("UNRATE_weekly_chg_z", "Unemployment rate", -1.6, -0.1) == (
+        "Unemployment rate fell notably (-0.10pp from the previous monthly print) — 1.6σ move")
+    assert "week earlier" not in f("UNRATE_weekly_chg_z", "Unemployment rate", -1.6, -0.1)
 
 
 def test_the_memo_prints_the_vix_raw_move_from_the_z_rows_date():

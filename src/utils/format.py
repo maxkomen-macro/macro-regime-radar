@@ -121,8 +121,12 @@ def z_interpretation(metric: str, label: str, z: float, raw_val: float | None) -
     if kind == "yield_chg":
         raw_str = f" ({raw_val * 100:+.0f} bps on the {span})"
     elif kind == "pp_chg":
-        # the latest print available this week minus the one a week earlier: 0 on a week with no new print
-        raw_str = f" ({raw_val:+.2f}pp, latest print vs a week earlier)"
+        # A monthly series forward-filled onto weeks: the move is the latest print available this week minus the one
+        # a week earlier, so it is the new print's change from the previous one in the week that print is dated, and
+        # 0 on any other week (or when a new print repeats the last). Site audit 2026-12-01 #11: "vs a week earlier"
+        # read as weekly data, so the words name the monthly print.
+        raw_str = (f" ({raw_val:+.2f}pp from the previous monthly print)" if raw_val != 0
+                   else " (no change in the monthly print this week)")
     elif kind == "pt_chg":
         raw_str = f" ({raw_val:+.1f} pts on the {span})"
     else:  # weekly total return, fraction -> percent

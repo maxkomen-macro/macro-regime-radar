@@ -63,7 +63,7 @@ SCENARIOS: dict[str, dict] = {
             "spx_delta_pct": -25,
         },
         "historical_reference": "March 2020",
-        "what_happened_then": "50% drawdown in 1 month, full recovery in 5 months with Fed intervention",
+        "what_happened_then": "S&P 500 fell 34% in a month (Feb 19 to Mar 23, 2020) and regained its February high by Aug 18, with Fed and fiscal support",
         "sector_implications": {
             "overweight": ["Treasuries", "Utilities", "Healthcare", "Cash"],
             "underweight": ["Airlines", "Energy", "Financials", "Consumer Discretionary"],

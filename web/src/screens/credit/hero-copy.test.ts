@@ -108,7 +108,7 @@ const TERCILE_TIGHT_HY_UNKNOWN = "The HY index sits in the tight third since 199
 const TERCILE_TIGHT_DISTRESSED = "The HY index still sits in the tight third since 1996, but CCC is at or past the 1,000 bps distress line: the weakest credits are priced for real default risk.";
 const TERCILE_TIGHT_DISTRESSED_HY = "The HY index still sits in the tight third since 1996, but CCC is at or past the 1,000 bps distress line, and the HY spread widened on the month: the weakest credits are priced for real default risk.";
 const LADDER_SENTENCE = "CCC moved +29 bps in the month, BB -3 bps and B +2 bps.";
-const TIGHT_SENTENCE = "Tight here means IG above 150 bps with high yield still at or under 400 bps.";
+const TIGHT_SENTENCE = "Strained here means IG above 150 bps with high yield still at or under 400 bps.";
 const GLOW_AMBER = "rgba(245,181,46,.05)";
 const GLOW_RED = "rgba(240,80,63,.06)";
 
@@ -117,14 +117,15 @@ const strings = (c: ReturnType<typeof creditHero>): string[] => [c.headline, c.p
 /* ── creditHero ──────────────────────────────────────────────────────────── */
 
 describe("creditHero (checklist 06 C.1)", () => {
-  it("rule 1: the headline is the served label alone and the pill is HY OAS {n} bps, rounded", () => {
+  it("rule 1: the headline is the served label alone (Tight shows as Strained, owner 2026-12-07) and the pill is HY OAS {n} bps, rounded", () => {
     const c = creditHero(metrics());
     expect(c.headline).toBe("Normal");
     expect(c.pill).toBe("HY OAS 312 bps");
     expect(c.pill).toMatch(/^HY OAS \d+ bps$/);
     expect(creditHero(metrics({ hy_oas: 312.4 })).pill).toBe("HY OAS 312 bps");
     expect(creditHero(metrics({ hy_oas: 311.6 })).pill).toBe("HY OAS 312 bps");
-    for (const label of STATES) expect(creditHero(metrics({ credit_label: label })).headline).toBe(label);
+    for (const label of STATES) expect(creditHero(metrics({ credit_label: label })).headline).toBe(label === "Tight" ? "Strained" : label);
+    expect(creditHero(metrics(TIGHT)).footnote[1]).toBe("Classification Strained for Sep 2026");
   });
 
   it("rule 1: no served hy_oas omits the pill", () => {
@@ -299,7 +300,7 @@ describe("creditHero (checklist 06 C.1)", () => {
     expect(tight.lede).not.toBeNull();
     for (const label of ["Normal", "Stressed", "Crisis"]) {
       const c = creditHero(metrics({ credit_label: label }));
-      expect(c.ledeText).not.toContain("Tight here means");
+      expect(c.ledeText).not.toContain("Strained here means");
       expect(typeof c.lede).toBe("string");
       expect(c.lede).toBe(c.ledeText);
     }
@@ -426,7 +427,7 @@ describe("ladderStrip (checklist 06 B.2 strip table)", () => {
     expect(s.detail).toBe("Weakest rung stressed · index Normal");
     const tight = ladderStrip(metrics({ ...TIGHT, ccc_oas: 880, ccc_1w_change: 10, bb_1w_change: 12, b_1w_change: 15, ccc_pct_of_distress_line: 88 }), "ready");
     expect(tight.title).toMatch(/^Watch · CCC 88(?:\.0)?% of distress$/);
-    expect(tight.detail).toBe("Weakest rung stressed · index Tight");
+    expect(tight.detail).toBe("Weakest rung stressed · index Strained");
   });
 
   it("past the rules: amber {label} · HY {n} bps naming the 400 rule for Stressed and the 700 rule for Crisis", () => {

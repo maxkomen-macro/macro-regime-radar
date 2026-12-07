@@ -316,7 +316,7 @@ async function awaitStrip(): Promise<HTMLElement> {
 }
 const tab = (label: string) => screen.getByRole("tab", { name: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`) });
 
-const LABELS = ["Current regime", "Classifier odds", "Model confidence", "Next 3 months", "Next 6 months", "Spell length", "Market read", "Takeaway conviction", "Takeaway divergences", "Model vs market"];
+const LABELS = ["Current regime", "Classifier odds", "Classifier confidence", "Next 3 months", "Next 6 months", "Spell length", "Market read", "Takeaway conviction", "Takeaway divergences", "Model vs market"];
 const OVERVIEW_IDS = ["takeaway", "regime-outlook", "cycle", "transitions", "regime-history-teaser"];
 const DISCLOSURE_LINE =
   "Regime odds, durations and transitions from the stored monthly classifier · playbooks, analogue corpus and scenario definitions are labeled reference content · backtests computed from stored SPY history.";
@@ -402,7 +402,7 @@ describe("RegimeLabScreen (checklist 04 E.1)", () => {
     expect(within(summary()).getByRole("heading", { level: 2 })).toHaveTextContent("Regime odds & outlook");
     expect(summary()).toHaveClass("mrr-summary");
     await waitFor(() => expect(dts()).toEqual(LABELS));
-    expect(text(ddFor("Model confidence"))).toBe("Medium (47%)");
+    expect(text(ddFor("Classifier confidence"))).toBe("Medium (47%)");
     expect(text(ddFor("Classifier odds"))).toContain("GL 58%");
     expect(ddFor("Classifier odds").querySelector(".mrr-odds")).not.toBeNull();
     // fix/site-audit D-b: the four whole percents round half up on their own, and the row says so.

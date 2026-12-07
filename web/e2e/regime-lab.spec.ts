@@ -24,7 +24,7 @@ const BRANCH = git("rev-parse --abbrev-ref HEAD"); // the branch under test, nev
 const clean = (s: string) => s.replace(/\s+/g, " ").trim();
 
 /** Summary row labels in C.2 order. */
-const SUMMARY_LABELS = ["Current regime", "Classifier odds", "Model confidence", "Next 3 months", "Next 6 months", "Spell length", "Market read", "Takeaway conviction", "Takeaway divergences", "Model vs market"];
+const SUMMARY_LABELS = ["Current regime", "Classifier odds", "Classifier confidence", "Next 3 months", "Next 6 months", "Spell length", "Market read", "Takeaway conviction", "Takeaway divergences", "Model vs market"];
 /** Sub-tab id, its label prefix, the hash the SubTabs onChange writes, and the section ids its panel renders. */
 const TABS = [
   { id: "overview", label: /^Overview/, anchor: "takeaway", sections: ["cycle", "transitions", "regime-history-teaser"] },

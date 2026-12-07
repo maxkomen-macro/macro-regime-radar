@@ -99,7 +99,7 @@ export interface HeroCopy {
   lede: string;
   /** The rule-4 clause when the runner-up is Recession Risk, else null. */
   ledeClause: string | null;
-  /** ["Macro regime for {Mon YYYY}", "Model confidence: {word} ({pct}%)"]. The
+  /** ["Macro regime for {Mon YYYY}", "Classifier confidence: {word} ({pct}%)"]. The
    * month's freshness is the hero's Macro chip (A3: a §5 word from the
    * server, never an age counted here). */
   footnote: [string, string];
@@ -116,7 +116,7 @@ export function heroCopy(r: Regime): HeroCopy {
   const ledeBase =
     `${r.label} means ${REGIME_MEANING[r.label] ?? "the classifier's leading quadrant"}. ` +
     `The call rests on a growth trend of ${g} and an inflation trend of ${i}; ` +
-    `model confidence of ${fmtWholePct(r.confidence)} is a separate reading of how firmly the classifier holds the call.`;
+    `classifier confidence of ${fmtWholePct(r.confidence)} is a separate reading of how firmly the classifier holds the call.`;
   const ledeClause = runner[0] === "recession" ? RECESSION_RUNNER_CLAUSE : null;
 
   const pillTone = heroPillTone(r.label);
@@ -130,7 +130,7 @@ export function heroCopy(r: Regime): HeroCopy {
     ledeClause,
     footnote: [
       `Macro regime for ${fmtMonYr(r.date)}`,
-      `Model confidence: ${convictionWord(r.confidence)} (${fmtWholePct(r.confidence)})`,
+      `Classifier confidence: ${convictionWord(r.confidence)} (${fmtWholePct(r.confidence)})`,
     ],
   };
 }

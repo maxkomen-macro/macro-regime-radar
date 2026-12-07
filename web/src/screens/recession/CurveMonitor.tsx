@@ -13,6 +13,7 @@
  */
 
 import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { Card, SectionHeader, Segmented } from "../../components";
 import type { RecessionMetrics } from "../../api/types";
 import { fmtBps, ordinal } from "../../lib/format";
@@ -132,13 +133,17 @@ function ShapeTile({ m }: { m: RecessionMetrics }): JSX.Element {
         {m.is_inverted != null ? (
           <ShapeRow k="Inverted" v={m.is_inverted ? (m.inversion_duration_months != null ? `${m.inversion_duration_months} months` : "Yes") : "No"} />
         ) : null}
-        {/* The honesty note (RecessionScreen.tsx:393-398 before Phase 7), verbatim. */}
+        {/* The honesty note (RecessionScreen.tsx:393-398 before Phase 7). Site audit 2026-12-01 #12: it once listed
+            "Not stored: … 5Y · 30Y" while the site stores those yields for Desk › Macro's curve (and the header strip
+            prints the 30Y), so it now says what this tile reads and where the rest of the curve is. */}
         {missing.length ? (
-          <div style={{ fontFamily: "var(--font-ui)", fontSize: "var(--fs-caption)", color: "var(--text-3)", lineHeight: 1.5, marginTop: 4 }}>
-            Not stored: {missing.join(" · ")}.{" "}
-            {servedFeatures(m)
-              ? "This monitor reads the daily FRED 2Y and 10Y series; the model's own curve input is the monthly 10y−3m spread on its input card."
-              : "The model reads the daily FRED 2Y and 10Y series only; other tenors are outside its inputs by design."}
+          <div data-role="tenor-note" style={{ fontFamily: "var(--font-ui)", fontSize: "var(--fs-caption)", color: "var(--text-3)", lineHeight: 1.5, marginTop: 4 }}>
+            This monitor reads the daily FRED 2Y and 10Y. The 3-month, 5-year and 30-year yields are on the{" "}
+            <Link className="mrr-link" to="/desk/macro">
+              Desk › Macro yield curve
+            </Link>
+            .
+            {servedFeatures(m) ? " The recession model's own curve input is the monthly 10y−3m spread on its input card." : null}
           </div>
         ) : null}
       </div>
