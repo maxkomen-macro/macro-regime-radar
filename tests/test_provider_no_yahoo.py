@@ -137,7 +137,8 @@ def test_an_unknown_symbol_names_eodhd_only(blocked):
 
 def test_the_profile_makes_its_two_eodhd_calls_concurrently(blocked):
     up = Upstream(delay={"/api/real-time/": 0.35, "/api/search/": 0.35})
-    up.script["/api/real-time/AMZN.US"] = (200, {"code": "AMZN.US", "timestamp": 1788552000, "open": 200, "high": 205, "low": 198, "close": 203.5, "volume": 12345, "previousClose": 201, "change": 2.5, "change_p": 1.24})
+    # 15:30 ET, inside the session: the quote needs no daily-bar read (fix/after-close-day-change).
+    up.script["/api/real-time/AMZN.US"] = (200, {"code": "AMZN.US", "timestamp": 1788550200, "open": 200, "high": 205, "low": 198, "close": 203.5, "volume": 12345, "previousClose": 201, "change": 2.5, "change_p": 1.24})
     up.script["/api/search/AMZN"] = (200, [{"Code": "AMZN", "Exchange": "US", "Name": "Amazon.com Inc", "Type": "Common Stock", "Country": "USA", "Currency": "USD"}])
     _install(up)
     t = time.perf_counter()

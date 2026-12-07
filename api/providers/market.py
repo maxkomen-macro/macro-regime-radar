@@ -18,13 +18,16 @@ single-flight with TTL and size limits, and nothing here writes to SQLite.
 from __future__ import annotations
 
 import logging
+import math
 import os
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from api import calendar as cal
 from api.providers import eodhd as eod
 from api.providers import finnhub as fh
 from api.providers import quota
@@ -33,6 +36,7 @@ from api.providers import yf
 from api.providers.cache import KeyedTTLCache
 from api.providers.errors import (
     EmptyResult,
+    MalformedResponse,
     MissingToken,
     ProviderError,
     RateLimited,
@@ -127,7 +131,7 @@ def _executor() -> ThreadPoolExecutor:
 
 
 def clear_caches() -> None:
-    for c in (_search_cache, _identity_cache, _profile_cache, _candles_cache, _actions_cache, _exp_cache, _chain_cache, _ticks_cache, _fundamentals_cache, _daily_cache):
+    for c in (_search_cache, _identity_cache, _profile_cache, _candles_cache, _actions_cache, _exp_cache, _chain_cache, _ticks_cache, _fundamentals_cache, _daily_cache, _prev_close_cache, _split_factor_cache):
         c.clear()
     # the Options Finder's (design F3): its chain windows
     _window_cache.clear()
@@ -593,6 +597,168 @@ def _fundamentals(inst: Instrument, type_word: str | None = None) -> tuple[dict,
     return entry["fields"], entry["status"]
 
 
+# ── previous regular-session close (fix/after-close-day-change) ───────────────
+# EODHD's delayed real-time row for a US listing, once it is stamped at or
+# after the session's regular close, can carry a previousClose (and so a
+# change / change_p) that is not the prior session's close: on Dec 1 2026 the
+# 16:00 ET rows of SPY, QQQ, TSLA and others read a previousClose within a few
+# tenths of a percent of that day's own close, so the tape showed about 0% on
+# days that moved 1–3%. A row stamped inside the session carries the right
+# one. For a close-stamped row the day change is therefore taken against
+# EODHD's own daily bar for the session before: its raw close (a dividend going
+# ex stays in the day change, as in previousClose), put on the session's share
+# basis for any split in between (Codex S-01).
+
+_prev_close_cache = KeyedTTLCache(12 * 3600.0, 512)
+
+
+def us_row_after_close(ts: float | None) -> bool:
+    """Whether a US real-time row stamped `ts` (epoch seconds) is stamped at or
+    after its own New York session's regular close (early closes included), or
+    on a day with no session: the rows whose previousClose is not trusted."""
+    if ts is None:
+        return False
+    day = datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(cal.NY).date()
+    bounds = cal.session_bounds(day)
+    return bounds is None or ts >= bounds[1].timestamp()
+
+
+def _split_ratio(text: Any) -> float | None:
+    """EODHD's split text ("10.000000/1.000000", or a bare number) as new
+    shares per old share; None when it does not parse to a finite positive."""
+    txt = str(text or "")
+    num, sep, den = txt.partition("/")
+    ratio = ((_f(num) or 0.0) / (_f(den) or 0.0)) if sep and _f(den) else _f(txt)
+    return ratio if ratio is not None and math.isfinite(ratio) and ratio > 0 else None
+
+
+_split_factor_cache = KeyedTTLCache(12 * 3600.0, 512)
+
+# Review 4: the one shape a split date may take, matched against the whole
+# string (ASCII digits only) before anything parses it. A plain date, or a
+# timestamp on it: "T" or a space, HH:MM[:SS[.ffffff]], then optionally "Z"
+# or ±HH:MM. Every hour is 00-23 and every minute and second 00-59 in the
+# pattern itself. datetime.fromisoformat alone is no validator: Python 3.13
+# took "…\x00junk" and printed a bogus split's +105%, and it reads an offset
+# of "+00:60" as +01:00 (Codex S-08).
+_HH = r"(?:[01]\d|2[0-3])"
+_MS = r"[0-5]\d"
+_SPLIT_DATE = re.compile(
+    rf"(\d{{4}}-\d{{2}}-\d{{2}})(?:[T ]{_HH}:{_MS}(?::{_MS}(?:\.\d{{1,6}})?)?(?:Z|[+-]{_HH}:{_MS})?)?",
+    re.ASCII,
+)
+
+
+def _split_day(value: object) -> date | None:
+    """A split entry's date as a real calendar date, or None. The whole string
+    must match _SPLIT_DATE, and the date (and any time) must be real: an
+    impossible date (review 2: "2026-11-31" compared as text read as in
+    window), junk after the date (review 3) or a hidden NUL (review 4) all
+    read as malformed, never as a split or as none."""
+    if not isinstance(value, str):
+        return None
+    m = _SPLIT_DATE.fullmatch(value)
+    if m is None:
+        return None
+    try:
+        day = date.fromisoformat(m.group(1))
+        if len(value) > 10:
+            datetime.fromisoformat(value.replace("Z", "+00:00"))  # the time must be real too
+    except ValueError:
+        return None
+    return day
+
+
+def split_factor(eodhd_code: str, session: date) -> float | None:
+    """New shares per old share across every split EODHD lists as effective
+    after the trading session before `session`, up to and including `session`
+    (1.0 when none): a close of the prior session divided by it is on
+    `session`'s share basis (Codex S-01, S-02). None when a listed split does
+    not parse (the basis cannot be established). Cached 12 h when found.
+    Raises ProviderError like any EODHD call."""
+    prior = cal.previous_trading_day(session)
+    key = f"{eodhd_code.upper()}|{prior.isoformat()}|{session.isoformat()}"
+    hit, age = _split_factor_cache.peek(key), _split_factor_cache.age(key)
+    if hit is not None and age is not None and age <= _split_factor_cache.ttl:
+        return hit
+    splits = _with_slot(lambda: client().splits(eodhd_code, from_=(prior + timedelta(days=1)).isoformat(), strict=True))
+    factor = 1.0
+    for sp in splits:
+        day = _split_day(sp.get("date"))
+        if day is None:
+            # Independent review P2-b: an undated entry may be the split in
+            # question; it is no basis for "none", and nothing is cached.
+            # Review 2: nor is an impossible date (2026-11-31, 2026-13-01).
+            raise MalformedResponse(eod.PROVIDER, "EODHD splits came back without a valid date.")
+        if not (prior < day <= session):
+            continue
+        ratio = _split_ratio(sp.get("split"))
+        if ratio is None:
+            return None
+        factor *= ratio
+    if not (math.isfinite(factor) and factor > 0):
+        return None
+    _split_factor_cache.put(key, factor)
+    return factor
+
+
+def previous_close(eodhd_code: str, session: date) -> float | None:
+    """The close of the trading session before `session` on `session`'s share
+    basis: EODHD's daily bar for exactly that session (raw `close`, so a
+    dividend going ex on `session` stays in the day change, as in
+    previousClose), divided by `split_factor` (Codex S-01: a split day must not
+    read as a −50% or +100% day). None when EODHD has no bar dated that session
+    or a listed split does not parse. Only a found close is cached (12 h): a
+    miss is asked again next time. Raises ProviderError like any EODHD call
+    (the split read included: without it the basis cannot be established)."""
+    prior = cal.previous_trading_day(session)
+    key = f"{eodhd_code.upper()}|{prior.isoformat()}|{session.isoformat()}"
+    hit, age = _prev_close_cache.peek(key), _prev_close_cache.age(key)
+    if hit is not None and age is not None and age <= _prev_close_cache.ttl:
+        return hit
+    rows = _with_slot(lambda: client().eod(eodhd_code, from_=(prior - timedelta(days=7)).isoformat(), to=prior.isoformat(), period="d"))
+    close = None
+    for r in rows:
+        if not isinstance(r, dict):
+            continue  # independent review P2-b: a null in the list is no bar, never a 500
+        if str(r.get("date") or "")[:10] == prior.isoformat():
+            c = _f(r.get("close"))
+            if c is not None and c > 0:
+                close = c
+            break
+    if close is None:
+        return None
+    factor = split_factor(eodhd_code, session)
+    if factor is None:
+        return None
+    close = close / factor
+    if not (math.isfinite(close) and close > 0):
+        return None
+    _prev_close_cache.put(key, close)
+    return close
+
+
+def _us_day_change(inst: Instrument, row: dict, last: float) -> tuple[float | None, float | None]:
+    """(previous close, day change %) for a profile row: EODHD's own inside the
+    session; for a US row stamped at or after the close, against the prior
+    session's daily close (None, None when that cannot be read)."""
+    ts = _f(row.get("timestamp"))
+    if not inst.is_us_equity or not us_row_after_close(ts):
+        return _f(row.get("previousClose")), _f(row.get("change_p"))
+    session = datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(cal.NY).date()  # type: ignore[arg-type]
+    if not cal.is_trading_day(session):
+        return None, None
+    try:
+        prev = previous_close(inst.eodhd, session)
+    except ProviderError as exc:
+        log.warning("previous close for %s unavailable: %s", inst.canonical, exc.kind)
+        return None, None
+    if prev is None:
+        return None, None
+    dc = (last - prev) / prev * 100.0
+    return prev, (round(dc, 4) if math.isfinite(dc) else None)
+
+
 # ── profile (quote + fundamentals) ────────────────────────────────────────────
 
 
@@ -624,6 +790,7 @@ def profile(symbol: str) -> dict:
         if last is None or str(row.get("code", "")).upper() != inst.eodhd.upper():
             raise UnknownSymbol(eod.PROVIDER, f"EODHD has no quote for '{inst.canonical}'.")
         entitlements.record_live("realtime", True, 200, "ok")
+        prev_close, day_change_pct = _us_day_change(inst, row, last)
         try:
             ident = ident_future.result(timeout=c.timeout * (c.max_retries + 1) + 2.0)
         except Exception:  # noqa: BLE001 — identity is decoration; the quote stands without it
@@ -637,8 +804,8 @@ def profile(symbol: str) -> dict:
             "sector": None,
             "industry": None,
             "last": last,
-            "prev_close": _f(row.get("previousClose")),
-            "day_change_pct": _f(row.get("change_p")),
+            "prev_close": prev_close,
+            "day_change_pct": day_change_pct,
             "day_low": _f(row.get("low")),
             "day_high": _f(row.get("high")),
             "year_low": None,
