@@ -24,8 +24,11 @@ makes the same studies on the same solves. It differs from P3-AM9 only in lattic
 for vega and the dividend, 0.02 -> 0.05 of the tolerance lattice_seq is given, which can be pass 1's and larger
 than the final one; the stated bump 4/3 of the raw difference; u_L) and in resolve() reading it. Stage B therefore
 calls the frozen resolve() on the frozen lattice dict beside every P3-AM9 call, and G-5 requires each difference
-to be a lattice qualification lost under P3-AM9 for its bump term or its sequence uncertainty. Stage C checks the
-rebuilt frozen references against the frozen code itself; any mismatch fails G-5.
+to be a lattice qualification lost under P3-AM9 for its bump term or its sequence uncertainty, reproduced exactly
+by the frozen resolve() given P3-AM9's lattice u_seq and stated bump (the counterfactual; outside review OR-4).
+Stage C checks the rebuilt frozen references against the frozen code itself, whole summaries; any mismatch fails
+G-5. Stage B also records each quantity's last resolve() inputs, and G-5 fails unless they replay to its
+reference, so a later resolver-only change can be re-checked without the studies.
 """
 
 from __future__ import annotations
@@ -192,10 +195,26 @@ def _old_lattice(lat: dict, tol: float) -> dict:
     if lat.get("G") is None:
         return {"G": None, "u_seq": None, "u_bump": None, "flags": lat["flags"], "levels": lat["levels"],
                 "values": lat["values"]}
-    old = {k: v for k, v in lat.items() if k not in ("u_bump_raw", "u_L")}
+    old = {k: v for k, v in lat.items() if k not in ("u_bump_raw", "u_L", "u_seq_frozen")}
     old["u_seq"] = max(_W["old_gr"].LATTICE_F * lat["E"], _W["old_gr"].REF_FLOOR * tol)
     old["u_bump"] = lat["u_bump_raw"]
     return old
+
+
+F_KEYS = ("R", "u_ref", "u_bump", "flags", "tol")              # what resolve() reads of the FD side
+Q_KEYS = ("G", "u_ref", "u_bump", "flags")                      # and of Q (qe.conditioned's verdict)
+L_KEYS = ("G", "u_seq", "u_bump", "u_bump_raw", "u_L", "u_seq_frozen", "E", "flags")
+
+
+def _inputs(tol: float, f: dict, lat: dict, q: dict | None, lat_tol: float) -> dict:
+    """A resolve() call's inputs, enough to replay it without the study (a later resolver-only change)."""
+    return {"tol": tol, "f": {k: f.get(k) for k in F_KEYS}, "lattice": {k: lat.get(k) for k in L_KEYS},
+            "q": None if q is None else {k: q.get(k) for k in Q_KEYS}, "lattice_tol": lat_tol}
+
+
+def replay(inp: dict, resolver=None) -> dict:
+    """resolve() on recorded inputs (`resolver` defaults to this checkout's GR.resolve)."""
+    return (resolver or GR.resolve)(inp["tol"], inp["f"], inp["lattice"], inp["q"])
 
 
 def fulljob(case_json: dict) -> dict:
@@ -211,6 +230,8 @@ def fulljob(case_json: dict) -> dict:
     out = {"id": case_json["id"]}
     lat_tol: dict = {}
     last_old: dict = {}
+    last_cf: dict = {}
+    last_in: dict = {}
     real_ls, real_res = GR.lattice_seq, GR.resolve
 
     def ls(r, c, sp, tol):
@@ -226,6 +247,11 @@ def fulljob(case_json: dict) -> dict:
             # the frozen resolve()'s own fields replace every field the P3-AM9 resolve() returned (CR4-AM9-1): a
             # field only the new resolver set (e.g. corroborated_by) must not survive into the frozen reference
             last_old[name] = ({**_W["old_gr"].resolve(tol, f, old_lat, q), "lattice": old_lat}, tl, set(got))
+            # the counterfactual (outside review OR-4): the frozen resolve() given P3-AM9's lattice u_seq and stated
+            # bump, the only inputs P3-AM9 changes. A permitted difference must equal it on CMP_KEYS.
+            cf_lat = {**old_lat, "u_seq": lat["u_seq"], "u_bump": lat["u_bump"]}
+            last_cf[name] = _W["old_gr"].resolve(tol, f, cf_lat, q)
+            last_in[name] = _inputs(tol, f, lat, q, tl)
         return got
 
     try:
@@ -237,17 +263,22 @@ def fulljob(case_json: dict) -> dict:
             GR.lattice_seq, GR.resolve = real_ls, real_res
         out["work"] = refs.pop("_work", None)
         new = _summary(refs)
-        old = {}
+        old, cfs, inputs = {}, {}, {}
         for q, v in refs.items():
             if q in last_old:
                 o, tl, new_keys = last_old[q]
                 study = {k: x for k, x in v.items() if k not in new_keys}   # fd, q, deep, deep3: the study as run
                 old[q] = _summary({q: {**study, **o}})[q]
                 new[q]["lattice_tol"] = tl
+                new[q]["lattice_stricter_why"] = v.get("lattice_stricter_why")
+                cfs[q] = {k: last_cf[q].get(k) for k in REF_KEYS}
+                inputs[q] = last_in[q]
             else:
                 old[q] = new[q]
         out["quantities"] = new
         out["old"] = old
+        out["counterfactual"] = cfs
+        out["resolve_inputs"] = inputs
     except Exception as e:
         out["error"] = f"{type(e).__name__}: {e}"
         out["traceback"] = traceback.format_exc()[-2000:]
@@ -415,7 +446,9 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
                 "stage_B_missing": sorted(set(want_b) - set(b_ids)), "stage_B_unexpected": sorted(set(b_ids) - set(want_b)),
                 "stage_B_duplicates": dups(b_ids), "stage_B_errors": sorted(x["id"] for x in fulls if "error" in x),
                 "stage_B_incomplete": sorted(x["id"] for x in fulls if "error" not in x and not (
-                    quantities_ok(x.get("quantities")) and quantities_ok(x.get("old")))),
+                    quantities_ok(x.get("quantities")) and quantities_ok(x.get("old")) and all(
+                        q in (x.get("counterfactual") or {}) and q in (x.get("resolve_inputs") or {})
+                        for q, v in x["quantities"].items() if v.get("lattice_tol") is not None))),
                 "stage_C_missing": sorted(set(want_c) - set(c_ids)), "stage_C_unexpected": sorted(set(c_ids) - set(want_c)),
                 "stage_C_duplicates": dups(c_ids), "stage_C_errors": sorted(x["id"] for x in refs if "error" in x),
                 "stage_C_incomplete": sorted(x["id"] for x in refs if "error" not in x
@@ -525,8 +558,12 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
             lo = (ov.get("corroborators") or {}).get("lattice") or {}
             ln = (nv.get("corroborators") or {}).get("lattice") or {}
             why = [w for w in (ln.get("why") or []) if w.startswith("lattice ")]
-            flip = bool(lo.get("qualified")) and not ln.get("qualified") and bool(why) and set(why) <= {
-                "lattice bump term above 0.03 tolerances", "lattice sequence uncertainty above 0.07 tolerances"}
+            cf = (x.get("counterfactual") or {}).get(q)
+            # explained only as a lattice qualification flip (E.2) that the frozen resolver itself reproduces when
+            # given P3-AM9's lattice u_seq and stated bump, the only inputs P3-AM9 changes (outside review OR-4)
+            flip = (bool(lo.get("qualified")) and not ln.get("qualified") and bool(why)
+                    and set(why) <= {GR.LATTICE_BUMP_WHY, GR.LATTICE_SEQ_WHY}
+                    and cf is not None and {k: cf.get(k) for k in CMP_KEYS} == a_)
             lat = nv.get("lattice") or {}
             d = {"id": x["id"], "quantity": q, "old": b_, "new": a_, "new_lattice_why": why,
                  "raw_over_tol": (lat.get("u_bump_raw") / nv["tol"]) if lat.get("u_bump_raw") is not None and nv.get("tol") else None,
@@ -535,20 +572,33 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
             diffs.append(d)
             if not flip:
                 unexplained.append(d)
+    # stage C: the frozen code run whole against stage B's rebuild, the whole summary (every REF_KEY, u_L included,
+    # and the lattice's G, u_seq, u_bump, E, flags; outside review OR-5)
     mismatch = []
     for x in refs:
         if "error" in x or x["id"] not in full:
             continue
         for q, v in (x.get("quantities") or {}).items():
             st = (full[x["id"]].get("old") or {}).get(q) or {}
-            keys = [k for k in REF_KEYS if k not in ("u_L",)]
-            if {k: v.get(k) for k in keys} != {k: st.get(k) for k in keys}:
-                mismatch.append({"id": x["id"], "quantity": q, "frozen_run": {k: v.get(k) for k in keys},
-                                 "stage_B": {k: st.get(k) for k in keys}})
+            if v != st:
+                mismatch.append({"id": x["id"], "quantity": q, "frozen_run": v, "stage_B": st})
+    # stage B's recorded resolve() inputs replay to its own P3-AM9 reference (a later resolver-only change can then
+    # be re-checked from them without the studies)
+    replay_bad = []
+    for x in fulls:
+        if "error" in x:
+            continue
+        for q, inp in (x.get("resolve_inputs") or {}).items():
+            got = replay(inp)
+            nv = x["quantities"][q]
+            if {k: got.get(k) for k in CMP_KEYS} != {k: nv.get(k) for k in CMP_KEYS}:
+                replay_bad.append({"id": x["id"], "quantity": q})
     g5 = {"contexts": len(full), "differences": diffs, "unexplained": unexplained,
           "by_cause": dict(Counter(d["cause"] for d in diffs)), "sample": want_c,
-          "reconstruction_checked": len(refs), "reconstruction_mismatch": mismatch}
-    g5["pass"] = complete["pass"] and not unexplained and not mismatch
+          "reconstruction_checked": len(refs), "reconstruction_mismatch": mismatch, "replay_mismatch": replay_bad,
+          "stricter_reason_only": sorted(f"{x['id']} {q}" for x in fulls if "error" not in x
+                                         for q, v in (x.get("quantities") or {}).items() if v.get("lattice_stricter_why"))}
+    g5["pass"] = complete["pass"] and not unexplained and not mismatch and not replay_bad
     cpu = {"stage_A": sum(r.get("cpu_s", 0.0) for r in recs) / 3600.0,
            "stage_B": sum(x.get("cpu_s", 0.0) for x in fulls) / 3600.0,
            "stage_C": sum(x.get("cpu_s", 0.0) for x in refs) / 3600.0}

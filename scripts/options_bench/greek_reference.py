@@ -410,7 +410,7 @@ def lattice_seq(r: Runner, c: om.Context, sp: Spec, tol: float) -> dict:
     u_L,bump at the finest level run, u_L = u_L,seq + u_L,bump, and the flags. Raises CapHit when the budget runs
     out. P3-AM9: u_L,seq is floored at LATTICE_FLOOR (dividend, vega) or REF_FLOOR; u_L,bump is the stated
     4/3·|y(h) − y(h/2)| (u_bump_raw keeps the raw difference). Every consumer reads u_L from here."""
-    none = {"G": None, "u_seq": None, "u_bump": None, "u_bump_raw": None, "u_L": None}
+    none = {"G": None, "u_seq": None, "u_bump": None, "u_bump_raw": None, "u_L": None, "u_seq_frozen": None}
     ms_all = oa.multipliers(LATTICE_SCHEDULE, om.steps_for(c.days))
     ms, ys, flags = [], [], []
     for mult in ms_all:
@@ -433,10 +433,33 @@ def lattice_seq(r: Runner, c: om.Context, sp: Spec, tol: float) -> dict:
         raw = abs(ys[-1] - _lat_q(r, c, sp, ms[-1], half=True))
     u_bump = LATTICE_BUMP_F * raw
     return {"G": g, "u_seq": u_seq, "u_bump": u_bump, "u_bump_raw": raw, "u_L": u_seq + u_bump, "E": e,
+            "u_seq_frozen": max(LATTICE_F * e, REF_FLOOR * tol),
             "flags": flags, "levels": ms, "values": ys, "extrapolations": bs}
 
 
 # ── combining the two sides (pure) ─────────────────────────────────────────
+
+LATTICE_SEQ_WHY = "lattice sequence uncertainty above 0.07 tolerances"
+LATTICE_BUMP_WHY = "lattice bump term above 0.03 tolerances"
+
+
+def _lattice_reasons(lat: dict, tol: float) -> tuple[list, list]:
+    """The lattice's failed budget checks (G not None): (strict, listed). `strict` tests P3-AM9's u_seq (its floor)
+    and stated bump (4/3 of the raw difference) and alone decides qualification. `listed`, the reasons a reference
+    writes into its status and corroborators, are the frozen (03f08323) checks (u_seq floored at REF_FLOOR, the raw
+    bump) whenever those already fail, so a stricter check that changes no qualification changes no registered
+    field; otherwise they are `strict` (empty, or the E.2 qualification flip). Outside review OR-4."""
+    def checks(u_seq, u_bump):
+        why = []
+        if u_seq is not None and u_seq > U_REF_MAX * tol:
+            why.append(LATTICE_SEQ_WHY)
+        if u_bump is not None and u_bump > U_BUMP_MAX * tol:
+            why.append(LATTICE_BUMP_WHY)
+        return why
+    strict = checks(lat["u_seq"], lat["u_bump"])
+    frozen = checks(lat.get("u_seq_frozen", lat["u_seq"]), lat.get("u_bump_raw", lat["u_bump"]))
+    return strict, (frozen or strict)
+
 
 def resolve(tol: float, f: dict, lat: dict | None, q: dict | None = None) -> dict:
     """The reference (R, u) when both sides meet their budgets, nothing is flagged and they agree within
@@ -457,20 +480,29 @@ def resolve(tol: float, f: dict, lat: dict | None, q: dict | None = None) -> dic
         fd_why.append("FD bump term above 0.03 tolerances")
     out = {"tol": tol, "R_FD": f["R"], "u_FD": f["u_ref"] + f["u_bump"]}
     sides = {}
+    stricter: list = []
     for name, side, u_key in (("lattice", lat, "u_seq"), ("Q", q, "u_ref")):
         if side is None:
             continue
         why = list(side.get("flags", []))
+        test = list(why)
         if side.get("G") is not None:
-            if side[u_key] is not None and side[u_key] > U_REF_MAX * tol:
-                why.append(f"{name} {'sequence' if name == 'lattice' else 'refinement'} uncertainty above 0.07 tolerances")
-            if side["u_bump"] is not None and side["u_bump"] > U_BUMP_MAX * tol:
-                why.append(f"{name} bump term above 0.03 tolerances")
+            if name == "lattice":
+                strict, listed = _lattice_reasons(side, tol)
+                why += listed
+                test += strict
+                stricter = [w for w in strict if w not in listed]
+            else:
+                if side[u_key] is not None and side[u_key] > U_REF_MAX * tol:
+                    why.append(f"{name} refinement uncertainty above 0.07 tolerances")
+                if side["u_bump"] is not None and side["u_bump"] > U_BUMP_MAX * tol:
+                    why.append(f"{name} bump term above 0.03 tolerances")
+                test = why
             diff = abs(f["R"] - side["G"])
         else:
             diff = None
         why = list(dict.fromkeys(why))
-        qualified = side.get("G") is not None and side.get(u_key) is not None and not why
+        qualified = side.get("G") is not None and side.get(u_key) is not None and not test
         sides[name] = {"qualified": qualified, "agrees": qualified and diff <= AGREE * tol, "diff": diff,
                        "why": why}
     if lat is not None and lat.get("G") is not None:
@@ -479,6 +511,8 @@ def resolve(tol: float, f: dict, lat: dict | None, q: dict | None = None) -> dic
         out.update(G_Q=q["G"], u_Q=None if q["u_ref"] is None else q["u_ref"] + q["u_bump"],
                    diff_Q=sides["Q"]["diff"])
     out["corroborators"] = {k: {kk: v[kk] for kk in ("qualified", "agrees", "why")} for k, v in sides.items()}
+    if stricter:    # P3-AM9's stricter checks that also fail where the frozen ones already do (diagnostic only)
+        out["lattice_stricter_why"] = stricter
     agreeing = [k for k, v in sides.items() if v["agrees"]]
     disagreeing = [k for k, v in sides.items() if v["qualified"] and not v["agrees"]]
     why = list(fd_why)
@@ -509,10 +543,10 @@ def _resolve_lattice_only(tol: float, f: dict, lat: dict | None) -> dict:
         return {**out, "status": "unresolved: " + "; ".join(why), "R": None, "u": None}
     why += list(lat.get("flags", []))
     if lat.get("G") is not None:
-        if lat["u_seq"] > U_REF_MAX * tol:
-            why.append("lattice sequence uncertainty above 0.07 tolerances")
-        if lat["u_bump"] > U_BUMP_MAX * tol:
-            why.append("lattice bump term above 0.03 tolerances")
+        strict, listed = _lattice_reasons(lat, tol)
+        why += listed
+        if [w for w in strict if w not in listed]:
+            out["lattice_stricter_why"] = [w for w in strict if w not in listed]
         diff = abs(f["R"] - lat["G"])
         out.update(G_L=lat["G"], u_L=lat["u_L"], diff=diff)
         if diff > AGREE * tol:

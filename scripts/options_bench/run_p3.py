@@ -146,7 +146,8 @@ def one(args) -> dict:
         rec["secs_refs"] = time.time() - t0
         rec["refs_work"] = refs.pop("_work")
         rec["refs"] = {k: {**{kk: v.get(kk) for kk in ("status", "R", "u", "tol", "R_FD", "u_FD", "G_L", "u_L", "diff",
-                                                      "G_Q", "u_Q", "diff_Q", "corroborated_by", "corroborators")},
+                                                      "G_Q", "u_Q", "diff_Q", "corroborated_by", "corroborators",
+                                                      "lattice_stricter_why")},
                            "q": {kk: (v.get("q") or {}).get(kk) for kk in ("levels", "values", "u_ref", "u_bump", "flags", "branch",
                                                                     "u_rule", "u_cond", "n_ret")}
                            if v.get("q") is not None else None,
@@ -161,8 +162,10 @@ def one(args) -> dict:
                            "deep3": v.get("deep3"),
                            "u_T": (v.get("fd") or {}).get("u_T"),
                            "space_time_level": ((v.get("fd") or {}).get("grid") or {}).get("space_time_level"),
-                           # P3-AM9 E.1: the lattice's parts (u_L = u_seq + u_bump, u_bump = 4/3·u_bump_raw)
-                           "lattice": {kk: (v.get("lattice") or {}).get(kk) for kk in ("u_seq", "u_bump", "u_bump_raw")}
+                           # P3-AM9 E.1: the lattice's parts (u_L = u_seq + u_bump, u_bump = 4/3·u_bump_raw); OR-4: the
+                           # frozen sequence estimate the listed reasons use, and the stricter reasons left out of them
+                           "lattice": {kk: (v.get("lattice") or {}).get(kk)
+                                       for kk in ("u_seq", "u_bump", "u_bump_raw", "u_seq_frozen")}
                            if v.get("lattice") is not None else None}
                        for k, v in refs.items()}
         t0 = time.time()

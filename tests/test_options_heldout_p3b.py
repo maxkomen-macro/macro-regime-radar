@@ -75,6 +75,17 @@ DEV = {"G5": {"draws": 500, "dividend_bearing": 231, "scored": 200},
               "dividend_run": 375, "scored_fd": 360, "scored_q": 352}}
 
 
+def _ev():
+    """A well-formed dev evidence record (outside review OR-7): the measuring code is this checkout's frozen files."""
+    files = F.file_hashes()
+    code = {p: files[p] for p in ("scripts/options_bench/freeze_p3b.py", "scripts/options_bench/controls_p3.py")}
+    return {"records_sha256": {"dev-measure.jsonl": "0" * 64}, "commit": "a" * 40, "code_sha256": code}
+
+
+def _build(*a, **k):
+    return B.build(*a, **{"evidence": _ev(), "cap_approval": "test: no approval needed", **k})
+
+
 def test_the_sizes_are_section_g_s_integer_formulas():
     import math
     got = B.sizes(DEV)
@@ -116,11 +127,11 @@ def test_the_seed_is_the_first_fresh_value_and_never_a_registered_one():
     assert B.draw_seed(lambda n: next(draws)) == 777
     for s in B.REGISTERED:
         with pytest.raises(B.Refused):
-            B.build(PHASE3, DEV, s, 200.0)
+            _build(PHASE3, DEV, s, 200.0)
 
 
 def test_a_built_freeze_passes_and_any_change_to_a_size_or_count_is_refused():
-    fr = B.build(PHASE3, DEV, 777, 200.0)
+    fr = _build(PHASE3, DEV, 777, 200.0)
     assert B.check(fr) == []
     sz = B.sizes(DEV)
     assert fr["held_out"]["sizes"]["G5-extreme-vol"] == sz["G5-extreme-vol"]
@@ -146,7 +157,7 @@ def test_a_built_freeze_passes_and_any_change_to_a_size_or_count_is_refused():
 
 
 def test_the_runner_s_guard_refuses_a_phase_3b_freeze_that_fails_its_check(monkeypatch):
-    fr = B.build(PHASE3, DEV, 777, 200.0)
+    fr = _build(PHASE3, DEV, 777, 200.0)
     fr["files_sha256"] = F.file_hashes()
     monkeypatch.setattr(H, "git_state", lambda: {"head": "x", "tracked_changes": ""})
     H.guard(fr)                                                       # passes
@@ -193,7 +204,7 @@ def _dev(**edits):
 def test_a_plan_that_was_not_filled_or_counts_that_do_not_fit_it_refuse(edits):
     with pytest.raises(B.Refused):
         B.sizes(_dev(**edits))
-    fr = B.build(PHASE3, DEV, 777, 200.0)
+    fr = _build(PHASE3, DEV, 777, 200.0)
     fr["phase3b"]["dev"] = _dev(**edits)
     assert B.check(fr)
 
@@ -229,14 +240,14 @@ def _set(d, path, v):
     (("amendments",), []),
 ])
 def test_any_setting_outside_the_amendment_is_refused(path, value):
-    fr = B.build(PHASE3, DEV, 777, 200.0)
+    fr = _build(PHASE3, DEV, 777, 200.0)
     assert B.check(fr) == []
     _set(fr, path, value)
     assert B.check(fr)
 
 
 def test_the_amendment_s_own_fields_may_differ():
-    fr = B.build(PHASE3, DEV, 777, 180.0, seed_note="drawn after the freeze review")
+    fr = _build(PHASE3, DEV, 777, 180.0, seed_note="drawn after the freeze review")
     assert B.check(fr) == [] and fr["cpu"]["cap_hours"] == 180.0
     assert fr["held_out"]["seed_note"] == "drawn after the freeze review"
     assert fr["files_sha256"] == F.file_hashes() and "amendments" not in fr
@@ -250,14 +261,14 @@ def test_the_canonical_phase_3_settings_are_pinned_to_the_73133a3_freeze():
     tampered = json.loads(json.dumps(PHASE3))
     tampered["held_out"]["sizes"]["G2-dividends"] = 1
     with pytest.raises(B.Refused):
-        B.build(tampered, DEV, 777, 200.0)
-    fr = B.build(PHASE3, DEV, 777, 200.0)
+        _build(tampered, DEV, 777, 200.0)
+    fr = _build(PHASE3, DEV, 777, 200.0)
     _set(fr, ("held_out", "sizes", "G2-dividends"), 1)
     assert B.check(fr, base=tampered)                                     # a tampered base never vouches
 
 
 def test_the_runner_s_guard_refuses_a_changed_population_size(monkeypatch):
-    fr = B.build(PHASE3, DEV, 777, 200.0)
+    fr = _build(PHASE3, DEV, 777, 200.0)
     monkeypatch.setattr(H, "git_state", lambda: {"head": "x", "tracked_changes": ""})
     H.guard(fr)
     fr["held_out"]["sizes"]["G2-dividends"] = 1
@@ -293,7 +304,7 @@ def test_supply_counts_other_than_the_dev_stream_s_refuse(edits):
 
 def test_the_guard_refuses_a_freeze_without_its_phase_3b_section(monkeypatch):
     assert H.REQUIRE_PHASE3B is True
-    fr = B.build(PHASE3, DEV, 777, 200.0)
+    fr = _build(PHASE3, DEV, 777, 200.0)
     monkeypatch.setattr(H, "git_state", lambda: {"head": "x", "tracked_changes": ""})
     H.guard(fr)
     fr.pop("phase3b")
@@ -302,3 +313,61 @@ def test_the_guard_refuses_a_freeze_without_its_phase_3b_section(monkeypatch):
         H.guard(fr)
     with pytest.raises(SystemExit):
         H.guard(PHASE3)                                                   # Phase 3's own freeze: its seed is spent
+
+
+# ── outside review OR-7: the seed range, a finite approved cap, and the dev evidence pinned ─────────────────────────
+
+@pytest.mark.parametrize("seed", [2 ** 31, -1, True, 777.0, "777"])
+def test_a_seed_outside_the_draw_s_range_is_refused(seed):
+    with pytest.raises(B.Refused, match="not an integer"):
+        _build(PHASE3, DEV, seed, 200.0)
+    fr = _build(PHASE3, DEV, 777, 200.0)
+    fr["held_out"]["seed"] = seed
+    assert any("not an integer" in w for w in B.check(fr))
+
+
+@pytest.mark.parametrize("cap", [float("inf"), float("nan"), 0.0, -1.0, 200, None])
+def test_a_cap_that_is_not_finite_and_positive_is_refused(cap):
+    with pytest.raises(B.Refused, match="finite positive"):
+        _build(PHASE3, DEV, 777, cap)
+    fr = _build(PHASE3, DEV, 777, 200.0)
+    fr["cpu"]["cap_hours"] = cap
+    assert any("finite positive" in w for w in B.check(fr))
+
+
+def test_the_cap_names_its_approval():
+    with pytest.raises(B.Refused, match="names no approval"):
+        _build(PHASE3, DEV, 777, 200.0, cap_approval=" ")
+    fr = _build(PHASE3, DEV, 777, 200.0, cap_approval="Max, card cmsg_x, 2026-12-08")
+    assert B.check(fr) == [] and fr["phase3b"]["cap_approval"] == "Max, card cmsg_x, 2026-12-08"
+    del fr["phase3b"]["cap_approval"]
+    assert any("names no approval" in w for w in B.check(fr))
+
+
+@pytest.mark.parametrize("edit,msg", [
+    (lambda ev: ev.pop("records_sha256"), "records"),
+    (lambda ev: ev.update(records_sha256={}), "records"),
+    (lambda ev: ev.update(records_sha256={"x": "nothex"}), "records"),
+    (lambda ev: ev.update(commit="abc"), "commit"),
+    (lambda ev: ev.update(code_sha256={}), "measuring code"),
+    (lambda ev: ev["code_sha256"].update({"scripts/options_bench/freeze_p3b.py": "0" * 64}), "measuring code differs"),
+    (lambda ev: ev["code_sha256"].update({"scripts/not_frozen.py": "0" * 64}), "measuring code differs"),
+])
+def test_the_dev_evidence_must_be_whole_and_its_code_the_frozen_code(edit, msg):
+    ev = _ev()
+    edit(ev)
+    with pytest.raises(B.Refused, match=msg):
+        _build(PHASE3, DEV, 777, 200.0, evidence=ev)
+    fr = _build(PHASE3, DEV, 777, 200.0)
+    edit(fr["phase3b"]["evidence"])
+    assert any(msg in w for w in B.check(fr))
+
+
+def test_the_dev_counts_and_sizes_are_hashed():
+    fr = _build(PHASE3, DEV, 777, 200.0)
+    assert fr["phase3b"]["dev_sha256"] == B._canon_sha(DEV) and fr["phase3b"]["sizes_sha256"] == B._canon_sha(B.sizes(DEV))
+    fr["phase3b"]["dev_sha256"] = "0" * 64
+    assert any("dev counts' sha256" in w for w in B.check(fr))
+    fr = _build(PHASE3, DEV, 777, 200.0)
+    fr["phase3b"]["sizes_sha256"] = "0" * 64
+    assert any("sizes' sha256" in w for w in B.check(fr))

@@ -30,6 +30,7 @@ def test_the_outcome_table_of_c4():
 
 # ── code review CR2-AM9-3/5 and CR3-AM9-1..3: incomplete runs fail; G-5 compares every reference both ways ────────
 
+import json                                                            # noqa: E402
 from pathlib import Path                                               # noqa: E402
 from types import SimpleNamespace                                      # noqa: E402
 
@@ -74,6 +75,7 @@ from scripts.options_bench import controls_p3 as C                     # noqa: E
 def _new_lattice(tol_given: float, E: float = 1e-7, raw: float = 0.0, G_: float = 1.0, name=G.VEGA) -> dict:
     u_seq = max(GR.LATTICE_F * E, GR.LATTICE_FLOOR.get(name, GR.REF_FLOOR) * tol_given)
     return {"G": G_, "u_seq": u_seq, "u_bump": GR.LATTICE_BUMP_F * raw, "u_bump_raw": raw,
+            "u_seq_frozen": max(GR.LATTICE_F * E, GR.REF_FLOOR * tol_given),
             "u_L": u_seq + GR.LATTICE_BUMP_F * raw, "E": E, "flags": [], "levels": [1, 2, 4], "values": [G_] * 3,
             "extrapolations": []}
 
@@ -145,12 +147,13 @@ def test_the_rebuilt_reference_keeps_no_field_of_the_new_resolver(monkeypatch):
     assert g5["unexplained"] == [] and len(g5["differences"]) == 1
 
 
-def _pair(old_q, new_q, why=("lattice bump term above 0.03 tolerances",), new_status="unresolved"):
+def _pair(old_q, new_q, why=("lattice bump term above 0.03 tolerances",), new_status="unresolved", cf=True):
     cor = lambda q: {"lattice": {"qualified": q, "agrees": q, "why": [] if q else list(why)}}
-    return {"id": "x", "quantities": {G.VEGA: {"status": new_status, "R": None, "u": None, "corroborated_by": [],
-                                               "corroborators": cor(new_q), "tol": 1.0, "lattice": {}}},
+    nv = {"status": new_status, "R": None, "u": None, "corroborated_by": [], "corroborators": cor(new_q)}
+    return {"id": "x", "quantities": {G.VEGA: {**nv, "tol": 1.0, "lattice": {}}},
             "old": {G.VEGA: {"status": "resolved", "R": 1.0, "u": 0.1, "corroborated_by": ["lattice"],
-                             "corroborators": cor(old_q)}}}
+                             "corroborators": cor(old_q)}},
+            "counterfactual": {G.VEGA: dict(nv) if cf is True else cf}}
 
 
 def test_g5_explains_only_a_lost_lattice_qualification():
@@ -161,6 +164,11 @@ def test_g5_explains_only_a_lost_lattice_qualification():
     assert len(g5(_pair(True, True))["unexplained"]) == 1                   # no qualification change
     assert len(g5(_pair(False, False))["unexplained"]) == 1                 # unqualified under the frozen code too
     assert len(g5(_pair(True, False, why=("lattice levels short",)))["unexplained"]) == 1
+    # outside review OR-4: the frozen resolver given P3-AM9's lattice values must reproduce the difference
+    assert len(g5(_pair(True, False, cf=None))["unexplained"]) == 1
+    other = {"status": "unresolved: something else", "R": None, "u": None, "corroborated_by": [],
+             "corroborators": {"lattice": {"qualified": False, "agrees": False, "why": ["lattice bump term above 0.03 tolerances"]}}}
+    assert len(g5(_pair(True, False, cf=other))["unexplained"]) == 1
 
 
 def test_g4_needs_every_test_of_the_file_passed_at_this_commit(tmp_path):
@@ -193,3 +201,38 @@ def test_g4_needs_every_test_of_the_file_passed_at_this_commit(tmp_path):
 def test_g4_nodes_are_the_file_s_collected_tests():
     nodes = A.g4_nodes()
     assert len(nodes) >= 55 and all(n.startswith(A.G4_FILE + "::") for n in nodes)
+
+
+def _stage_b(monkeypatch, tol_given, raw, E=1e-7, q=None):
+    monkeypatch.setattr(A, "_W", {"old_gr": frozen.load(frozen.REFERENCE), "cfg": G.GreekConfig(), "smooth": False})
+    refs, _ = _fake_study(tol_given, raw, q=q)
+    monkeypatch.setattr(GR, "references", refs)
+    monkeypatch.setattr(GR, "lattice_seq", lambda r, c, sp, tol: _new_lattice(tol, E=E, raw=raw, name=sp.name))
+    rec = A.fulljob(cases.case(A.DEV_SEED, "G1-nodiv", 0).to_json())
+    assert "error" not in rec, rec.get("traceback")
+    return rec
+
+
+def test_stage_b_records_its_counterfactual_and_replayable_inputs(monkeypatch):
+    rec = _stage_b(monkeypatch, 1.0, 0.025)                                  # a flip (bump)
+    cf, nv = rec["counterfactual"][G.VEGA], rec["quantities"][G.VEGA]
+    assert {k: cf[k] for k in A.CMP_KEYS} == {k: nv[k] for k in A.CMP_KEYS}
+    inp = rec["resolve_inputs"][G.VEGA]
+    assert inp["lattice_tol"] == 1.0 and inp["lattice"]["u_bump_raw"] == 0.025
+    rep = A.report([], [json.loads(json.dumps(rec))], [], None)["G-5"]
+    assert rep["replay_mismatch"] == [] and rep["unexplained"] == []
+
+
+def test_a_redundant_stricter_reason_is_no_difference(monkeypatch):
+    """The nine dev rows of the first gate run: the lattice already fails its sequence check (3E = .5 tol) and the
+    stricter bump (raw .025) adds a reason; the registered fields are the frozen code's, so G-5 sees nothing."""
+    rec = _stage_b(monkeypatch, 1.0, 0.025, E=0.5 / 3, q={"G": 1.0, "u_ref": 0.001, "u_bump": 0.0, "flags": []})
+    assert rec["quantities"][G.VEGA]["lattice_stricter_why"] == [GR.LATTICE_BUMP_WHY]
+    g5 = A.report([], [rec], [], None)["G-5"]
+    assert g5["differences"] == [] and g5["stricter_reason_only"] == [f"{rec['id']} {G.VEGA}"]
+
+
+def test_a_replay_that_disagrees_fails_g5(monkeypatch):
+    rec = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.0)))
+    rec["resolve_inputs"][G.VEGA]["f"]["R"] = 5.0                           # the recorded inputs are not the study's
+    assert A.report([], [rec], [], None)["G-5"]["replay_mismatch"] == [{"id": rec["id"], "quantity": G.VEGA}]

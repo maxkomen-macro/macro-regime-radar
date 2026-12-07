@@ -19,6 +19,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
+import re
 import secrets
 from datetime import datetime, timezone
 from fractions import Fraction
@@ -214,12 +216,61 @@ def _phase3(base: dict | None) -> dict:
     return base
 
 
-def build(base: dict, dev: dict, seed: int, cap_hours: float, seed_note: str | None = None) -> dict:
+SEED_RANGE = 2 ** 31            # draw_seed's range: a held-out seed is an int in [0, 2**31)
+_HEX64, _HEX40 = re.compile(r"[0-9a-f]{64}"), re.compile(r"[0-9a-f]{40}")
+
+
+def _canon_sha(x) -> str:
+    return hashlib.sha256(json.dumps(x, sort_keys=True).encode()).hexdigest()
+
+
+def _seed_why(seed) -> list[str]:
+    if type(seed) is not int or not 0 <= seed < SEED_RANGE:
+        return [f"seed {seed!r} is not an integer in [0, 2**31)"]
+    return [f"seed {seed} is registered"] if seed in REGISTERED else []
+
+
+def _cap_why(cap) -> list[str]:
+    if type(cap) is not float or not math.isfinite(cap) or not cap > 0:
+        return [f"the CPU cap {cap!r} is not a finite positive number of hours"]
+    return []
+
+
+def _evidence_why(ev, files: dict) -> list[str]:
+    """Outside review OR-7: the one-time dev measurement's records (each file's sha256), the commit it ran at, and
+    the sha256 of every file of its measuring code, each equal to the frozen file's (the code that measured is the
+    code that is frozen)."""
+    if not isinstance(ev, dict):
+        return ["no dev evidence (records, commit, code hashes)"]
+    why = []
+    rec, code = ev.get("records_sha256"), ev.get("code_sha256")
+    if not (isinstance(rec, dict) and rec and all(isinstance(k, str) and isinstance(v, str) and _HEX64.fullmatch(v)
+                                                  for k, v in rec.items())):
+        why.append("the dev records' sha256 are missing or malformed")
+    if not (isinstance(ev.get("commit"), str) and _HEX40.fullmatch(ev["commit"])):
+        why.append("the dev measurement's commit is missing or malformed")
+    if not (isinstance(code, dict) and code):
+        why.append("the measuring code's sha256 are missing")
+    else:
+        bad = sorted(p for p, h in code.items() if files.get(p) != h)
+        if bad:
+            why.append("the measuring code differs from the frozen files: " + ", ".join(bad[:5]))
+    return why
+
+
+def build(base: dict, dev: dict, seed: int, cap_hours: float, seed_note: str | None = None, *,
+          evidence: dict, cap_approval: str) -> dict:
     """The Phase 3b freeze: Phase 3's (`base`, the 73133a3 freeze or its P3-A22 amendment) with section G's
-    sizes, the dev counts that give them, the fresh seed, the CPU cap Max approves and the checkout's file hashes.
-    Every other size, rule and setting is Phase 3's."""
-    if seed in REGISTERED:
-        raise Refused(f"seed {seed} is registered already: a held-out seed is fresh")
+    sizes, the dev counts that give them, the fresh seed, the CPU cap Max approves (`cap_approval` names his
+    approval) and the checkout's file hashes; `evidence` (OR-7) pins the dev measurement: {"records_sha256":
+    {file: sha256}, "commit": sha, "code_sha256": {path: sha256}}. Every other size, rule and setting is Phase 3's."""
+    why = _seed_why(seed) + _cap_why(cap_hours)
+    if not (isinstance(cap_approval, str) and cap_approval.strip()):
+        why.append("the CPU cap names no approval")
+    files = F.file_hashes()
+    why += _evidence_why(evidence, files)
+    if why:
+        raise Refused("; ".join(why))
     _phase3(base)
     sz = sizes(dev)
     out = copy.deepcopy(base)
@@ -233,12 +284,13 @@ def build(base: dict, dev: dict, seed: int, cap_hours: float, seed_note: str | N
     out["controls"]["c2"]["G6-long"] = {**out["controls"]["c2"]["G6-long"], "dividend": sz["G6-long"]["dividend"],
                                         "ext": sz["G6-long"]["ext"]}
     out["used_seeds"] = list(REGISTERED)
-    out["cpu"]["cap_hours"] = float(cap_hours)
+    out["cpu"]["cap_hours"] = cap_hours
     out.pop("amendments", None)
     out["frozen_utc"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    out["files_sha256"] = F.file_hashes()
+    out["files_sha256"] = files
     out["phase3b"] = {"m": M, "margin": [MARGIN.numerator, MARGIN.denominator], "plan": PLAN, "dev": dev,
-                      "sizes": sz, "phase3_seed": PHASE3_SEED}
+                      "sizes": sz, "phase3_seed": PHASE3_SEED, "cap_approval": cap_approval,
+                      "evidence": copy.deepcopy(evidence), "dev_sha256": _canon_sha(dev), "sizes_sha256": _canon_sha(sz)}
     return out
 
 
@@ -262,12 +314,16 @@ def check(freeze: dict, base: dict | None = None) -> list[str]:
         why.append("used_seeds is not the registered list")
     if "amendments" in freeze:
         why.append("a Phase 3b freeze carries no amendments")
-    cap = (freeze.get("cpu") or {}).get("cap_hours")
-    if not isinstance(cap, float) or not cap > 0:
-        why.append("the CPU cap is not a positive number of hours")
+    why += _cap_why((freeze.get("cpu") or {}).get("cap_hours"))
+    if not (isinstance(p.get("cap_approval"), str) and p["cap_approval"].strip()):
+        why.append("the CPU cap names no approval")
     seed = freeze["held_out"]["seed"]
-    if seed in REGISTERED or seed in freeze.get("used_seeds", []):
+    why += _seed_why(seed)
+    if type(seed) is int and seed in freeze.get("used_seeds", []) and seed not in REGISTERED:
         why.append(f"seed {seed} is registered")
+    why += _evidence_why(p.get("evidence"), freeze.get("files_sha256") or {})
+    if p.get("dev_sha256") != _canon_sha(p.get("dev")):
+        why.append("the dev counts' sha256 is not theirs")
     if p.get("plan") != PLAN or p.get("m") != M or p.get("margin") != [MARGIN.numerator, MARGIN.denominator]:
         why.append("the measurement plan, target or margin is not section G's")
     try:
@@ -276,6 +332,8 @@ def check(freeze: dict, base: dict | None = None) -> list[str]:
         return why + [f"sizes: {e}"]
     if sz != p.get("sizes"):
         why.append("the recorded sizes are not the formulas' result")
+    if p.get("sizes_sha256") != _canon_sha(sz):
+        why.append("the sizes' sha256 is not the formulas' result's")
     ev = freeze["controls"]["e_strata"]["E-vol"]
     g6 = freeze["controls"]["c2"]["G6-long"]
     if (freeze["held_out"]["sizes"].get("G5-extreme-vol") != sz["G5-extreme-vol"]

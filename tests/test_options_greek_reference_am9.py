@@ -94,3 +94,71 @@ def test_the_c2_lattice_control_reads_u_l_and_judges_the_stated_bump_against_its
     assert got["status"] == "scored" and got["u_bump_raw"] == pytest.approx(0.029 * tol)
     assert got["u_L"] == pytest.approx(0.05 * tol + 4.0 / 3.0 * 0.029 * tol)
     assert got["within_budget"] is False and got["covered"] is True
+
+
+# ── outside review OR-4: a stricter check that changes no qualification changes no registered field ──────────────
+
+CMP = ("status", "R", "u", "corroborated_by", "corroborators")
+Q_OK = {"G": 0.0, "u_ref": 0.02, "u_bump": 0.0, "flags": []}
+
+
+def _cmp(r):
+    return {k: r.get(k) for k in CMP}
+
+
+def test_lattice_seq_keeps_the_frozen_sequence_estimate(monkeypatch):
+    got = _seq(monkeypatch, G.VEGA)
+    assert got["u_seq"] == pytest.approx(0.05 * 0.01) and got["u_seq_frozen"] == pytest.approx(0.02 * 0.01)
+    assert _seq(monkeypatch, G.RHO)["u_seq_frozen"] == _seq(monkeypatch, G.RHO)["u_seq"]
+
+
+@pytest.mark.parametrize("q", [None, Q_OK])
+def test_a_lattice_already_unqualified_keeps_the_frozen_reasons(q):
+    """G6-long/113 shape: the sequence check already fails; the stricter bump (raw .025, stated .0333) also fails,
+    but only the frozen reasons enter the status and corroborators, and the extra one is a diagnostic."""
+    lat = {**_lat(0.025), "u_seq": 0.5, "u_seq_frozen": 0.5, "u_L": 0.5 + GR.LATTICE_BUMP_F * 0.025}
+    old_lat = {k: v for k, v in lat.items() if k not in ("u_bump_raw", "u_L", "u_seq_frozen")}
+    old_lat["u_bump"] = 0.025
+    new, old = GR.resolve(1.0, _f(), lat, q), OLD.resolve(1.0, _f(), old_lat, q)
+    assert _cmp(new) == _cmp(old)
+    assert GR.LATTICE_BUMP_WHY not in new["status"]
+    assert new["lattice_stricter_why"] == [GR.LATTICE_BUMP_WHY]
+    if q is not None:
+        assert new["corroborators"]["lattice"] == {"qualified": False, "agrees": False, "why": [GR.LATTICE_SEQ_WHY]}
+        assert new["corroborated_by"] == ["Q"]
+
+
+@pytest.mark.parametrize("q", [None, Q_OK])
+def test_a_qualification_flip_lists_the_stricter_reason(q):
+    lat = _lat(0.025)                                   # raw .025 <= .03 (frozen: qualified); stated .0333 > .03
+    new = GR.resolve(1.0, _f(), lat, q)
+    assert GR.LATTICE_BUMP_WHY in new["status"] if q is None else (
+        new["corroborators"]["lattice"]["why"] == [GR.LATTICE_BUMP_WHY])
+    assert "lattice_stricter_why" not in new
+
+
+@pytest.mark.parametrize("q", [None, Q_OK, {"G": 0.3, "u_ref": 0.02, "u_bump": 0.0, "flags": []},
+                               {"G": 0.0, "u_ref": 0.2, "u_bump": 0.0, "flags": []}])
+def test_every_registered_field_is_the_frozen_resolver_s_or_its_flip(q):
+    """A sweep over u_seq (frozen and P3-AM9 floors) and the raw bump: the P3-AM9 reference equals the frozen
+    resolver on the frozen lattice whenever the frozen lattice is unqualified or the stricter checks change nothing;
+    otherwise (a flip) it equals the frozen resolver given P3-AM9's u_seq and stated bump. Qualification is always
+    the stricter checks'."""
+    import itertools
+    for us_f, extra, raw, g in itertools.product((0.02, 0.05, 0.069, 0.071, 0.3), (0.0, 0.01, 0.03),
+                                                 (0.0, 0.02, 0.0225, 0.025, 0.03, 0.031), (0.0, 0.05, 0.2)):
+        us = us_f + extra
+        lat = {"G": g, "u_seq": us, "u_seq_frozen": us_f, "u_bump": GR.LATTICE_BUMP_F * raw, "u_bump_raw": raw,
+               "u_L": us + GR.LATTICE_BUMP_F * raw, "flags": []}
+        frozen_lat = {"G": g, "u_seq": us_f, "u_bump": raw, "flags": []}
+        cf_lat = {"G": g, "u_seq": us, "u_bump": GR.LATTICE_BUMP_F * raw, "flags": []}
+        new = GR.resolve(1.0, _f(), lat, q)
+        frozen_bad = us_f > 0.07 or raw > 0.03
+        strict_bad = us > 0.07 or GR.LATTICE_BUMP_F * raw > 0.03
+        want = OLD.resolve(1.0, _f(), frozen_lat if frozen_bad or not strict_bad else cf_lat, q)
+        assert _cmp(new) == _cmp(want), (us_f, extra, raw, g)
+        if q is not None:
+            assert new["corroborators"]["lattice"]["qualified"] is (not strict_bad)
+        assert ("lattice_stricter_why" in new) is (frozen_bad and strict_bad and
+                                                   (us > 0.07) + (GR.LATTICE_BUMP_F * raw > 0.03)
+                                                   > (us_f > 0.07) + (raw > 0.03))
