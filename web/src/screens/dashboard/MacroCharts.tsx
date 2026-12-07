@@ -24,6 +24,7 @@ import { Metric, SRC, Stamp } from "../shared/Stamp";
 import { recessionVintage, vintageOf } from "../shared/recession-vintage";
 import { useFreshReport } from "../shared/useFreshReport";
 import LineChart from "./LineChart";
+import { bandEdges, servedFeatures } from "../recession/recession-copy";
 
 export const MACRO_CHARTS_HASH = "#macro-charts";
 export const FIRST_CHART_ID = "chart-curve";
@@ -198,7 +199,7 @@ export default function MacroCharts({ recession, credit, onOpenChange }: MacroCh
                   <LineChart
                     series={[
                       {
-                        label: "Recession odds, scored from inputs three months old",
+                        label: servedFeatures(recession.data) ? "Recession probability, each input at its own lag" : "Recession odds, scored from inputs three months old",
                         color: "var(--warn-hot)",
                         points: (recession.data?.recession_prob_series ?? []).map((p) => ({ x: p.date, y: p.value })),
                       },
@@ -207,7 +208,7 @@ export default function MacroCharts({ recession, credit, onOpenChange }: MacroCh
                     caption="Recession model odds history"
                   />
                   <Caption>
-                    Monthly stored series. Elevated starts at 20%, High at 40%. The model&apos;s current call is{" "}
+                    Monthly stored series. Elevated starts at {bandEdges(recession.data)[0]}%, High at {bandEdges(recession.data)[1]}%. The model&apos;s current call is{" "}
                     <Metric id="recession-prob" value={recession.data?.recession_prob}>
                       {fmtProb(recession.data?.recession_prob, "percent", 1)}
                     </Metric>{" "}

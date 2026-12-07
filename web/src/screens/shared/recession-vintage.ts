@@ -17,6 +17,9 @@ import { fmtMonYr } from "../../lib/format";
 export interface RecessionVintage {
   probability_month?: string | null;
   inputs_through?: string | null;
+  /** "through" for the revised model, whose inputs come from several months (the newest is `inputs_through`);
+   * "from" (the default) for the older model, whose inputs all come from one month. */
+  inputs_word?: "from" | "through";
 }
 
 function month(m: string | null | undefined, nbsp: boolean): string | null {
@@ -31,7 +34,7 @@ function month(m: string | null | undefined, nbsp: boolean): string | null {
 export function recessionVintage(v: RecessionVintage | null | undefined, { lower = false, nbsp = false } = {}): string | null {
   const scored = month(v?.probability_month, nbsp);
   const inputs = month(v?.inputs_through, nbsp);
-  const parts = [scored ? `scored for ${scored}` : null, inputs ? `inputs from ${inputs}` : null].filter((p): p is string => p != null);
+  const parts = [scored ? `scored for ${scored}` : null, inputs ? `inputs ${v?.inputs_word === "through" ? "through" : "from"} ${inputs}` : null].filter((p): p is string => p != null);
   if (!parts.length) return null;
   const text = parts.join(" · ");
   return lower ? text : text[0].toUpperCase() + text.slice(1);
@@ -39,6 +42,28 @@ export function recessionVintage(v: RecessionVintage | null | undefined, { lower
 
 /** The served months of /api/recession/probability; an API that predates
  * `probability_month` dates the score by its history's last point. */
-export function vintageOf(m: Pick<RecessionMetrics, "probability_month" | "inputs_through" | "recession_prob_series">): RecessionVintage {
-  return { probability_month: m.probability_month ?? m.recession_prob_series?.at(-1)?.date ?? null, inputs_through: m.inputs_through ?? null };
+export function vintageOf(m: Pick<RecessionMetrics, "probability_month" | "inputs_through" | "recession_prob_series"> & Partial<Pick<RecessionMetrics, "model">>): RecessionVintage {
+  const v: RecessionVintage = { probability_month: m.probability_month ?? m.recession_prob_series?.at(-1)?.date ?? null, inputs_through: m.inputs_through ?? null };
+  // The revised model reads each input at its own lag, so its newest input month is "through", not "from".
+  if (m.model?.features?.length) v.inputs_word = "through";
+  return v;
+}
+
+/** The lags, in months before `probability_month`, at which the served inputs are read, distinct and ascending
+ * (`feature_months` on the Desk's recession blocks): [3] for the older model, whose five inputs all come from
+ * one month; [3, 12] for the revised model, which reads each input at its own lag. Null unless the months are
+ * served and none comes after the scored month. */
+export function inputLags(probabilityMonth: string | null | undefined, featureMonths: Record<string, string> | null | undefined): number[] | null {
+  const p = typeof probabilityMonth === "string" ? /^(\d{4})-(\d{2})/.exec(probabilityMonth) : null;
+  const months = featureMonths ? Object.values(featureMonths) : [];
+  if (!p || !months.length) return null;
+  const lags = new Set<number>();
+  for (const m of months) {
+    const f = typeof m === "string" ? /^(\d{4})-(\d{2})/.exec(m) : null;
+    if (!f) return null;
+    const lag = (Number(p[1]) - Number(f[1])) * 12 + (Number(p[2]) - Number(f[2]));
+    if (lag < 0) return null;
+    lags.add(lag);
+  }
+  return [...lags].sort((a, b) => a - b);
 }

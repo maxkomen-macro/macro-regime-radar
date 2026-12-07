@@ -562,8 +562,8 @@ export default function DashboardScreen() {
         >
           <Disclosure variant="quiet" title="About model vs market">
             <Caption style={{ marginTop: 0 }}>
-              <Jargon term="divergence">Divergence check</Jargon>: whether the recession model and market risk pricing tell one
-              story
+              <Jargon term="divergence">Divergence check</Jargon>: whether credit-market pricing and the regime classifier&apos;s
+              Recession Risk odds tell one story
               {recession.data?.divergence_score != null
                 ? `. Score ${fmtSigned(recession.data.divergence_score, 0)} on a −100 to +100 scale; beyond ±20 the divergence is material and requires judgment.`
                 : "."}

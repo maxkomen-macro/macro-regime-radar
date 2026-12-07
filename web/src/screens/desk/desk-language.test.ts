@@ -39,6 +39,8 @@ const SPEC_MODEL_SENTENCES = [
   // §5 as folded: "…against NBER recession dates, trained <training.start> to <training.end>; historical scores are in-sample."
   // In the source the served span is an expression, so the text before it stands alone.
   /^a fitted model — five monthly indicators against NBER recession dates$/,
+  // The revised model's count is served (plan v2), so its sentence's text stops before the count.
+  /^a fitted model —$/,
 ];
 /** The Snowflake bridge's schema, "exactly as on the board" (DESK_FRAME3_SPEC §11): its two
  * lines about the layers ("never edited", "never patched") describe the data, not a forecast. */
