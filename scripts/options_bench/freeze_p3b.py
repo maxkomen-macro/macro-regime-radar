@@ -8,7 +8,10 @@ held-out case. Building a freeze, its CPU cap and the run itself each need Max's
 - `sizes(dev, base)`: G's formulas, exact (Fraction arithmetic, every size rounded up); a zero or undefined rate
   refuses. M = 650 scored for each such row (the 1% rule then allows 2 misses).
 - `draw_seed()`: `secrets.randbelow(2**31)`, the first value not among the registered seeds.
-- `build(base, dev, seed, cap_hours)`: the Phase 3b freeze from Phase 3's, with the sizes and the dev counts.
+- `build(base, dev, seed, cap_hours, *, evidence, cap_approval, records_root)`: the Phase 3b freeze from Phase 3's,
+  with the sizes and the dev counts; the cap's stop thresholds finite and the cap exactly the owner's recorded
+  approval (re-check RC-4); the dev records re-hashed, the measurement commit in this repository and its measuring
+  code the hashed code (RC-5). Counts recomputed from the records are the measurement script's (freeze proposal).
 - `check(freeze)`: every refusal: a registered seed, a size that G's formulas do not give from the frozen dev
   counts, a measurement plan other than G's fixed one or one that was not filled, and any setting outside the
   amendment's own fields (`AMENDED`) that differs from Phase 3's (code review CR-AM9-1, CR-AM9-2).
@@ -230,10 +233,62 @@ def _seed_why(seed) -> list[str]:
     return [f"seed {seed} is registered"] if seed in REGISTERED else []
 
 
-def _cap_why(cap) -> list[str]:
+OWNER = "Max"
+
+
+def stop_thresholds(cpu: dict) -> tuple[float, float, float]:
+    """The runner's CPU thresholds in seconds, (cap, stop, no-submit), exactly as heldout_p3.main computes them."""
+    cap_s = cpu["cap_hours"] * 3600.0
+    return cap_s, cap_s - cpu["stop_margin_hours"] * 3600.0, cap_s - cpu["no_submit_margin_hours"] * 3600.0
+
+
+def _cap_why(cap, cpu: dict | None = None) -> list[str]:
+    """A finite positive cap in hours whose effective stop thresholds (seconds, `cpu`'s margins) are finite and
+    positive too (re-check RC-4: 1e306 hours is finite but its 3,600-fold is not, which disables both stops)."""
     if type(cap) is not float or not math.isfinite(cap) or not cap > 0:
         return [f"the CPU cap {cap!r} is not a finite positive number of hours"]
+    try:
+        th = stop_thresholds({**(cpu or {}), "cap_hours": cap})
+    except (KeyError, TypeError) as e:
+        return [f"the CPU cap's stop margins are unreadable: {e}"]
+    if not all(isinstance(t, float) and math.isfinite(t) and t > 0 for t in th):
+        return [f"the CPU cap {cap!r} h gives stop thresholds that are not finite and positive"]
     return []
+
+
+def _approval_why(appr, cap) -> list[str]:
+    """Re-check RC-4: the cap is bound to the owner's recorded approval: {"hours": the exact approved cap, "by":
+    OWNER, "utc": when (ISO 8601 with its zone), "ref": where (the decision's message or card)}."""
+    if not isinstance(appr, dict):
+        return ["the CPU cap names no approval record (hours, by, utc, ref)"]
+    why = []
+    if type(appr.get("hours")) is not float or appr["hours"] != cap:
+        why.append(f"the CPU cap {cap!r} h is not the approved {appr.get('hours')!r} h")
+    if appr.get("by") != OWNER:
+        why.append(f"the CPU cap's approval is not {OWNER}'s")
+    try:
+        when = datetime.fromisoformat(appr["utc"]) if isinstance(appr.get("utc"), str) else None
+    except ValueError:
+        when = None
+    if when is None or when.tzinfo is None:
+        why.append("the CPU cap's approval has no time with its zone")
+    if not (isinstance(appr.get("ref"), str) and appr["ref"].strip()):
+        why.append("the CPU cap's approval names no decision")
+    return why
+
+
+def _code_at(commit: str, paths) -> dict | None:
+    """sha256 of each path as committed at `commit` (None for a path the commit lacks); None when the commit is
+    not in this repository (re-check RC-5)."""
+    import subprocess
+    ok = subprocess.run(["git", "-C", str(F.REPO), "cat-file", "-e", f"{commit}^{{commit}}"], capture_output=True)
+    if ok.returncode != 0:
+        return None
+    out = {}
+    for p in paths:
+        r = subprocess.run(["git", "-C", str(F.REPO), "show", f"{commit}:{p}"], capture_output=True)
+        out[p] = hashlib.sha256(r.stdout).hexdigest() if r.returncode == 0 else None
+    return out
 
 
 def _evidence_why(ev, files: dict, records_root=None) -> list[str]:
@@ -254,7 +309,8 @@ def _evidence_why(ev, files: dict, records_root=None) -> list[str]:
             fp = Path(records_root) / name
             if not fp.is_file() or hashlib.sha256(fp.read_bytes()).hexdigest() != h:
                 why.append(f"the dev record {name} is missing or its sha256 differs")
-    if not (isinstance(ev.get("commit"), str) and _HEX40.fullmatch(ev["commit"])):
+    commit_ok = isinstance(ev.get("commit"), str) and bool(_HEX40.fullmatch(ev["commit"]))
+    if not commit_ok:
         why.append("the dev measurement's commit is missing or malformed")
     manifest = set(F.frozen_paths())
     if not isinstance(code, dict) or not code:
@@ -269,20 +325,27 @@ def _evidence_why(ev, files: dict, records_root=None) -> list[str]:
             why.append("the measuring code's manifest names files that are not frozen: " + ", ".join(extra[:5]))
         if bad:
             why.append("the measuring code differs from the frozen files: " + ", ".join(bad[:5]))
+        if commit_ok:           # re-check RC-5: the commit is real and its measuring code is the hashed code
+            at = _code_at(ev["commit"], sorted(code))
+            if at is None:
+                why.append(f"the dev measurement's commit {ev['commit']} is not in this repository")
+            else:
+                off = sorted(p for p, h in code.items() if at.get(p) != h)
+                if off:
+                    why.append("the measuring code at the dev measurement's commit is not the hashed code: "
+                               + ", ".join(off[:5]))
     return why
 
 
 def build(base: dict, dev: dict, seed: int, cap_hours: float, seed_note: str | None = None, *,
-          evidence: dict, cap_approval: str, records_root) -> dict:
+          evidence: dict, cap_approval: dict, records_root) -> dict:
     """The Phase 3b freeze: Phase 3's (`base`, the 73133a3 freeze or its P3-A22 amendment) with section G's
-    sizes, the dev counts that give them, the fresh seed, the CPU cap Max approves (`cap_approval` names his
-    approval) and the checkout's file hashes; `evidence` (OR-7) pins the dev measurement: {"records_sha256":
+    sizes, the dev counts that give them, the fresh seed, the CPU cap Max approves (`cap_approval`, his recorded
+    approval of exactly `cap_hours`: _approval_why) and the checkout's file hashes; `evidence` (OR-7) pins the dev measurement: {"records_sha256":
     {file: sha256}, "commit": sha, "code_sha256": {path: sha256} for every frozen path}, each record re-hashed from
     `records_root`. Recomputing the counts from the records is the measurement script's job (part of the freeze
     proposal). Every other size, rule and setting is Phase 3's."""
-    why = _seed_why(seed) + _cap_why(cap_hours)
-    if not (isinstance(cap_approval, str) and cap_approval.strip()):
-        why.append("the CPU cap names no approval")
+    why = _seed_why(seed) + _cap_why(cap_hours, base.get("cpu")) + _approval_why(cap_approval, cap_hours)
     if records_root is None:     # CR7-AM9-1: the dev records are re-hashed at build, always
         why.append("no dev records folder: the records must be re-hashed at build")
     files = F.file_hashes()
@@ -307,7 +370,7 @@ def build(base: dict, dev: dict, seed: int, cap_hours: float, seed_note: str | N
     out["frozen_utc"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     out["files_sha256"] = files
     out["phase3b"] = {"m": M, "margin": [MARGIN.numerator, MARGIN.denominator], "plan": PLAN, "dev": dev,
-                      "sizes": sz, "phase3_seed": PHASE3_SEED, "cap_approval": cap_approval,
+                      "sizes": sz, "phase3_seed": PHASE3_SEED, "cap_approval": copy.deepcopy(cap_approval),
                       "evidence": copy.deepcopy(evidence), "dev_sha256": _canon_sha(dev), "sizes_sha256": _canon_sha(sz)}
     return out
 
@@ -332,9 +395,8 @@ def check(freeze: dict, base: dict | None = None, records_root=None) -> list[str
         why.append("used_seeds is not the registered list")
     if "amendments" in freeze:
         why.append("a Phase 3b freeze carries no amendments")
-    why += _cap_why((freeze.get("cpu") or {}).get("cap_hours"))
-    if not (isinstance(p.get("cap_approval"), str) and p["cap_approval"].strip()):
-        why.append("the CPU cap names no approval")
+    cap = (freeze.get("cpu") or {}).get("cap_hours")
+    why += _cap_why(cap, freeze.get("cpu")) + _approval_why(p.get("cap_approval"), cap)
     seed = freeze["held_out"]["seed"]
     why += _seed_why(seed)
     if type(seed) is int and seed in freeze.get("used_seeds", []) and seed not in REGISTERED:

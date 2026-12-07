@@ -5,7 +5,9 @@ refuses, and the seed is the first fresh value drawn (tests I-9 and I-10). No he
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -82,21 +84,34 @@ RECORD_SHA = __import__("hashlib").sha256(RECORD).hexdigest()
 ROOT = None                    # each test's records folder (the autouse fixture below)
 
 
+REAL_CODE_AT = B._code_at
+TEST_COMMIT = "a" * 40
+
+
 @pytest.fixture(autouse=True)
-def _records(tmp_path):
+def _records(tmp_path, monkeypatch):
     global ROOT
     (tmp_path / "dev-measure.jsonl").write_bytes(RECORD)
     ROOT = tmp_path
+    # re-check RC-5 reads the measuring code at the evidence's commit from git; the tests' synthetic commit stands
+    # for one whose code is this checkout's (the real lookup has its own tests below)
+    monkeypatch.setattr(B, "_code_at", lambda commit, paths: (
+        {p: F.file_hashes().get(p) for p in paths} if commit == TEST_COMMIT else None))
+
+
+def _approval(hours, **k):
+    return {"hours": hours, "by": "Max", "utc": "2026-12-08T00:00:00+00:00", "ref": "test card", **k}
 
 
 def _ev():
     """A well-formed dev evidence record (outside review OR-7): the measuring code is this checkout's frozen files,
     the whole manifest (CR6-AM9-2)."""
-    return {"records_sha256": {"dev-measure.jsonl": RECORD_SHA}, "commit": "a" * 40, "code_sha256": F.file_hashes()}
+    return {"records_sha256": {"dev-measure.jsonl": RECORD_SHA}, "commit": TEST_COMMIT, "code_sha256": F.file_hashes()}
 
 
 def _build(*a, **k):
-    return B.build(*a, **{"evidence": _ev(), "cap_approval": "test: no approval needed", "records_root": ROOT, **k})
+    cap = a[3] if len(a) > 3 else k.get("cap_hours")
+    return B.build(*a, **{"evidence": _ev(), "cap_approval": _approval(cap), "records_root": ROOT, **k})
 
 
 def test_the_sizes_are_section_g_s_integer_formulas():
@@ -173,10 +188,10 @@ def test_the_runner_s_guard_refuses_a_phase_3b_freeze_that_fails_its_check(monke
     fr = _build(PHASE3, DEV, 777, 200.0)
     fr["files_sha256"] = F.file_hashes()
     monkeypatch.setattr(H, "git_state", lambda: {"head": "x", "tracked_changes": ""})
-    H.guard(fr)                                                       # passes
+    H.guard(fr, ROOT)                                                       # passes
     fr["held_out"]["sizes"]["G5-extreme-vol"] += 1
     with pytest.raises(SystemExit, match="Phase 3b freeze is refused"):
-        H.guard(fr)
+        H.guard(fr, ROOT)
 
 
 # ── code review CR-AM9-1: the fixed plan must have been filled, and the counts must be the plan's ───────────────
@@ -283,10 +298,10 @@ def test_the_canonical_phase_3_settings_are_pinned_to_the_73133a3_freeze():
 def test_the_runner_s_guard_refuses_a_changed_population_size(monkeypatch):
     fr = _build(PHASE3, DEV, 777, 200.0)
     monkeypatch.setattr(H, "git_state", lambda: {"head": "x", "tracked_changes": ""})
-    H.guard(fr)
+    H.guard(fr, ROOT)
     fr["held_out"]["sizes"]["G2-dividends"] = 1
     with pytest.raises(SystemExit, match="Phase 3b freeze is refused"):
-        H.guard(fr)
+        H.guard(fr, ROOT)
 
 
 # ── code review CR2-AM9-1: the supply counts are the dev stream's, never merely consistent ────────────────────────
@@ -319,11 +334,11 @@ def test_the_guard_refuses_a_freeze_without_its_phase_3b_section(monkeypatch):
     assert H.REQUIRE_PHASE3B is True
     fr = _build(PHASE3, DEV, 777, 200.0)
     monkeypatch.setattr(H, "git_state", lambda: {"head": "x", "tracked_changes": ""})
-    H.guard(fr)
+    H.guard(fr, ROOT)
     fr.pop("phase3b")
     fr["held_out"]["sizes"]["G2-dividends"] = 1                           # the review's reproduction
     with pytest.raises(SystemExit, match="not a Phase 3b freeze"):
-        H.guard(fr)
+        H.guard(fr, ROOT)
     with pytest.raises(SystemExit):
         H.guard(PHASE3)                                                   # Phase 3's own freeze: its seed is spent
 
@@ -348,13 +363,88 @@ def test_a_cap_that_is_not_finite_and_positive_is_refused(cap):
     assert any("finite positive" in w for w in B.check(fr))
 
 
-def test_the_cap_names_its_approval():
-    with pytest.raises(B.Refused, match="names no approval"):
-        _build(PHASE3, DEV, 777, 200.0, cap_approval=" ")
-    fr = _build(PHASE3, DEV, 777, 200.0, cap_approval="Max, card cmsg_x, 2026-12-08")
-    assert B.check(fr) == [] and fr["phase3b"]["cap_approval"] == "Max, card cmsg_x, 2026-12-08"
+def test_the_cap_is_bound_to_the_owner_s_recorded_approval():
+    """Re-check RC-4: the approval is a record of exactly the cap, by the owner, with its time and decision."""
+    fr = _build(PHASE3, DEV, 777, 200.0, cap_approval=_approval(200.0, ref="card cmsg_x"))
+    assert B.check(fr) == [] and fr["phase3b"]["cap_approval"]["hours"] == 200.0
+    for appr, msg in [(_approval(200.0), "not the approved"),                         # 201 h against 200 approved
+                      ("Max, card cmsg_x, 2026-12-08", "no approval record"),
+                      (_approval(201.0, by="someone"), "not Max's"),
+                      (_approval(201.0, utc="2026-12-08"), "time with its zone"),
+                      (_approval(201.0, utc="soon"), "time with its zone"),
+                      (_approval(201.0, ref=" "), "names no decision"),
+                      (_approval(201), "not the approved")]:
+        with pytest.raises(B.Refused, match=msg):
+            _build(PHASE3, DEV, 777, 201.0, cap_approval=appr)
+    fr["cpu"]["cap_hours"] = 201.0                                       # the cap edited after the approval
+    assert any("not the approved" in w for w in B.check(fr))
     del fr["phase3b"]["cap_approval"]
-    assert any("names no approval" in w for w in B.check(fr))
+    assert any("no approval record" in w for w in B.check(fr))
+
+
+@pytest.mark.parametrize("cap", [1e306, 1.7e308, 1e305])
+def test_a_cap_whose_stop_thresholds_overflow_is_refused(cap, monkeypatch):
+    """Re-check RC-4: 1e306 h is finite, but its 3,600-fold is not, which disabled both of the runner's stops."""
+    assert not math.isfinite(B.stop_thresholds({**PHASE3["cpu"], "cap_hours": cap})[0])
+    assert B._cap_why(4e304, PHASE3["cpu"]) == []                       # finite thresholds: this check allows it
+    with pytest.raises(B.Refused, match="stop thresholds"):
+        _build(PHASE3, DEV, 777, cap)
+    fr = _build(PHASE3, DEV, 777, 200.0)
+    fr["cpu"]["cap_hours"] = cap
+    fr["phase3b"]["cap_approval"]["hours"] = cap
+    assert any("stop thresholds" in w for w in B.check(fr))
+    fr["files_sha256"] = F.file_hashes()
+    monkeypatch.setattr(H, "git_state", lambda: {"head": "x", "tracked_changes": ""})
+    with pytest.raises(SystemExit, match="stop thresholds"):
+        H.guard(fr, ROOT)
+
+
+def test_the_runner_s_thresholds_are_the_checked_ones():
+    cpu = {**PHASE3["cpu"], "cap_hours": 200.0}
+    cap_s, stop_s, nosub_s = B.stop_thresholds(cpu)
+    assert cap_s == 200.0 * 3600.0 and stop_s == cap_s - cpu["stop_margin_hours"] * 3600.0
+    assert nosub_s == cap_s - cpu["no_submit_margin_hours"] * 3600.0
+    import inspect
+    assert "freeze_p3b.stop_thresholds(cpu)" in inspect.getsource(H.main)
+
+
+# ── re-check RC-5: the measurement commit is real and its code is the hashed code; the runner re-hashes ─────────
+
+def test_an_unknown_or_all_zero_commit_is_refused(monkeypatch):
+    monkeypatch.setattr(B, "_code_at", REAL_CODE_AT)
+    for commit in ("0" * 40, "f" * 40):
+        ev = {**_ev(), "commit": commit}
+        with pytest.raises(B.Refused, match="not in this repository"):
+            _build(PHASE3, DEV, 777, 200.0, evidence=ev)
+
+
+def test_the_code_lookup_reads_the_commit_s_files():
+    import subprocess
+    head = subprocess.run(["git", "-C", str(F.REPO), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    path = "scripts/options_bench/freeze_p3.py"
+    blob = subprocess.run(["git", "-C", str(F.REPO), "show", f"HEAD:{path}"], capture_output=True).stdout
+    got = REAL_CODE_AT(head, [path, "no/such/file.py"])
+    assert got == {path: hashlib.sha256(blob).hexdigest(), "no/such/file.py": None}
+    assert REAL_CODE_AT("0" * 40, [path]) is None
+
+
+def test_measuring_code_that_differs_at_the_commit_is_refused(monkeypatch):
+    monkeypatch.setattr(B, "_code_at", lambda commit, paths: {
+        **{p: F.file_hashes().get(p) for p in paths}, "scripts/options_bench/freeze_p3b.py": "0" * 64})
+    with pytest.raises(B.Refused, match="at the dev measurement's commit is not the hashed code"):
+        _build(PHASE3, DEV, 777, 200.0)
+
+
+def test_the_runner_re_hashes_the_dev_records(monkeypatch):
+    fr = _build(PHASE3, DEV, 777, 200.0)
+    fr["files_sha256"] = F.file_hashes()
+    monkeypatch.setattr(H, "git_state", lambda: {"head": "x", "tracked_changes": ""})
+    H.guard(fr, ROOT)
+    with pytest.raises(SystemExit, match="no dev records folder"):
+        H.guard(fr)
+    (ROOT / "dev-measure.jsonl").write_bytes(RECORD + b"\n")              # the records changed after the freeze
+    with pytest.raises(SystemExit, match="sha256 differs"):
+        H.guard(fr, ROOT)
 
 
 @pytest.mark.parametrize("edit,msg", [
@@ -389,7 +479,7 @@ def test_a_freeze_with_omitted_measuring_code_never_reaches_the_runner(monkeypat
     fr["phase3b"]["evidence"]["code_sha256"] = {"nonexistent.py": None}
     monkeypatch.setattr(H, "git_state", lambda: {"tracked_changes": []})
     with pytest.raises(SystemExit, match="Phase 3b freeze is refused"):
-        H.guard(fr)
+        H.guard(fr, ROOT)
 
 
 def test_the_dev_counts_and_sizes_are_hashed():

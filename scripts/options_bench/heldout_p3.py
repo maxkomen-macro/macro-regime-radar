@@ -349,10 +349,11 @@ def git_state() -> dict:
 REQUIRE_PHASE3B = True
 
 
-def guard(freeze: dict) -> dict:
+def guard(freeze: dict, records_root=None) -> dict:
     """The refusals that need no held-out case: the frozen files' hashes, the seed, a clean checkout, and (P3-AM9)
-    a Phase 3b freeze that passes freeze_p3b.check. main() runs them before population() draws a single case (code
-    review S-F-3); returns the checkout's state."""
+    a Phase 3b freeze that passes freeze_p3b.check with its dev records re-hashed from `records_root` (re-check
+    RC-5: required). main() runs them before population() draws a single case (code review S-F-3); returns the
+    checkout's state."""
     bad = F.check_freeze(freeze)
     if bad:
         raise SystemExit("files differ from the freeze: " + ", ".join(bad))
@@ -363,7 +364,9 @@ def guard(freeze: dict) -> dict:
         raise SystemExit("the Phase 3b freeze is refused: not a Phase 3b freeze (no phase3b section)")
     if "phase3b" in freeze:                  # P3-AM9 section G: the sizes must be the formulas' on the dev counts
         from . import freeze_p3b
-        bad3b = freeze_p3b.check(freeze)
+        if records_root is None:
+            raise SystemExit("the Phase 3b freeze is refused: no dev records folder (--dev-records) to re-hash")
+        bad3b = freeze_p3b.check(freeze, records_root=records_root)
         if bad3b:
             raise SystemExit("the Phase 3b freeze is refused: " + "; ".join(bad3b))
     gs = git_state()
@@ -372,11 +375,12 @@ def guard(freeze: dict) -> dict:
     return gs
 
 
-def preflight(freeze: dict, freeze_path: Path, out: Path, jobs: list[dict], gs: dict | None = None) -> dict:
+def preflight(freeze: dict, freeze_path: Path, out: Path, jobs: list[dict], gs: dict | None = None,
+              records_root=None) -> dict:
     """Every refusal before work (guard's, unless main() ran it already, then the run directory's); the manifest to
     write (new, or the prior one with this session appended)."""
     if gs is None:
-        gs = guard(freeze)
+        gs = guard(freeze, records_root)
     seed = freeze["held_out"]["seed"]
     man = {"runner": "scripts/options_bench/heldout_p3.py", "freeze": str(freeze_path),
            "freeze_sha256": F.sha(freeze_path), "files_sha256": F.file_hashes(), "git_head": gs["head"],
@@ -463,11 +467,12 @@ def main(argv=None) -> int:
     ap.add_argument("--freeze", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--population-only", action="store_true", help="print the population's counts and stop")
+    ap.add_argument("--dev-records", help="Phase 3b: the folder of the dev measurement's records, re-hashed")
     a = ap.parse_args(argv)
     freeze_path = Path(a.freeze)
     freeze = json.loads(freeze_path.read_text())
     out = Path(a.out)
-    gs = guard(freeze)          # before any held-out case is drawn, in both modes
+    gs = guard(freeze, a.dev_records)          # before any held-out case is drawn, in both modes
     jobs, short = population(freeze)
     if a.population_only:
         from collections import Counter
@@ -486,8 +491,10 @@ def main(argv=None) -> int:
         raise SystemExit("duplicate results: refusing")
     cpu = freeze["cpu"]
     workers = int(freeze["workers"])
-    cap_s = cpu["cap_hours"] * 3600.0
-    stop_s, nosub_s = cap_s - cpu["stop_margin_hours"] * 3600.0, cap_s - cpu["no_submit_margin_hours"] * 3600.0
+    from . import freeze_p3b
+    cap_s, stop_s, nosub_s = freeze_p3b.stop_thresholds(cpu)
+    if not all(math.isfinite(t) and t > 0 for t in (cap_s, stop_s, nosub_s)):     # re-check RC-4
+        raise SystemExit(f"the CPU cap {cpu['cap_hours']!r} h gives stop thresholds that are not finite and positive")
     prior, sessions = prior_cpu(out / METER, workers, cpu["sample_seconds"])
     session = f"{utc()}-{uuid.uuid4().hex[:8]}"
     man["sessions"].append({"session": session, "started_utc": utc(), "already_done": len(done),
