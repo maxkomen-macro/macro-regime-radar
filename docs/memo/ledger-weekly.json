@@ -64,12 +64,12 @@
         "validated_at": "2026-12-07T11:18:40Z",
         "validation_sha256": "7b1b807c2d1ed758b4174a3cfbc223f8ee80c17e598db785847045c98bc6afda"
       },
-      "state": "attempt",
+      "state": "sending",
       "tries": 1,
-      "updated_at": "2026-12-07T11:21:24Z"
+      "updated_at": "2026-12-07T11:21:40Z"
     }
   },
   "kind": "weekly",
-  "published": "2026-W47",
+  "published": "2026-W50",
   "version": 1
 }
