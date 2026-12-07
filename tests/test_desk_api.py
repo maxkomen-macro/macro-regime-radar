@@ -606,6 +606,8 @@ ROUTES: dict[tuple[str, str], tuple[str, int, dict | None]] = {
     ("GET", "/api/regime/scenarios"): ("/api/regime/scenarios", 200, None),
     ("GET", "/api/lbo/defaults"): ("/api/lbo/defaults", 200, None),
     ("GET", "/api/allocation"): ("/api/allocation", 200, None),  # the copy keeps asset_prices
+    # the Markets sector heatmap: a copy without the sector ETFs answers each one null with its reason
+    ("GET", "/api/sectors"): ("/api/sectors", 200, None),
     # calculators over stored data
     ("POST", "/api/regime/scenario"): ("/api/regime/scenario", 200, {"scenario_key": "rate_shock"}),
     ("POST", "/api/recession/scenario"): ("/api/recession/scenario", 200,

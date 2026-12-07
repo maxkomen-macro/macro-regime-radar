@@ -420,6 +420,28 @@ class DailyBar(BaseModel):
     ret_1m: float | None
 
 
+class SectorMove(BaseModel):
+    symbol: str
+    name: str
+    date: str | None
+    close: float | None
+    providers: list[str]
+    ret_1d: float | None
+    prev_date: str | None
+    prev_close: float | None
+    ret_1w: float | None
+    week_date: str | None
+    week_close: float | None
+    reason: str | None
+
+
+class SectorMoves(BaseModel):
+    as_of: str | None
+    source: str
+    providers: list[str]
+    sectors: list[SectorMove]
+
+
 class IntradayPoint(BaseModel):
     symbol: str
     ts: str
@@ -1218,6 +1240,19 @@ def api_market_daily(
     syms = _symbol_list(symbols)
     rows = _guarded(lambda: db.market_daily(syms, days))
     return [DailyBar(**r) for r in rows]
+
+
+@api.get("/sectors", response_model=SectorMoves)
+def api_sectors() -> SectorMoves:
+    """The Markets sector heatmap: the eleven SPDR sector ETFs' one-day and
+    one-week moves on the newest session any of them closes on, from the
+    adjusted closes the full refresh stores in asset_prices, each move with
+    the two closes and dates it reads (api/sector_moves.py). A worker item, so
+    this only looks it up. Outside /api/market/ on purpose: it never asks a
+    provider, so it waits with the stored-data reads."""
+    from api import analytics_cache
+
+    return SectorMoves(**_guarded(analytics_cache.get_sector_moves))
 
 
 @api.get("/market/intraday", response_model=list[IntradayPoint])
