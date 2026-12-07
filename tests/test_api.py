@@ -572,13 +572,41 @@ def test_api_recession_scenario_reproduces_baseline():
     assert client.post("/api/recession/scenario", json={"inputs": {**inputs, "hy_oas": 3.0}}).status_code == 422  # unknown
     assert client.post("/api/recession/scenario", json={"inputs": {**inputs, first: 1e6}}).status_code == 422  # typo guard
 
+    # the retired body is refused even beside a valid `inputs` (the refusals alone: the next test)
+    legacy = {"yield_curve_bps": 50, "unemployment": 4.3, "hy_oas_bps": 300, "indpro_yoy": 1.0, "lei": 0.2}
+    assert client.post("/api/recession/scenario", json={**legacy, "inputs": inputs}).status_code == 422
+
+
+def test_api_recession_scenario_refuses_the_retired_body_whatever_the_model():
+    """The owner retired the five-field body (2026-12-07). Post-merge review: these refusals ran only after a
+    served headline, so on a store with no model they never ran; they need none. And a number past the float
+    range (1e999 parses to infinity) once made the refusal answer 500, because the 422 echoed the body back:
+    the scenario route's errors carry type, location and message, never the input."""
     legacy = {"yield_curve_bps": 50, "unemployment": 4.3, "hy_oas_bps": 300, "indpro_yoy": 1.0, "lei": 0.2}
     old = client.post("/api/recession/scenario", json=legacy)
     assert old.status_code == 422
     assert "the recession model changed" in str(old.json()["detail"])
-    assert client.post("/api/recession/scenario", json={**legacy, "inputs": inputs}).status_code == 422
+    assert client.post("/api/recession/scenario", json={**legacy, "inputs": {"curve_3m": 0.5}}).status_code == 422
     assert client.post("/api/recession/scenario", json={"unemployment": 4.3}).status_code == 422
     assert client.post("/api/recession/scenario", json={}).status_code == 422
+
+    headers = {"content-type": "application/json"}
+    for raw in (
+        '{"yield_curve_bps": 50, "unemployment": 4.3, "hy_oas_bps": 300, "indpro_yoy": 1.0, "lei": 0.2, "extra": 1e999}',
+        '{"yield_curve_bps": 1e999}',
+        '{"inputs": {"curve_3m": 1e999}}',
+        '{"inputs": 1e999}',
+    ):
+        r = client.post("/api/recession/scenario", content=raw, headers=headers)
+        assert r.status_code == 422, (raw, r.status_code, r.text[:200])
+        detail = r.json()["detail"]
+        assert detail and all(set(e) == {"type", "loc", "msg"} for e in detail), detail
+    assert "the recession model changed" in str(client.post(
+        "/api/recession/scenario", content='{"yield_curve_bps": 1e999}', headers=headers).json()["detail"])
+    # an ordinary refusal elsewhere keeps FastAPI's own body; one whose input cannot be written answers 422, not 500
+    lbo = client.post("/api/lbo/run", json={"interest_rate": 99.0})
+    assert lbo.status_code == 422 and any("input" in e for e in lbo.json()["detail"])
+    assert client.post("/api/lbo/run", content='{"interest_rate": 1e999}', headers=headers).status_code == 422
 
 
 # ── LBO endpoints (night-2) ──────────────────────────────────────────────────
