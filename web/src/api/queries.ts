@@ -46,6 +46,7 @@ import type {
   ScenarioDef,
   ScenarioResult,
   ScenarioShocks,
+  SectorMoves,
   SignalsSnapshot,
   Surprise,
   Takeaway,
@@ -126,6 +127,20 @@ export function useMarketDaily(symbols?: string[], days = 120) {
     // [] means "this caller has nothing to fetch" (e.g. a no-history chart
     // panel) — undefined still means the server-default watchlist.
     enabled: symbols == null || symbols.length > 0,
+  });
+}
+
+/**
+ * The Markets sector heatmap's eleven sector ETFs (worker item `sector_moves`,
+ * stored closes only). No retry: an API that predates the route answers 404,
+ * and the screen falls back to the four sectors on the daily tape at once.
+ */
+export function useSectorMoves() {
+  return useQuery({
+    queryKey: ["sectors"],
+    queryFn: () => getJson<SectorMoves>("/api/sectors"),
+    staleTime: 15 * MINUTE,
+    retry: false,
   });
 }
 

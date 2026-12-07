@@ -18,7 +18,7 @@ import MarketsScreen from "./MarketsScreen";
 import { DAILY_FETCH, DB_SYMBOLS, SINGLE_NAMES } from "./tape";
 import { NO_SHELL_ACTIONS, ShellActionsContext, type ShellActions } from "../shell/shell-actions";
 import type { LiveQuote, StreamStatus } from "../../live/quotes";
-import type { CreditOAS, CreditSeries, DailyBar, Freshness, PricedMetric, Surprise } from "../../api/types";
+import type { CreditOAS, CreditSeries, DailyBar, Freshness, PricedMetric, SectorMoves, Surprise } from "../../api/types";
 import { fmtDate, fmtSigned, fmtSignedPct } from "../../lib/format";
 import { useLocation } from "react-router-dom";
 import { makeClient, renderWithProviders, stubFetch } from "../../test/utils";
@@ -1207,5 +1207,81 @@ describe("MarketsScreen, Iteration 1 (M5)", () => {
     await waitFor(() => expect(text(single)).toContain("No listed symbol matches \u201cno such company\u201d."));
     expect(within(single).queryByTestId("single-name")).toBeNull();
     await waitFor(() => expect(address()).toBe(""));
+  });
+});
+
+/* ── eleven sectors (sector_moves, Max 2026-12-07: all eleven everywhere) ── */
+
+/** Invented moves for the eleven sector ETFs on the fixture's close: 8 up, 2 down, XLRE without a close. */
+const ELEVEN: [string, string, number | null][] = [
+  ["XLB", "Materials", 0.31],
+  ["XLC", "Communications", 0.12],
+  ["XLE", "Energy", -2.14],
+  ["XLF", "Financials", 0.42],
+  ["XLI", "Industrials", 0.05],
+  ["XLK", "Technology", 1.23],
+  ["XLP", "Staples", 0.2],
+  ["XLRE", "Real estate", null],
+  ["XLU", "Utilities", 0.6],
+  ["XLV", "Health care", 2.4],
+  ["XLY", "Discretionary", -0.3],
+];
+const SECTOR_MOVES: SectorMoves = {
+  as_of: DAILY_DATE,
+  source: "asset_prices",
+  providers: ["Yahoo"],
+  sectors: ELEVEN.map(([symbol, name, r]) => ({
+    symbol,
+    name,
+    date: r == null ? null : DAILY_DATE,
+    close: r == null ? null : 50 * (1 + r / 100),
+    providers: ["Yahoo"],
+    ret_1d: r,
+    prev_date: "2026-09-17",
+    prev_close: 50,
+    ret_1w: r == null ? null : r + 0.5,
+    week_date: "2026-09-11",
+    week_close: 49,
+    reason: r == null ? `no close stored for ${DAILY_DATE}` : null,
+  })),
+};
+
+describe("MarketsScreen, eleven sectors served by /api/sectors", () => {
+  it("the heatmap shows the eleven ranked best first, the null last with its reason, each served tile titled with its two closes", async () => {
+    stubFetch(routes({ "/api/sectors": () => SECTOR_MOVES }));
+    renderMarkets();
+    await awaitHero("Risk-on");
+    const heat = await awaitSection("sector-heatmap");
+    await waitFor(() => expect(tiles(heat)).toHaveLength(11));
+    const ts = tiles(heat);
+    expect(ts.map((t) => t.getAttribute("data-symbol"))).toEqual(["XLV", "XLK", "XLU", "XLF", "XLB", "XLP", "XLC", "XLI", "XLY", "XLE", "XLRE"]);
+    expect(text(ts[0])).toContain("XLV · Health care");
+    expect(text(ts[0])).toContain("+2.40%");
+    expect(text(ts[0])).toContain("1W +2.9%");
+    expect(ts[0].getAttribute("title")).toBe(`XLV 51.20 at the Sep 18, 2026 close vs 50.00 at the Sep 17, 2026 close · provider: Yahoo`);
+    expect(text(ts[10])).toContain("XLRE · Real estate");
+    expect(text(ts[10])).toContain("—");
+    expect(text(ts[10])).toContain(`no close stored for ${DAILY_DATE}`);
+    expect(ts[9].getAttribute("style") ?? "").toMatch(/240, ?80, ?63/); // XLE at mag 2
+    expect(text(heat)).toContain("The eleven SPDR sector ETFs, best to worst by the one-day move at the Sep 18, 2026 close");
+    expect(text(heat)).toContain("tint steps at ±1% and ±2%");
+  });
+
+  it("the hero word, pill and basis and the summary's leads/lags read the same eleven", async () => {
+    stubFetch(routes({ "/api/sectors": () => SECTOR_MOVES }));
+    renderMarkets();
+    await awaitHero("Risk-on");
+    expect(text(hero().querySelector(".mrr-pill"))).toBe("8 of 10 sectors up");
+    expect(text(hero())).toContain("Headline and pill read the one-day moves of the eleven SPDR sector ETFs at the Sep 18, 2026 close");
+    await waitFor(() => expect(text(ddFor("Sectors · 1d"))).toBe("Health care +2.40% leads · Energy -2.14% lags"));
+  });
+
+  it("an API without the route (404) keeps the tape's four, as before", async () => {
+    renderMarkets();
+    await awaitHero();
+    const heat = await awaitSection("sector-heatmap");
+    await waitFor(() => expect(tiles(heat)).toHaveLength(4));
+    expect(text(hero().querySelector(".mrr-pill"))).toBe("2 of 4 sectors up");
+    expect(text(hero())).toContain(BASIS);
   });
 });

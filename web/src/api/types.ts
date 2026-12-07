@@ -101,6 +101,32 @@ export interface DailyBar {
   ret_1m: number | null;
 }
 
+/** One sector ETF's moves on /api/sectors' session (api/sector_moves.py): each
+ * served move carries the two stored closes and dates it reads; a move the
+ * store cannot give is null with its reason. Percent, simple returns. */
+export interface SectorMove {
+  symbol: string;
+  name: string;
+  date: string | null;
+  close: number | null;
+  providers: string[];
+  ret_1d: number | null;
+  prev_date: string | null;
+  prev_close: number | null;
+  ret_1w: number | null;
+  week_date: string | null;
+  week_close: number | null;
+  reason: string | null;
+}
+
+/** GET /api/sectors: the eleven SPDR sector ETFs from asset_prices, on one session. */
+export interface SectorMoves {
+  as_of: string | null;
+  source: string;
+  providers: string[];
+  sectors: SectorMove[];
+}
+
 export interface IntradayPoint {
   symbol: string;
   ts: string;
