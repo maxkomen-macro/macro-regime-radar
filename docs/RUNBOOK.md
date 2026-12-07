@@ -64,7 +64,12 @@ The memo commits go through `scripts/publish_artifacts.sh`, which builds each co
 
 The Release asset is overwritten only after validation, so the usual rollback is "do nothing — the bad snapshot never uploaded". If a bad snapshot did get through (a documented `allow_stale_reason`, or a defect):
 
+Run it only while no Refresh Data or Intraday Refresh run is in progress or queued: the workflows serialize their own publishes (the `data-write` group), and a hand publish is outside that group.
+
 ```bash
+# the repository whose data-latest release the workflows write: the DATA_RELEASE_REPO Actions
+# variable if it is set (the private storage cutover), else this repository
+REPO=$(gh variable get DATA_RELEASE_REPO --repo maxkomen-macro/macro-regime-radar 2>/dev/null || echo maxkomen-macro/macro-regime-radar)
 # download the previous validated DB from the last good Refresh Data run's artifact
 gh run list --workflow "Refresh Data" --limit 10
 gh run download <run-id> --name validated-db --dir /tmp/validated
@@ -72,10 +77,10 @@ python scripts/validate_db.py /tmp/validated/macro_radar.db --mode verify-only -
 # replace the asset the way the workflows do: upload under a temporary name, check its digest,
 # then rename it into place, so the release is never left without a database (scripts/gh_retry.sh)
 . scripts/gh_retry.sh
-gh_upload_retry gh release upload data-latest /tmp/validated/macro_radar.db --clobber --repo maxkomen-macro/macro-regime-radar
+gh_upload_retry gh release upload data-latest /tmp/validated/macro_radar.db --clobber --repo "$REPO"
 ```
 
-If a publish was cut off between its two renames (a cancelled run, a lost runner), the release lists `macro_radar.db.replaced-<id>` and no `macro_radar.db`, and the next refresh's fetch step stops with "Could not read data-latest". Rename the copy back (find its id with `gh api repos/maxkomen-macro/macro-regime-radar/releases/tags/data-latest --jq '.assets[] | "\(.id) \(.name)"'`, then `gh api -X PATCH repos/maxkomen-macro/macro-regime-radar/releases/assets/<id> -f name=macro_radar.db`). Leftover `*.upload-*` and `*.replaced-*` assets beside a present `macro_radar.db` are harmless and the next publish deletes them.
+If a publish stopped between its two renames (a cancelled run, a lost runner, a release that stayed unreadable), the release lists `macro_radar.replaced-<run>-<attempt>-<pid>-<n>.db` and no `macro_radar.db`, and the next refresh's fetch step stops with "Could not read data-latest". The helper never deletes on a failure, so both the previous copy (`*.replaced-*`) and the checked new one (`*.upload-*`) are still there. List them with `gh api "repos/$REPO/releases/tags/data-latest" --jq '.assets[] | "\(.id) \(.name) \(.state) \(.digest) \(.updated_at)"'`, pick the copy to serve by its run id (the `<run>` in the name) and its digest (the new one's digest is the `db_sha256` in that run's `validation.json` artifact; the previous one's is in the run before), check it is `uploaded`, then `gh api -X PATCH "repos/$REPO/releases/assets/<id>" -f name=macro_radar.db`. The same applies to `snapshot-latest.json`, `validation.json` and `refresh-status.json`, though those are filled again by their next publish without help. Leftover `*.upload-*` and `*.replaced-*` assets beside a present name are harmless (no reader asks for those names) and are never deleted automatically, except a publish's own once it succeeds; delete the others by id when no publish is running.
 
 The API swaps it in at its next bootstrap check (`BOOTSTRAP_DB_REFRESH_MIN`) or restart: the upload gives the asset a new id, and a new asset identity is what makes the API download (fix/prelaunch-1). It builds the new generation in the background and switches every screen to it at once; no restart is needed for consistency.
 

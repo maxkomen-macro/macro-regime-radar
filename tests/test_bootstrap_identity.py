@@ -220,8 +220,8 @@ class SwapInProgress(GitHub):
     def handler(self, request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/releases/tags/data-latest"):
             self.requests.append(str(request.url))
-            temp = {**_asset(91, "2026-09-22T00:00:00Z", 10), "name": "macro_radar.db.upload-1-1-1-1-1"}
-            aside = {**_asset(92, "2026-09-22T00:00:01Z", 10), "name": "macro_radar.db.replaced-1-1-1-1"}
+            temp = {**_asset(91, "2026-09-22T00:00:00Z", 10), "name": "macro_radar.upload-1-1-1-1-1.db"}
+            aside = {**_asset(92, "2026-09-22T00:00:01Z", 10), "name": "macro_radar.replaced-1-1-1-1.db"}
             return httpx.Response(200, json={"assets": [temp, aside] + ([self.real] if self.real else [])})
         return super().handler(request)
 
