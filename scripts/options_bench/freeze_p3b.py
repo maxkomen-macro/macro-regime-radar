@@ -236,10 +236,11 @@ def _cap_why(cap) -> list[str]:
     return []
 
 
-def _evidence_why(ev, files: dict) -> list[str]:
-    """Outside review OR-7: the one-time dev measurement's records (each file's sha256), the commit it ran at, and
-    the sha256 of every file of its measuring code, each equal to the frozen file's (the code that measured is the
-    code that is frozen)."""
+def _evidence_why(ev, files: dict, records_root=None) -> list[str]:
+    """Outside review OR-7, code review CR6-AM9-2: the one-time dev measurement's records (each file's sha256,
+    re-hashed from `records_root` when given), the commit it ran at, and its measuring code: the sha256 of every
+    frozen file (the whole manifest, freeze_p3.frozen_paths: engine, references, scorer, runner, controls), each a
+    digest equal to the frozen file's, and no other path."""
     if not isinstance(ev, dict):
         return ["no dev evidence (records, commit, code hashes)"]
     why = []
@@ -247,28 +248,43 @@ def _evidence_why(ev, files: dict) -> list[str]:
     if not (isinstance(rec, dict) and rec and all(isinstance(k, str) and isinstance(v, str) and _HEX64.fullmatch(v)
                                                   for k, v in rec.items())):
         why.append("the dev records' sha256 are missing or malformed")
+    elif records_root is not None:
+        from pathlib import Path
+        for name, h in sorted(rec.items()):
+            fp = Path(records_root) / name
+            if not fp.is_file() or hashlib.sha256(fp.read_bytes()).hexdigest() != h:
+                why.append(f"the dev record {name} is missing or its sha256 differs")
     if not (isinstance(ev.get("commit"), str) and _HEX40.fullmatch(ev["commit"])):
         why.append("the dev measurement's commit is missing or malformed")
-    if not (isinstance(code, dict) and code):
+    manifest = set(F.frozen_paths())
+    if not isinstance(code, dict) or not code:
         why.append("the measuring code's sha256 are missing")
     else:
-        bad = sorted(p for p, h in code.items() if files.get(p) != h)
+        bad = sorted(p for p, h in code.items() if not (isinstance(h, str) and _HEX64.fullmatch(h))
+                     or files.get(p) != h)
+        missing, extra = sorted(manifest - set(code)), sorted(set(code) - manifest)
+        if missing:
+            why.append("the measuring code's manifest omits frozen files: " + ", ".join(missing[:5]))
+        if extra:
+            why.append("the measuring code's manifest names files that are not frozen: " + ", ".join(extra[:5]))
         if bad:
             why.append("the measuring code differs from the frozen files: " + ", ".join(bad[:5]))
     return why
 
 
 def build(base: dict, dev: dict, seed: int, cap_hours: float, seed_note: str | None = None, *,
-          evidence: dict, cap_approval: str) -> dict:
+          evidence: dict, cap_approval: str, records_root) -> dict:
     """The Phase 3b freeze: Phase 3's (`base`, the 73133a3 freeze or its P3-A22 amendment) with section G's
     sizes, the dev counts that give them, the fresh seed, the CPU cap Max approves (`cap_approval` names his
     approval) and the checkout's file hashes; `evidence` (OR-7) pins the dev measurement: {"records_sha256":
-    {file: sha256}, "commit": sha, "code_sha256": {path: sha256}}. Every other size, rule and setting is Phase 3's."""
+    {file: sha256}, "commit": sha, "code_sha256": {path: sha256} for every frozen path}, each record re-hashed from
+    `records_root`. Recomputing the counts from the records is the measurement script's job (part of the freeze
+    proposal). Every other size, rule and setting is Phase 3's."""
     why = _seed_why(seed) + _cap_why(cap_hours)
     if not (isinstance(cap_approval, str) and cap_approval.strip()):
         why.append("the CPU cap names no approval")
     files = F.file_hashes()
-    why += _evidence_why(evidence, files)
+    why += _evidence_why(evidence, files, records_root)
     if why:
         raise Refused("; ".join(why))
     _phase3(base)
@@ -294,7 +310,7 @@ def build(base: dict, dev: dict, seed: int, cap_hours: float, seed_note: str | N
     return out
 
 
-def check(freeze: dict, base: dict | None = None) -> list[str]:
+def check(freeze: dict, base: dict | None = None, records_root=None) -> list[str]:
     """Why a Phase 3b freeze must be refused (empty when none): a registered seed; a plan other than section G's,
     or dev counts that did not fill it; sizes that the formulas do not give from the frozen dev counts (or a zero
     or undefined rate); any setting outside `AMENDED` that is not Phase 3's (`base`: the repository's Phase 3
@@ -321,7 +337,7 @@ def check(freeze: dict, base: dict | None = None) -> list[str]:
     why += _seed_why(seed)
     if type(seed) is int and seed in freeze.get("used_seeds", []) and seed not in REGISTERED:
         why.append(f"seed {seed} is registered")
-    why += _evidence_why(p.get("evidence"), freeze.get("files_sha256") or {})
+    why += _evidence_why(p.get("evidence"), freeze.get("files_sha256") or {}, records_root)
     if p.get("dev_sha256") != _canon_sha(p.get("dev")):
         why.append("the dev counts' sha256 is not theirs")
     if p.get("plan") != PLAN or p.get("m") != M or p.get("margin") != [MARGIN.numerator, MARGIN.denominator]:

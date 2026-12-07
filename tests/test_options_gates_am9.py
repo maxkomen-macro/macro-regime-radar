@@ -106,11 +106,13 @@ def _fake_study(tol_given: float, raw: float = 0.0, G_: float = 1.0, q: dict | N
     return refs, (lambda r, c, sp, tol: _new_lattice(tol, raw=raw, G_=G_, name=sp.name))
 
 
-@pytest.mark.parametrize("tol_given,raw,why", [
-    (2.0, 0.0, "lattice sequence uncertainty above 0.07 tolerances"),     # CR3-AM9-1: pass 1's larger tolerance
-    (1.0, 0.025, "lattice bump term above 0.03 tolerances"),              # the stated bump crosses 0.03
+@pytest.mark.parametrize("tol_given,raw,why,explained", [
+    # CR3-AM9-1: pass 1's larger tolerance lets the new floor flip qualification; design D says it never does, so
+    # G-5 lists it and does not explain it (CR6-AM9-1)
+    (2.0, 0.0, "lattice sequence uncertainty above 0.07 tolerances", False),
+    (1.0, 0.025, "lattice bump term above 0.03 tolerances", True),        # the stated bump crosses 0.03 (E.2)
 ])
-def test_stage_b_rebuilds_the_frozen_reference_and_g5_explains_the_flip(monkeypatch, tol_given, raw, why):
+def test_stage_b_rebuilds_the_frozen_reference_and_g5_explains_the_flip(monkeypatch, tol_given, raw, why, explained):
     monkeypatch.setattr(A, "_W", {"old_gr": frozen.load(frozen.REFERENCE), "cfg": G.GreekConfig(), "smooth": False})
     refs, ls = _fake_study(tol_given, raw)
     monkeypatch.setattr(GR, "references", refs)
@@ -122,7 +124,11 @@ def test_stage_b_rebuilds_the_frozen_reference_and_g5_explains_the_flip(monkeypa
     assert rec["old"][GR.PRICE] == rec["quantities"][GR.PRICE]                 # no lattice: nothing to rebuild
     assert GR.lattice_seq is ls and GR.resolve.__module__ == GR.__name__     # hooks removed
     g5 = A.report([], [rec], [], None)["G-5"]
-    assert g5["unexplained"] == [] and [d["cause"] for d in g5["differences"]] == [f"lattice qualification flip: {why}"]
+    assert len(g5["differences"]) == 1 and g5["differences"][0]["new_lattice_why"] == [why]
+    if explained:
+        assert g5["unexplained"] == [] and g5["differences"][0]["cause"] == f"lattice qualification flip: {why}"
+    else:
+        assert g5["unexplained"] == g5["differences"] and g5["pass"] is False
     # stage C: the frozen code run whole must give the rebuilt reference; any difference fails G-5
     same = {"id": rec["id"], "quantities": rec["old"]}
     assert A.report([], [rec], [same], None)["G-5"]["reconstruction_mismatch"] == []
@@ -160,7 +166,10 @@ def test_g5_explains_only_a_lost_lattice_qualification():
     def g5(*fulls):
         return A.report([], list(fulls), [], None)["G-5"]
     assert g5(_pair(True, False))["unexplained"] == []
-    assert g5(_pair(True, False, why=("lattice sequence uncertainty above 0.07 tolerances",)))["unexplained"] == []
+    # CR6-AM9-1: a flip the sequence floor causes is not E.2's and stays unexplained, alone or beside the bump
+    assert len(g5(_pair(True, False, why=("lattice sequence uncertainty above 0.07 tolerances",)))["unexplained"]) == 1
+    assert len(g5(_pair(True, False, why=("lattice sequence uncertainty above 0.07 tolerances",
+                                          "lattice bump term above 0.03 tolerances")))["unexplained"]) == 1
     assert len(g5(_pair(True, True))["unexplained"]) == 1                   # no qualification change
     assert len(g5(_pair(False, False))["unexplained"]) == 1                 # unqualified under the frozen code too
     assert len(g5(_pair(True, False, why=("lattice levels short",)))["unexplained"]) == 1

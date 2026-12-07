@@ -75,15 +75,28 @@ DEV = {"G5": {"draws": 500, "dividend_bearing": 231, "scored": 200},
               "dividend_run": 375, "scored_fd": 360, "scored_q": 352}}
 
 
+RECORD = b'{"synthetic": "dev measurement record for tests"}\n'
+RECORD_SHA = __import__("hashlib").sha256(RECORD).hexdigest()
+
+
+ROOT = None                    # each test's records folder (the autouse fixture below)
+
+
+@pytest.fixture(autouse=True)
+def _records(tmp_path):
+    global ROOT
+    (tmp_path / "dev-measure.jsonl").write_bytes(RECORD)
+    ROOT = tmp_path
+
+
 def _ev():
-    """A well-formed dev evidence record (outside review OR-7): the measuring code is this checkout's frozen files."""
-    files = F.file_hashes()
-    code = {p: files[p] for p in ("scripts/options_bench/freeze_p3b.py", "scripts/options_bench/controls_p3.py")}
-    return {"records_sha256": {"dev-measure.jsonl": "0" * 64}, "commit": "a" * 40, "code_sha256": code}
+    """A well-formed dev evidence record (outside review OR-7): the measuring code is this checkout's frozen files,
+    the whole manifest (CR6-AM9-2)."""
+    return {"records_sha256": {"dev-measure.jsonl": RECORD_SHA}, "commit": "a" * 40, "code_sha256": F.file_hashes()}
 
 
 def _build(*a, **k):
-    return B.build(*a, **{"evidence": _ev(), "cap_approval": "test: no approval needed", **k})
+    return B.build(*a, **{"evidence": _ev(), "cap_approval": "test: no approval needed", "records_root": ROOT, **k})
 
 
 def test_the_sizes_are_section_g_s_integer_formulas():
@@ -351,7 +364,15 @@ def test_the_cap_names_its_approval():
     (lambda ev: ev.update(commit="abc"), "commit"),
     (lambda ev: ev.update(code_sha256={}), "measuring code"),
     (lambda ev: ev["code_sha256"].update({"scripts/options_bench/freeze_p3b.py": "0" * 64}), "measuring code differs"),
-    (lambda ev: ev["code_sha256"].update({"scripts/not_frozen.py": "0" * 64}), "measuring code differs"),
+    (lambda ev: ev["code_sha256"].update({"scripts/not_frozen.py": "0" * 64}), "not frozen"),
+    # CR6-AM9-2: the whole manifest, real digests
+    (lambda ev: ev.update(code_sha256={"scripts/options_bench/freeze_p3b.py":
+                                       F.file_hashes()["scripts/options_bench/freeze_p3b.py"]}), "omits frozen files"),
+    (lambda ev: ev["code_sha256"].pop("src/desk/options_greeks.py"), "omits frozen files"),
+    (lambda ev: ev.update(code_sha256={"nonexistent.py": None}), "measuring code"),
+    (lambda ev: ev["code_sha256"].update({"src/desk/options_greeks.py": None}), "measuring code differs"),
+    (lambda ev: ev["records_sha256"].update({"dev-measure.jsonl": "1" * 64}), "sha256 differs"),
+    (lambda ev: ev["records_sha256"].update({"absent.jsonl": RECORD_SHA}), "missing"),
 ])
 def test_the_dev_evidence_must_be_whole_and_its_code_the_frozen_code(edit, msg):
     ev = _ev()
@@ -360,7 +381,15 @@ def test_the_dev_evidence_must_be_whole_and_its_code_the_frozen_code(edit, msg):
         _build(PHASE3, DEV, 777, 200.0, evidence=ev)
     fr = _build(PHASE3, DEV, 777, 200.0)
     edit(fr["phase3b"]["evidence"])
-    assert any(msg in w for w in B.check(fr))
+    assert any(msg in w for w in B.check(fr, records_root=ROOT))
+
+
+def test_a_freeze_with_omitted_measuring_code_never_reaches_the_runner(monkeypatch):
+    fr = _build(PHASE3, DEV, 777, 200.0)
+    fr["phase3b"]["evidence"]["code_sha256"] = {"nonexistent.py": None}
+    monkeypatch.setattr(H, "git_state", lambda: {"tracked_changes": []})
+    with pytest.raises(SystemExit, match="Phase 3b freeze is refused"):
+        H.guard(fr)
 
 
 def test_the_dev_counts_and_sizes_are_hashed():

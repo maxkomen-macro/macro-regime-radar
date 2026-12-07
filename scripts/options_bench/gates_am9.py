@@ -25,7 +25,8 @@ for vega and the dividend, 0.02 -> 0.05 of the tolerance lattice_seq is given, w
 than the final one; the stated bump 4/3 of the raw difference; u_L) and in resolve() reading it. Stage B therefore
 calls the frozen resolve() on the frozen lattice dict beside every P3-AM9 call, and G-5 requires each difference
 to be a lattice qualification lost under P3-AM9 for its bump term or its sequence uncertainty, reproduced exactly
-by the frozen resolve() given P3-AM9's lattice u_seq and stated bump (the counterfactual; outside review OR-4).
+by the frozen resolve() given P3-AM9's stated bump and the frozen u_seq (the counterfactual; outside review OR-4,
+code review CR6-AM9-1): design D says the new floor changes no qualification, so a flip it causes is unexplained.
 Stage C checks the rebuilt frozen references against the frozen code itself, whole summaries; any mismatch fails
 G-5. Stage B also records each quantity's last resolve() inputs, and G-5 fails unless they replay to its
 reference, so a later resolver-only change can be re-checked without the studies.
@@ -247,9 +248,10 @@ def fulljob(case_json: dict) -> dict:
             # the frozen resolve()'s own fields replace every field the P3-AM9 resolve() returned (CR4-AM9-1): a
             # field only the new resolver set (e.g. corroborated_by) must not survive into the frozen reference
             last_old[name] = ({**_W["old_gr"].resolve(tol, f, old_lat, q), "lattice": old_lat}, tl, set(got))
-            # the counterfactual (outside review OR-4): the frozen resolve() given P3-AM9's lattice u_seq and stated
-            # bump, the only inputs P3-AM9 changes. A permitted difference must equal it on CMP_KEYS.
-            cf_lat = {**old_lat, "u_seq": lat["u_seq"], "u_bump": lat["u_bump"]}
+            # the counterfactual (outside review OR-4, CR6-AM9-1): the frozen resolve() given P3-AM9's stated bump
+            # and the frozen u_seq, i.e. E.2's change alone. A permitted difference must equal it on CMP_KEYS; a
+            # flip the sequence floor causes (design D: none) does not, and stays unexplained.
+            cf_lat = {**old_lat, "u_bump": lat["u_bump"]}
             last_cf[name] = _W["old_gr"].resolve(tol, f, cf_lat, q)
             last_in[name] = _inputs(tol, f, lat, q, tl)
         return got
@@ -559,10 +561,9 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
             ln = (nv.get("corroborators") or {}).get("lattice") or {}
             why = [w for w in (ln.get("why") or []) if w.startswith("lattice ")]
             cf = (x.get("counterfactual") or {}).get(q)
-            # explained only as a lattice qualification flip (E.2) that the frozen resolver itself reproduces when
-            # given P3-AM9's lattice u_seq and stated bump, the only inputs P3-AM9 changes (outside review OR-4)
-            flip = (bool(lo.get("qualified")) and not ln.get("qualified") and bool(why)
-                    and set(why) <= {GR.LATTICE_BUMP_WHY, GR.LATTICE_SEQ_WHY}
+            # explained only as a lattice qualification flip caused by E.2's stated bump alone, reproduced by the
+            # frozen resolver given that bump and the frozen u_seq (outside review OR-4, CR6-AM9-1)
+            flip = (bool(lo.get("qualified")) and not ln.get("qualified") and why == [GR.LATTICE_BUMP_WHY]
                     and cf is not None and {k: cf.get(k) for k in CMP_KEYS} == a_)
             lat = nv.get("lattice") or {}
             d = {"id": x["id"], "quantity": q, "old": b_, "new": a_, "new_lattice_why": why,
