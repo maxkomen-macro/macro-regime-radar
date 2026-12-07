@@ -19,11 +19,11 @@
  */
 
 import type { RecessionMetrics } from "../../api/types";
-import { fmtMonYr } from "../../lib/format";
-import { trainingShare } from "./recession-copy";
+import { fmtMonYr, fmtProb } from "../../lib/format";
+import { bandEdges, bandSentence, inSentence, monthOf, monthsWord, servedFeatures, trainingShare } from "./recession-copy";
 
 export interface ReadingTile {
-  id: "score" | "months" | "sample";
+  id: "score" | "months" | "sample" | "benchmark";
   title: string;
   /** The two visible sentences. */
   text: string;
@@ -126,7 +126,95 @@ function sampleTile(m: RecessionMetrics): ReadingTile {
   };
 }
 
-/** The three tiles, in reading order. */
+/* ── the revised model (served `model`): a probability, each input at its own lag, the NY Fed benchmark ── */
+
+function revisedScoreTile(m: RecessionMetrics, info: NonNullable<RecessionMetrics["model"]>): ReadingTile {
+  const since = monthOf(info.sample_start);
+  const target = monthOf(m.probability_month);
+  const share = trainingShare(m);
+  const unweighted = info.weighting === "none";
+  const first = unweighted
+    ? `Fitted unweighted to NBER recessions${since ? ` since ${since}` : ""}, so the number is the model's probability that the US is in recession${target ? ` in ${target}` : " in the scored month"}.`
+    : `Fitted to NBER recessions${since ? ` since ${since}` : ""}.`;
+  const second = share ? ` Across those months the US was in recession ${share} of the time, the long-run rate to read it against.` : "";
+  const heldout = info.heldout
+    ? ` In a retrospective cross-validation on today's stored data (one recession held out at a time), the fit ranks months with an AUC of ${info.heldout.auc.toFixed(2)} (1 is perfect, 0.5 a coin toss). That is not a real-time track record: the stored history includes later revisions, so real-time accuracy may be lower, and a recession unlike the past ones can still be missed.`
+    : "";
+  return {
+    id: "score",
+    title: unweighted ? `A probability, fit to recessions${since ? ` since ${since.slice(-4)}` : ""}` : "What the number is",
+    text: `${first}${second}`,
+    more: `The bands (${bandSentence(bandEdges(m))}) are drawn on this probability.${heldout}`,
+  };
+}
+
+function revisedMonthsTile(m: RecessionMetrics, features: NonNullable<ReturnType<typeof servedFeatures>>): ReadingTile {
+  const target = monthOf(m.probability_month);
+  const reads = features.map((f) => `the ${inSentence(f.label)}${monthOf(f.month) ? ` in ${monthOf(f.month)}` : ""} (${monthsWord(f.lag_months)} before)`);
+  const list = reads.length > 1 ? `${reads.slice(0, -1).join(", ")} and ${reads[reads.length - 1]}` : reads[0];
+  return {
+    id: "months",
+    title: "Which months it reads",
+    text: `The headline is the probability for ${target ?? "the scored month"}, read from ${list}. The Sensitivity sliders start from those same inputs, so untouched they equal the headline.`,
+    more: (m.probability_month ?? "") > new Date().toISOString().slice(0, 7)
+      ? "The scored month is ahead of today because each input leads recessions by its own lag: the newest month of the shortest-lag input sets the latest month the model can score."
+      : "Each input leads recessions by its own lag, so the newest month of the shortest-lag input sets the latest month the model can score; with the inputs stored now, that month is not ahead of today.",
+  };
+}
+
+function revisedSampleTile(m: RecessionMetrics): ReadingTile {
+  const w = m.training_window;
+  const eps = m.training_recessions ?? [];
+  const n = m.training_n ?? m.n_training_samples;
+  const k = m.training_recession_months;
+  const count = eps.length < NUMBER_WORDS.length ? NUMBER_WORDS[eps.length] : String(eps.length);
+  const start = monthWord(w?.start);
+  const end = monthWord(w?.end);
+  const first =
+    start && end && n && k != null && eps.length
+      ? `Trained on ${start} to ${end}: ${n} months, ${k} of them in recession, from ${count} recession${eps.length === 1 ? "" : "s"} (${eps.map(episodeYears).join(", ")}).`
+      : n
+        ? `Trained on ${n} months of NBER-dated history.`
+        : "Trained on NBER-dated recession history.";
+  const few = eps.length ? `${count[0].toUpperCase()}${count.slice(1)} episodes are still few` : "Recessions are few";
+  return {
+    id: "sample",
+    title: "A small sample",
+    text: `${first} ${few}: one recession unlike these can move the fit, and a shock with no warning in the curve or credit markets would be missed.`,
+    more: null,
+  };
+}
+
+function benchmarkTile(m: RecessionMetrics, b: NonNullable<RecessionMetrics["benchmark"]>, features: NonNullable<ReturnType<typeof servedFeatures>>): ReadingTile {
+  const month = monthOf(b.target_month);
+  // Verifier F3: "the same month" and "the same Treasury spread" only when the served fields say so.
+  const sameMonth = b.target_month != null && m.probability_month != null && b.target_month.slice(0, 7) === m.probability_month.slice(0, 7);
+  const sharesCurve = features.some((f) => f.key === "curve_3m");
+  const others = features.filter((f) => f.key !== "curve_3m").map((f) => inSentence(f.label));
+  // Outside review (2026-12-04): the gap is never put down to the extra input alone. The estimator (this model's
+  // logistic fit against the NY Fed's probit) and the fit sample differ too.
+  const since = monthOf(m.model?.sample_start);
+  const adds = others.length ? `this model adds the ${others.join(" and the ")}` : "this model reads its own inputs";
+  const why = sameMonth && sharesCurve
+    ? ` Both read the same Treasury spread for the same month. The gap reflects three differences together: ${adds}; it is a logistic regression fitted here${since ? ` on months since ${since}` : ""}; and the NY Fed's is a probit with its own published coefficients, fitted on its own sample.`
+    : "";
+  const against = sameMonth ? `against this model's ${fmtProb(m.recession_prob, "percent", 1)}.` : `beside this model's ${fmtProb(m.recession_prob, "percent", 1)} for ${monthOf(m.probability_month) ?? "its own month"}.`;
+  return {
+    id: "benchmark",
+    title: b.name,
+    text: `${fmtProb(b.probability, "percent", 1)} for ${month ?? "its stated month"}, ${against}${why}`,
+    more: b.method,
+  };
+}
+
+/** The tiles, in reading order: the revised model's four when the API serves it (the fourth only with a served
+ * benchmark), else the older three. */
 export function readingTiles(m: RecessionMetrics): ReadingTile[] {
+  const features = servedFeatures(m);
+  if (features && m.model) {
+    const tiles = [revisedScoreTile(m, m.model), revisedMonthsTile(m, features), revisedSampleTile(m)];
+    if (m.benchmark && Number.isFinite(m.benchmark.probability)) tiles.push(benchmarkTile(m, m.benchmark, features));
+    return tiles;
+  }
   return [scoreTile(m), monthsTile(m), sampleTile(m)];
 }

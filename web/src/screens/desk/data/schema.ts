@@ -230,7 +230,7 @@ const regimeTrend = o({ label: "s!", print: "s", growth: "s", inflation: "s", mo
 const BANDS = ["low", "elevated", "high_risk"] as const;
 const TREND_STATES = ["above_both", "below_both", "mixed", "unavailable"] as const;
 const FRESH_STATES = ["current", "stale", "missing"] as const;
-const recessionScore = { score: "n", probability_month: "s", inputs_through: "s", band: e(BANDS), band_edges: t(["n!", "n!"], { nul: true }), freq: "s", source: "s" } as const;
+const recessionScore = { score: "n", probability_month: "s", inputs_through: "s", fallback: "b?", fallback_reason: "s?", band: e(BANDS), band_edges: t(["n!", "n!"], { nul: true }), freq: "s", source: "s" } as const;
 const nextPrint = o(
   {
     release_date: "s?",
@@ -469,7 +469,7 @@ export const SCHEMAS: Readonly<Record<string, Obj>> = {
     }),
     tiles: o({
       regime: regimeTrend,
-      recession: o({ ...recessionScore }),
+      recession: o({ ...recessionScore, feature_months: m("s!") }),
       // §12.1: the served state names the trend; without it the tile says nothing (Codex G1-9).
       trend: o({ state: e(TREND_STATES, { req: true }), above_50: "b?", above_200: "b?", state_since: "s?", cross: o({ kind: e(["golden", "death"], { req: true }), date: "s!" }, { nul: true }), date: "s", freq: "s", source: "s" }),
       vol: o({

@@ -1,0 +1,25 @@
+# Cloudflare Worker that starts the refresh workflows on time (docs/RUNBOOK.md,
+# "Refresh dispatcher"). No secret belongs in this file: the token is stored
+# with `npx wrangler@4 secret put GITHUB_TOKEN`.
+name = "refresh-dispatcher"
+main = "src/index.mjs"
+compatibility_date = "2025-11-01"
+workers_dev = false
+
+# Every tick runs in one SQLite-backed Durable Object (DispatchGate), which keeps
+# the lease, the last dispatch, the slot's full-refresh starts and GitHub's
+# cooldown between ticks. SQLite-backed objects are on the Workers Free plan.
+[[durable_objects.bindings]]
+name = "GATE"
+class_name = "DispatchGate"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["DispatchGate"]
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[vars]
+GITHUB_REPO = "maxkomen-macro/macro-regime-radar"
+DRY_RUN = "false"

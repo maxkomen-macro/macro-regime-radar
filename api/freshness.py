@@ -64,6 +64,15 @@ SERIES_REGISTRY: dict[str, dict[str, Any]] = {
     "FEDFUNDS": {"label": "Fed funds (effective, monthly)", "cadence": "monthly", "rule": "day", "day": 3},
     "USREC": {"label": "NBER recession indicator", "cadence": "monthly", "rule": "day", "day": 3},
     "USSLIND": {"label": "Leading index", "cadence": "monthly", "discontinued": True},
+    # Recession model revision (plan v2, 2026-12-02): FRED's monthly averages, posted early in the
+    # following month like FEDFUNDS, and the Federal Reserve Board's excess bond premium (not FRED;
+    # src/fetch_ebp.py stores it as raw_series "EBP"). The Board posts each month with a lag of one to
+    # two months, so the premium is current while it is at most three months behind the current
+    # month, the same rule under which the model keeps reading it (recession.EBP_MAX_LAG_MONTHS).
+    "GS10": {"label": "10-year Treasury (monthly average)", "cadence": "monthly", "rule": "day", "day": 3},
+    "TB3MS": {"label": "3-month Treasury bill (monthly average)", "cadence": "monthly", "rule": "day", "day": 3},
+    "BAA": {"label": "Moody's Baa yield (monthly average)", "cadence": "monthly", "rule": "day", "day": 3},
+    "EBP": {"label": "Excess bond premium (Federal Reserve Board)", "cadence": "monthly", "expected_lag_months": 3},
 }
 # FRED daily: current within 3 business days of the newest print due (FRED posts a day or more after the
 # close; owner's item 7, desk/fill-compute: "a FRED daily series 1–3 business days behind is current").
@@ -304,6 +313,8 @@ def _failed_reason(label: str, exp_month: date, stored_month: date, wait: dict) 
 
 def _expected_month_for(meta: dict, when: date | datetime, releases: dict | None = None) -> date:
     today = when.astimezone(cal.NY).date() if isinstance(when, datetime) else when
+    if "expected_lag_months" in meta:  # a fixed lag, no release day (the Board's EBP file)
+        return cal.month_add(date(today.year, today.month, 1), -int(meta["expected_lag_months"]))
     return cal.month_add(date(today.year, today.month, 1), -1 if _released(meta, when, releases) else -2)
 
 

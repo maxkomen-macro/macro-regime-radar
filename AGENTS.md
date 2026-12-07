@@ -71,9 +71,9 @@ For people and assistants working in a checkout. The workflows' own commits to `
 - Do not use chained pandas indexing (`df[col][mask] = value`) — use `df.loc[mask, col] = value`.
 - Do not reintroduce `numpy.irr` — use binary search on NPV.
 - Do not use `BAMLC0A0CAAA` for IG OAS — use `BAMLC0A0CM`.
-- Do not use `GS2` / `GS10` for daily yield analysis — use `DGS2` / `DGS10`.
-- Do not put `USSLIND` in a recession freshness block — `RECESSION_INPUTS` (`api/main.py`) names the seven series the model reads (`DGS10`, `DGS2`, `BAMLH0A0HYM2`, `T10YIE`, `T5YIE`, `UNRATE`, `INDPRO`); USSLIND is only the staleness probe and USREC the training target.
-- Do not remove `USSLIND` from `RECESSION_SERIES` config without reading `src/analytics/recession.py` first — the model already trains on the `T10YIE − T5YIE` fallback, and the config entry keeps the stored history and the staleness check working.
+- Do not use `GS2` / `GS10` for daily yield analysis — use `DGS2` / `DGS10`. The one exception is the recession model, which reads the monthly `GS10` and `TB3MS` by design (the NY Fed's 10y−3m definition).
+- Do not put `USSLIND` or `USREC` in a recession freshness block — `RECESSION_INPUTS` (`api/main.py`) names the series the model reads (`GS10`, `TB3MS`, the Fed Board's `EBP`, and `BAA` for the all-FRED fallback); USREC is the training target and USSLIND is stored history no model reads.
+- Do not switch the recession model's inputs, lags, weighting or band edges without the owner: plan v2 (approved 2026-12-02) fixed them in `src/analytics/recession.py` (`MODELS`, `FEATURES`, `BAND_EDGES`), and the EBP→Baa fallback is the only approved source switch.
 - Do not assume the env var is `NEWSAPI_KEY` — code uses `NEWS_API_KEY` (underscore).
 - Do not extend or reintroduce the `polygon.py` code path — yfinance (`yfinance_client.py`) is the live market data source for daily and intraday.
 - Do not commit or push from a workflow step except through `scripts/publish_artifacts.sh` (fresh worktree of current `main`, allow-listed files only); never stash/rebase or `reset --soft` (it reverted merged PRs twice, `.claude/rules/workflows.md`).

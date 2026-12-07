@@ -118,9 +118,9 @@ const NULL_INPUT = recessionFixture({ current_inputs: { unrate: 4.1, hy_oas: 270
 
 const READY = { isLoading: false, isError: false };
 const LEDE_MATERIAL =
-  "The logistic model scores each month's recession odds from inputs three months old; recession months are 7% of its training months, and it is class-balanced, so scores are not calibrated probabilities. Elevated starts at 20%, High Risk at 40%. Macro ahead of markets: credit pricing and the model disagree. The divergence is material and requires judgment. This is the recession model's own score, not the classifier's Recession Risk odds (the Regime context row).";
+  "The logistic model scores each month's recession odds from inputs three months old; recession months are 7% of its training months, and it is class-balanced, so scores are not calibrated probabilities. Elevated starts at 20%, High Risk at 40%. Macro ahead of markets: credit pricing and the regime classifier's Recession Risk odds disagree. The divergence is material and requires judgment. This is the recession model's own score, not the classifier's Recession Risk odds (the Regime context row).";
 const LEDE_ALIGNED =
-  "The logistic model scores each month's recession odds from inputs three months old; recession months are 7% of its training months, and it is class-balanced, so scores are not calibrated probabilities. Elevated starts at 20%, High Risk at 40%. Aligned: credit pricing and the model tell one story. This is the recession model's own score, not the classifier's Recession Risk odds (the Regime context row).";
+  "The logistic model scores each month's recession odds from inputs three months old; recession months are 7% of its training months, and it is class-balanced, so scores are not calibrated probabilities. Elevated starts at 20%, High Risk at 40%. Aligned: credit pricing and the regime classifier's Recession Risk odds tell one story. This is the recession model's own score, not the classifier's Recession Risk odds (the Regime context row).";
 const GLOW_MINT = "rgba(38,220,160,.07)";
 const GLOW_AMBER = "rgba(245,181,46,.06)";
 const GLOW_GRAY = "rgba(200,210,220,.05)";
@@ -266,7 +266,7 @@ describe("heroCopy (checklist 07 C.1 rules 1 to 6)", () => {
     // At or under ±20 the two tell one story; a null score is not material either.
     expect(heroCopy(recessionFixture({ divergence_score: -10, divergence_label: "Aligned" })).ledeText).toBe(LEDE_ALIGNED);
     expect(heroCopy(recessionFixture({ divergence_score: 20, divergence_label: "Aligned" })).ledeText).toContain("tell one story");
-    expect(heroCopy(recessionFixture({ divergence_score: 21, divergence_label: "Markets ahead of macro" })).ledeText).toContain("Markets ahead of macro: credit pricing and the model disagree. The divergence is material and requires judgment.");
+    expect(heroCopy(recessionFixture({ divergence_score: 21, divergence_label: "Markets ahead of macro" })).ledeText).toContain("Markets ahead of macro: credit pricing and the regime classifier's Recession Risk odds disagree. The divergence is material and requires judgment.");
     expect(heroCopy(recessionFixture({ divergence_score: null, divergence_label: "Aligned" })).ledeText).toContain("tell one story");
   });
 
@@ -468,7 +468,7 @@ describe("lastMonths and lastYears (checklist 07 C.1)", () => {
 describe("featureLabel and featureCurrent (checklist 07 C.1)", () => {
   it("maps the five served feature keys to their labels and an unknown key to its words", () => {
     // Iteration 1 E2: the fifth input is named for what it computes (T10YIE − T5YIE).
-    expect(BASE.model_features.map(featureLabel)).toEqual(["Yield curve (2s10s)", "Unemployment rate", "HY credit spread", "Industrial production YoY", "10Y − 5Y breakeven spread"]);
+    expect(BASE.model_features.map((f) => featureLabel(f))).toEqual(["Yield curve (2s10s)", "Unemployment rate", "HY credit spread", "Industrial production YoY", "10Y − 5Y breakeven spread"]);
     expect(featureLabel("some_new_input")).toBe("some new input");
   });
 

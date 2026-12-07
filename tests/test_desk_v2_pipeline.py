@@ -49,6 +49,7 @@ AUDIT_SHA = "9a8b857968b8de22"
 UNREAD_ETFS = ("SOXX", "IGV")  # desk/matrix: the Macro matrix reads SMH
 client = TestClient(app)
 GROUPS = ["Rates", "Credit", "Equities & vol", "FX & commodities", "Macro (monthly)",
+          "Recession model inputs (monthly)",  # recession model revision (plan v2, 2026-12-02)
           "Sector ETFs", "Equity ETFs", "Bond, gold & dollar ETFs"]  # the last three since desk/fill-etf
 
 
@@ -95,7 +96,9 @@ def test_the_rows_are_the_registry_and_its_raw_series_readers():
     no_reader = {sid for sid in pipe.row_ids() if not pipe.feeds_of(sid)}
     assert no_reader == set(pipe.NO_LIVE_READER) == {"^NDX", "^RUT", "JPY=X", *UNREAD_ETFS}
     assert {"DGS3MO", "DGS5", "DGS30"} <= desk, "the three tenors are registered"
-    assert set(pipe.RAW_SERIES_ROWS) == {"INDPRO", "CPIAUCSL", "UNRATE", "T10YIE", "T5YIE", "USREC", "BAMLC0A0CM"}
+    # Plan v2: the recession model reads GS10, TB3MS and the Board's EBP (BAA for its fallback); UNRATE and the
+    # breakevens left with the old model, and no Desk panel reads them now.
+    assert set(pipe.RAW_SERIES_ROWS) == {"INDPRO", "CPIAUCSL", "GS10", "TB3MS", "EBP", "BAA", "USREC", "BAMLC0A0CM"}
     from api import main
 
     assert set(main.RECESSION_INPUTS) - {s for s in desk} <= set(pipe.RAW_SERIES_ROWS), "every recession input has a row"
@@ -122,7 +125,7 @@ def test_the_feeds_are_the_codes_readers():
         def fetchall(self):  # two monthly prints for every series, so the frame builds
             return [("2020-01-01", 1.0), ("2020-02-01", 1.0)]
 
-    recession._build_feature_frame(Recording())
+    recession._select(Recording())
     assert set(read) - {"USSLIND"} == set(pipe.RECESSION_MODEL) == set(main.RECESSION_INPUTS) | {"USREC"}
     cfg = ast.parse((ROOT / "src" / "config.py").read_text())
     series = next(ast.literal_eval(n.value) for n in cfg.body if isinstance(n, ast.Assign)
@@ -164,14 +167,18 @@ def test_every_served_note_speaks_the_desks_language(hermetic, monkeypatch):
 
 def test_the_feeds_carry_every_real_reader():
     """The readers the fixture's table missed: every study reads the regime
-    label, so INDPRO and CPI feed every study tab; the recession model reads
-    the HY spread, so it feeds Regime and Overview; the Position Monitor reads
-    2s10s from /macro; ^NDX, ^RUT and JPY=X have no live reader."""
+    label, so INDPRO and CPI feed every study tab; the recession model (plan
+    v2) reads GS10, TB3MS, the Board's premium, BAA for its fallback and USREC,
+    so they feed Regime and Overview and the HY spread and the daily
+    Treasuries no longer do; the Position Monitor reads 2s10s from /macro;
+    ^NDX, ^RUT and JPY=X have no live reader."""
     for sid in ("INDPRO", "CPIAUCSL"):
         assert {"Overview", "Technicals", "Event Study", "Regime", "Ledger"} <= set(pipe.feeds_of(sid)), sid
-    assert {"Regime", "Overview", "Macro", "Event Study", "Ledger"} == set(pipe.feeds_of("BAMLH0A0HYM2"))
+    assert {"Overview", "Macro", "Event Study", "Ledger"} == set(pipe.feeds_of("BAMLH0A0HYM2"))
+    for sid in ("GS10", "TB3MS", "EBP", "BAA", "USREC"):
+        assert set(pipe.feeds_of(sid)) == {"Overview", "Regime"}, sid
     for sid in ("DGS2", "DGS10"):
-        assert "Position Monitor" in pipe.feeds_of(sid) and "Regime" in pipe.feeds_of(sid), sid
+        assert "Position Monitor" in pipe.feeds_of(sid) and "Regime" not in pipe.feeds_of(sid), sid
     assert pipe.feeds_of("DGS10").count("Ledger") == 0, "no Ledger row reads the 10-year"
     assert all(pipe.feeds_of(sid) == [] for sid in ("^NDX", "^RUT", "JPY=X", *UNREAD_ETFS))
     # desk/fill-compute: Regime's stats and changes read the S&P's and the VIX's calendar months.
@@ -227,7 +234,8 @@ def _assert_providers(rows: dict[str, dict]) -> None:
     for sid, r in rows.items():
         spec = registry.BY_SERIES_ID.get(sid) if sid not in pipe.RAW_SERIES_ROWS else None
         if spec is None:
-            want = desk_mod.SOURCE_BY_KIND["fred"]
+            # every raw_series row is FRED's but the Board's premium (src/fetch_ebp.py, plan v2)
+            want = desk_mod.SOURCE_BY_ID["EBP"] if sid == "EBP" else desk_mod.SOURCE_BY_KIND["fred"]
         elif spec.source == "asset_prices":
             want = desk_mod.SOURCE_BY_ID["asset_prices"]
         elif spec.source == "fred":
@@ -263,13 +271,36 @@ def test_rows_are_dated_by_what_the_desk_reads(hermetic, monkeypatch):
     assert rows["DGS10"]["note"] == registry.get("us10y").note
     assert (rows["BAMLC0A0CM"]["first"], rows["BAMLC0A0CM"]["last"]) == (ig_first, store.IG_LAST[0])
     assert (rows["INDPRO"]["first"], rows["INDPRO"]["last"]) == tuple(ip)
-    assert rows["T10YIE"]["last"] is None, "month-stamped and no watermark: undated"
+    # The undated-daily rule (a daily series stored month-stamped, no watermark) is pinned by
+    # test_a_daily_raw_row_without_its_watermark_is_undated: no daily raw row is in the hermetic store's watermarks.
     assert rows["INDPRO"]["note"] is None
     for sid in ("DGS3MO", "DGS5", "DGS30", "^NDX", "DCOILWTICO", "^GSPC"):
         r = rows[sid]
         assert r["first"] is None and r["last"] is None and r["status"] == "missing", sid
         assert r["note"].startswith(f"{registry.BY_SERIES_ID[sid].label} ({sid}) is awaiting"), (sid, r["note"])
-    assert (rows["USREC"]["first"], rows["USREC"]["status"]) == (None, "missing")
+    # Plan v2: the hermetic store holds the recession model's monthly series, USREC included, dated by their stamps.
+    conn = sqlite3.connect(hermetic)
+    try:
+        for sid in ("USREC", "GS10", "TB3MS", "EBP", "BAA"):
+            lo, hi = conn.execute("SELECT MIN(date), MAX(date) FROM raw_series WHERE series_id = ?", (sid,)).fetchone()
+            assert (rows[sid]["first"], rows[sid]["last"]) == (lo, hi), sid
+    finally:
+        conn.close()
+
+
+def test_a_daily_raw_row_without_its_watermark_is_undated(tmp_path, install_worker, monkeypatch):
+    """S-03 (kept when the breakevens left the row set, plan v2): a daily series stored month-stamped is dated by
+    its watermark only; with none, its last is null though its month stamps are stored."""
+    path = store.build(tmp_path / "macro_radar.db")
+    conn = sqlite3.connect(path)
+    conn.execute("DELETE FROM source_watermarks WHERE source = 'fred:BAMLC0A0CM'")
+    conn.commit()
+    assert conn.execute("SELECT COUNT(*) FROM raw_series WHERE series_id = 'BAMLC0A0CM'").fetchone()[0] > 0
+    conn.close()
+    serve_pipeline(install_worker, monkeypatch, path)
+    at(monkeypatch, datetime(2026, 9, 23, 15, 0, tzinfo=timezone.utc))
+    row = rows_of(get_pipeline())["BAMLC0A0CM"]
+    assert row["first"] is not None and row["last"] is None, row
 
 
 def test_statuses_follow_each_series_policy_and_move_with_now(tmp_path, install_worker, monkeypatch):
@@ -299,7 +330,9 @@ def test_statuses_follow_each_series_policy_and_move_with_now(tmp_path, install_
     rows = rows_of(body)
     assert rows["DGS10"]["status"] == rows["INDPRO"]["status"] == "stale"
     groups = {g["name"]: g["status"] for g in body["data"]["groups"]}
-    assert groups["Macro (monthly)"] == "missing" and groups["Credit"] == "stale"
+    # A group is its worst row: Rates holds DGS3MO (not stored), Macro its stale monthly prints (USREC is
+    # stored since plan v2, so Macro is no longer missing).
+    assert groups["Rates"] == "missing" and groups["Macro (monthly)"] == "stale" and groups["Credit"] == "stale"
 
 
 def test_without_the_desk_watermark_the_last_refresh_is_null(tmp_path, install_worker, monkeypatch):
@@ -607,16 +640,15 @@ RAW_GROUP = {sid: name for name, ids in pipe.PIPELINE_GROUPS for sid in ids if s
 
 
 def raw_store(tmp_path: Path) -> Path:
-    """The hermetic store with every raw row current at FROZEN: USREC's monthly
-    rows added, and a `fred:<id>` watermark for each raw series (a monthly print
-    at its newest month, a daily series on Sep 23)."""
+    """The hermetic store with every raw row current at FROZEN (its USREC and
+    the recession model's series are stored since plan v2), and a `fred:<id>`
+    watermark for each raw series (a monthly print at its newest month, a daily
+    series on Sep 23)."""
     from api import freshness as freshness_mod
     from src import watermarks as wm
 
     path = store.build(tmp_path / "macro_radar.db")
     conn = sqlite3.connect(path)
-    months = [f"{y}-{m:02d}-01" for y in range(1996, 2027) for m in range(1, 13) if f"{y}-{m:02d}" <= store.END_MONTH]
-    conn.executemany("INSERT INTO raw_series (series_id, date, value, fetched_at) VALUES ('USREC', ?, 0.0, 't')", [(d,) for d in months])
     for sid in pipe.RAW_SERIES_ROWS:
         daily = freshness_mod.SERIES_REGISTRY[sid]["cadence"] == "daily"
         wm.record(conn, f"fred:{sid}", "2026-09-23" if daily else f"{store.END_MONTH}-01", 1.0)
@@ -636,7 +668,7 @@ def test_every_raw_row_is_current_when_stored(tmp_path, install_worker, monkeypa
     rows, groups = serve_at(install_worker, monkeypatch, raw_store(tmp_path))
     for sid in pipe.RAW_SERIES_ROWS:
         assert rows[sid]["status"] == "current" and rows[sid]["first"] and rows[sid]["last"], (sid, rows[sid])
-    assert groups["Macro (monthly)"] == groups["Credit"] == "current"
+    assert groups["Macro (monthly)"] == groups["Credit"] == groups["Recession model inputs (monthly)"] == "current"
 
 
 @pytest.mark.parametrize("sid", pipe.RAW_SERIES_ROWS)
@@ -784,34 +816,44 @@ def test_raw_series_rows_name_their_one_writer(hermetic, monkeypatch):
             if not n:
                 assert st is None, sid
                 continue
-            assert st == {"basis": "table_writer", "rows": n, "latest": "FRED",
-                          "providers": [{"code": "fred", "name": "FRED", "rows": n, "first": lo, "last": hi}]}, sid
+            code, name = ("board", "Federal Reserve Board") if sid == "EBP" else ("fred", "FRED")
+            assert st == {"basis": "table_writer", "rows": n, "latest": name,
+                          "providers": [{"code": code, "name": name, "rows": n, "first": lo, "last": hi}]}, sid
+            assert rows[sid]["policy"] == name, sid
     finally:
         conn.close()
-    assert rows["USREC"]["stored"] is None
 
 
 def test_raw_series_has_one_writer_and_it_is_fred():
     """The table-writer basis holds only while src/fetch_data.py (FRED) is the
-    one module outside tests that inserts into raw_series."""
+    one module outside tests that inserts into raw_series, apart from
+    src/fetch_ebp.py, which writes the Board's premium (series EBP) only."""
     pattern = re.compile(r"INSERT\s+(?:OR\s+\w+\s+)?INTO\s+raw_series|to_sql\(\s*['\"]raw_series", re.I)
     skip = {"tests", "node_modules", ".git", "web", "proposals"}
     writers = sorted(str(f.relative_to(ROOT)) for f in ROOT.rglob("*.py")
                      if not skip & set(f.relative_to(ROOT).parts) and pattern.search(f.read_text(errors="replace")))
-    assert writers == ["src/fetch_data.py"], writers
+    assert writers == ["src/fetch_data.py", "src/fetch_ebp.py"], writers
     assert "fred" in (ROOT / "src" / "fetch_data.py").read_text().lower()
+    from src import fetch_ebp
+
+    ebp_src = (ROOT / "src" / "fetch_ebp.py").read_text()
+    assert fetch_ebp.SERIES_ID == "EBP" and pipe.RAW_WRITER_CODE == {"EBP": "board"}
+    assert ebp_src.count("INSERT INTO raw_series") == 1 and "(SERIES_ID, d, v, fetched_at)" in ebp_src, "it writes EBP rows only"
 
 
 def test_each_rows_policy_is_its_writers_rule(hermetic):
-    """D2: the intended fallback policy per series: FRED rows FRED; a price
-    EODHD first where the writer has an EODHD code for it, Yahoo alone where it
-    has none (gold futures, which EODHD does not carry)."""
+    """D2: the intended fallback policy per series: FRED rows FRED; the Board's
+    premium the Board (plan v2: one source, no fallback inside the series); a
+    price EODHD first where the writer has an EODHD code for it, Yahoo alone
+    where it has none (gold futures, which EODHD does not carry)."""
     from src.market_data import asset_history
 
     rows = rows_of(get_pipeline())
     for sid, r in rows.items():
         spec = registry.BY_SERIES_ID.get(sid) if sid not in pipe.RAW_SERIES_ROWS else None
-        if spec is None or spec.source == "fred":
+        if sid == "EBP":
+            want = pipe.POLICY_BOARD
+        elif spec is None or spec.source == "fred":
             want = pipe.POLICY_FRED
         else:
             code = asset_history._eodhd_code(sid) if spec.source == "asset_prices" else spec.eodhd

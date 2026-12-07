@@ -442,8 +442,8 @@ _RECESSION_MODEL_CACHE: dict[str, Any] = {}
 
 
 def _recession_model_view() -> dict[str, Any]:
-    """The recession model's odds for this month, scored from inputs three months old (percent), and its 1/3/6-month
-    priors. Under the API the worker derives it once per generation
+    """The recession model's probability (percent) for the newest month it scores, and its values for the
+    1/3/6 target months before. Under the API the worker derives it once per generation
     (api/analytics_cache "assistant_recession") and this only looks it up, so
     no request fits the model (fix/prelaunch-1); elsewhere the model trains
     in-process and the view is kept per database."""
@@ -455,7 +455,11 @@ def _recession_model_view() -> dict[str, Any]:
     if errors and "assistant_recession" in errors:
         # a copy: raising the stored object would chain every request's frames onto it
         raise copy.copy(errors["assistant_recession"])
-    key = dbpath.current_key(DB_PATH)
+    # The month is part of the key (Codex A-07): the model chooses its version by
+    # how far the premium trails the current month, so a new month is a new view.
+    from src.analytics.recession import _today
+    file_key = dbpath.current_key(DB_PATH)
+    key = (file_key, _today().strftime("%Y-%m")) if file_key is not None else None
     hit = _RECESSION_MODEL_CACHE.get("view")
     if hit and key is not None and hit[0] == key:
         return hit[1]
@@ -470,12 +474,44 @@ def _compute_recession_view() -> dict[str, Any]:
     return recession_view_from_metrics(get_recession_metrics())
 
 
+def _month_after_today(month: Any) -> bool | None:
+    """Whether a "YYYY-MM" month is later than the current month (Codex A-04:
+    the target month is ahead of today only while the stored inputs are)."""
+    if not isinstance(month, str) or len(month) < 7:
+        return None
+    from src.analytics.recession import _today
+    return month[:7] > _today().strftime("%Y-%m")
+
+
+def _dated_recession_view(view: Any) -> Any:
+    """The view plus target_month_after_today, computed on every call: it reads
+    the clock, so it is never stored with the view, which the worker and the
+    module cache keep for a whole generation or database key (Codex A-06)."""
+    if not isinstance(view, dict):
+        return view
+    return {**view, "target_month_after_today": _month_after_today(view.get("target_month"))}
+
+
 def recession_view_from_metrics(m: dict) -> dict[str, Any]:
     """The assistant's view of one get_recession_metrics() result."""
     series = m.get("recession_prob_series")
     prob = m.get("recession_prob")
-    view: dict[str, Any] = {"source": "NBER recession model: recession odds for this month, scored from inputs three months old (in-sample fit; the app's recession odds)",
-                            "probability_pct": prob, "label": m.get("recession_label")}
+    model = m.get("model") or {}
+    target = m.get("probability_month")
+    view: dict[str, Any] = {
+        "source": ("NBER recession model: an unweighted logistic regression, so a probability, of a US recession in "
+                   "target_month (the newest month the stored inputs reach, each input leading by its own lag; "
+                   "target_month_after_today says whether that month is still ahead), fitted in-sample on NBER "
+                   f"months since {model.get('sample_start') or 'its sample start'}; the app's recession probability"),
+        "probability_pct": prob, "label": m.get("recession_label"),
+        "target_month": target,
+        "inputs": [{"name": f.get("label"), "value": f.get("value"), "unit": f.get("unit"), "month": f.get("month"),
+                    "lag_months": f.get("lag_months")} for f in model.get("features") or []],
+        "fallback_reason": model.get("fallback_reason"),
+    }
+    bench = m.get("benchmark")
+    if isinstance(bench, dict) and bench.get("probability") is not None:
+        view["nyfed_benchmark_pct"] = bench["probability"]
     if series is not None and len(series):
         vals = [float(v) for v in series.values]
         view["as_of"] = str(series.index[-1])[:10]
@@ -495,7 +531,7 @@ def _tool_get_recession_probability() -> dict[str, Any]:
                 "regime classifier's separate Recession Risk odds (0-1). Never present one as the other.",
     }
     try:
-        out["recession_model"] = _recession_model_view()
+        out["recession_model"] = _dated_recession_view(_recession_model_view())
     except Exception as exc:  # the model needs pandas/scikit-learn and enough history
         out["recession_model"] = {"error": f"recession model unavailable ({type(exc).__name__})"}
     with _ro_conn() as conn:
@@ -666,7 +702,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_recession_probability",
-        "description": "The recession model's recession odds for this month, scored from inputs three months old, in percent (the app's recession odds; an in-sample, class-balanced logistic fit, not a calibrated probability) with 1m / 3m / 6m priors, and separately the regime classifier's Recession Risk odds (0-1). Two different numbers, each labelled.",
+        "description": "The recession model's probability of a US recession in its target month (the newest month its stored inputs reach; target_month_after_today says whether that is ahead of today), in percent (the app's recession probability: an unweighted logistic fit on the 10y-3m spread 12 months earlier and a credit spread 3 months earlier, the excess bond premium or, when the all-FRED version serves, Baa-10y; in-sample), its inputs, the NY Fed yield-curve benchmark for the same month, its values 1 / 3 / 6 target months earlier, and separately the regime classifier's Recession Risk odds (0-1). Two different numbers, each labelled.",
         "input_schema": {"type": "object", "properties": {}},
     },
     {
@@ -789,7 +825,7 @@ def _build_state_snapshot() -> str:
         rec = _tool_get_recession_probability()
         model = rec.get("recession_model") or {}
         if model.get("probability_pct") is not None:
-            parts.append(f"Recession model (this month, inputs three months old): {model['probability_pct']:.1f}%")
+            parts.append(f"Recession model (probability for {model.get('target_month') or 'its target month'}): {model['probability_pct']:.1f}%")
         odds = rec.get("regime_recession_risk_odds") or {}
         if odds.get("odds_now") is not None:
             parts.append(f"Regime Recession Risk odds: {pct_text(odds['odds_now'])}")

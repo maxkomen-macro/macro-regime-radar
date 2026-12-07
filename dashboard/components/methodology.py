@@ -377,27 +377,27 @@ def _render_recession_model() -> None:
   <tbody>
     <tr>
       <td style="{_TD_STYLE}"><span style="color:#e6edf3;font-weight:500">Model type</span></td>
-      <td style="{_TD_STYLE}">Logistic regression (sklearn LogisticRegression, C=1.0, class_weight=balanced)</td>
+      <td style="{_TD_STYLE}">Logistic regression (sklearn LogisticRegression, C=1.0, unweighted, so its output is a probability)</td>
     </tr>
     <tr>
       <td style="{_TD_ALT_STYLE}"><span style="color:#e6edf3;font-weight:500">Training target</span></td>
-      <td style="{_TD_ALT_STYLE}">NBER USREC indicator (monthly 0/1) — falls back to hardcoded NBER dates if USREC absent from DB</td>
+      <td style="{_TD_ALT_STYLE}">NBER USREC indicator (monthly 0/1), target months from April 1973; no model without it</td>
     </tr>
     <tr>
-      <td style="{_TD_STYLE}"><span style="color:#e6edf3;font-weight:500">Features (5)</span></td>
+      <td style="{_TD_STYLE}"><span style="color:#e6edf3;font-weight:500">Features (2)</span></td>
       <td style="{_TD_STYLE}">
-        yield_curve (DGS10−DGS2, %), unemployment (UNRATE, %),
-        hy_spread (BAMLH0A0HYM2, bps), indpro_yoy (INDPRO 12m % chg),
-        lei_proxy (USSLIND or T10YIE−T5YIE fallback)
+        curve_3m (GS10 − bond-equivalent TB3MS, monthly averages, pp) 12 months before the scored month;
+        ebp (excess bond premium, Federal Reserve Board, pp) 3 months before. When the Board's file is
+        missing, invalid or more than 3 months old: baa_10y (BAA − GS10) in its place
       </td>
     </tr>
     <tr>
       <td style="{_TD_ALT_STYLE}"><span style="color:#e6edf3;font-weight:500">Look-ahead bias control</span></td>
-      <td style="{_TD_ALT_STYLE}">All features are lagged 3 months before both training and inference</td>
+      <td style="{_TD_ALT_STYLE}">Each input is read at its own lag before the scored month, in training and scoring alike; the fit itself is in-sample</td>
     </tr>
     <tr>
       <td style="{_TD_STYLE}"><span style="color:#e6edf3;font-weight:500">Output</span></td>
-      <td style="{_TD_STYLE}">12-month recession probability (0–100%); thresholds: Low &lt;20%, Elevated 20–40%, High ≥40%</td>
+      <td style="{_TD_STYLE}">Probability of recession in the scored month (0–100%), the newest month the inputs reach; thresholds: Low &lt;10%, Elevated 10–40%, High ≥40%</td>
     </tr>
     <tr>
       <td style="{_TD_ALT_STYLE}"><span style="color:#e6edf3;font-weight:500">Retraining cadence</span></td>
@@ -419,8 +419,8 @@ def _render_recession_model() -> None:
 
     limitation = _prose(
         "<b>Limitation:</b> NBER declares recessions retroactively — USREC may show 0 for recent "
-        "months even if a recession has begun. Only 4 recessions appear in the training sample since "
-        "1990 (small sample). Treat probabilities above 40% as a heightened-vigilance trigger, "
+        "months even if a recession has begun. Seven recessions appear in the training sample since "
+        "1973 (small sample). Treat probabilities above 40% as a heightened-vigilance trigger, "
         "not a confirmed recession call."
     )
 

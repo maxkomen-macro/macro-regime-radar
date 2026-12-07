@@ -416,6 +416,13 @@ describe("RegimeLabScreen (checklist 04 E.1)", () => {
     expect(ddFor("Takeaway divergences").style.color).not.toBe("var(--amber)");
     await waitFor(() => expect(text(ddFor("Model vs market"))).toBe("Aligned · +8 on ±100"));
     expect(ddFor("Model vs market").style.color).not.toBe("var(--amber)");
+    // Outside review (2026-12-07): the card stamps the classifier and the recession model, so the label defines
+    // which score the divergence reads.
+    const vsMarket = ddFor("Model vs market").previousElementSibling as HTMLElement;
+    expect(vsMarket.querySelector(".jargon")).not.toBeNull();
+    const def = vsMarket.querySelector("[role='tooltip']")?.textContent ?? "";
+    expect(def).toContain("the regime classifier's Recession Risk odds");
+    expect(def).toContain("it does not read the recession model's probability");
     // The hero never prints the classifier odds; the summary does.
     expect(text(hero())).not.toContain("GL 58%");
   });

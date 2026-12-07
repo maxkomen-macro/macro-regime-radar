@@ -269,15 +269,14 @@
   "probability_month": "2026-08",
   "inputs_through": "2026-05",
   "feature_months": {
-   "yield_curve": "2026-05",
-   "unemployment": "2026-05",
-   "hy_spread": "2026-05",
-   "indpro_yoy": "2026-05",
-   "lei_proxy": "2026-05"
+   "curve_3m": "2025-08",
+   "ebp": "2026-05"
   },
-  "band": "low",
+  "fallback": false,
+  "fallback_reason": null,
+  "band": "elevated",
   "band_edges": [
-   0.2,
+   0.1,
    0.4
   ],
   "year_ago": {
@@ -290,7 +289,7 @@
    "window": "since 2015"
   },
   "training": {
-   "start": "2003-04",
+   "start": "1973-04",
    "end": "2026-09"
   },
   "methodology": "in-sample fitted scores",

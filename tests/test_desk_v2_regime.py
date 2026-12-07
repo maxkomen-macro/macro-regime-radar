@@ -149,7 +149,7 @@ def test_a_recession_block_that_fails_leaves_the_rows_served(tmp_path, install_w
     block and /overview's recession tile both read awaiting (S-27)."""
     from src.analytics import recession
 
-    def broken():
+    def broken(*_args):
         raise RuntimeError("the provenance could not be built")
 
     monkeypatch.setattr(recession, "recession_provenance", broken)
@@ -258,15 +258,18 @@ def test_the_recession_band_is_the_models_classification():
     from src.analytics.recession import _classify_prob
 
     word = {"Low Risk": "low", "Elevated": "elevated", "High Risk": "high_risk"}
-    for p in (0.0, 5.0, 19.99, 19.999999999, 20.0, 20.000001, 30.0, 39.99, 40.0, 40.01, 75.0, 100.0):
+    for p in (0.0, 5.0, 9.99, 9.999999999, 10.0, 10.000001, 19.99, 20.0, 30.0, 39.99, 40.0, 40.01, 75.0, 100.0):
         assert items.recession_band(p / 100.0) == word[_classify_prob(p)[0]], p
-    assert list(items.RECESSION_BAND_EDGES) == [0.20, 0.40]
+    # the revised model's edges (plan v2, approved 2026-12-02), the recession module's own
+    from src.analytics.recession import BAND_EDGES
+    assert list(items.RECESSION_BAND_EDGES) == [0.10, 0.40] == [e / 100.0 for e in BAND_EDGES]
 
 
 def test_the_provenance_dates_the_served_score(tmp_path, monkeypatch):
     """N5 parity: the extraction's scoring index is the served series' dates,
-    its probability month is the last point's, inputs run three feature rows
-    behind, and training spans the rows the model fits."""
+    its probability month is the last point's, each input's month is its own
+    lag before it (plan v2: the spread 12 months, the credit input 3), and
+    training spans the rows the model fits."""
     from src.analytics import recession
 
     path = store.build(tmp_path / "macro_radar.db")
@@ -276,19 +279,17 @@ def test_the_provenance_dates_the_served_score(tmp_path, monkeypatch):
     served = [d.strftime("%Y-%m-%d") for d in metrics["recession_prob_series"].index]
     assert prov["scoring_index"] == served and served
     assert prov["probability_month"] == served[-1][:7]
-    conn = recession._get_conn()
-    try:
-        feats, usrec, _ = recession._build_feature_frame(conn)
-    finally:
-        conn.close()
-    pos = feats.index.get_loc(pd.Timestamp(served[-1]))
-    assert prov["inputs_through"] == feats.index[pos - 3].strftime("%Y-%m")
-    assert set(prov["feature_months"]) == set(recession.FEATURE_NAMES)
-    assert set(prov["feature_months"].values()) == {prov["inputs_through"]}
-    model, scaler, _ = recession.train_recession_model()
-    fitted = pd.concat([feats[recession.FEATURE_NAMES].shift(3), usrec.rename("usrec")], axis=1).dropna()
-    assert len(fitted) == scaler.n_samples_seen_
-    assert prov["training"] == {"start": fitted.index[0].strftime("%Y-%m"), "end": fitted.index[-1].strftime("%Y-%m")}
+    target = pd.Timestamp(served[-1][:7] + "-01")
+    feats = recession.MODELS[prov["model_id"]]["features"]
+    assert prov["model_id"] == metrics["model"]["id"]
+    assert prov["feature_months"] == {f: (target - pd.DateOffset(months=recession.FEATURES[f]["lag"])).strftime("%Y-%m")
+                                      for f in feats}
+    assert prov["inputs_through"] == max(prov["feature_months"].values())
+    assert prov["feature_months"] == metrics["current_input_months"]
+    fitted = recession.train_recession_model()
+    assert fitted.scaler.n_samples_seen_ == metrics["training_n"]
+    assert prov["training"] == metrics["training_window"]
+    assert prov["training"]["start"] == "1973-04"
 
 
 def test_the_recession_block_reads_the_served_series(hermetic, monkeypatch):
@@ -297,7 +298,7 @@ def test_the_recession_block_reads_the_served_series(hermetic, monkeypatch):
     data = get_regime()["data"]["recession"]["data"]
     assert data["score"] == rec["recession_prob"] / 100.0
     assert data["probability_month"] == points[-1]["date"][:7]
-    assert data["band"] == items.recession_band(data["score"]) and data["band_edges"] == [0.2, 0.4]
+    assert data["band"] == items.recession_band(data["score"]) and data["band_edges"] == [0.1, 0.4]
     ago = v2m.months_before(data["probability_month"], 12)
     want = next(p for p in points if p["date"][:7] == ago)
     assert data["year_ago"] == {"score": want["value"] / 100.0, "probability_month": ago}

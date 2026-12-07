@@ -5,10 +5,12 @@
 tests never skip:
 
 - `raw_series`, month-stamped as the pipeline stores it (CLAUDE.md B6):
-  INDPRO and CPIAUCSL (the regime classifier's inputs), and the recession
-  model's DGS10, DGS2, UNRATE, BAMLH0A0HYM2, T10YIE and T5YIE (no USREC, so
-  the model trains on its NBER fallback, and no USSLIND, so its fifth feature
-  is the breakeven spread), and IG (BAMLC0A0CM, dated by its watermark);
+  INDPRO and CPIAUCSL (the regime classifier's inputs), DGS10, DGS2, UNRATE,
+  BAMLH0A0HYM2, T10YIE and T5YIE, IG (BAMLC0A0CM, dated by its watermark),
+  and the recession model's series (plan v2) from MODEL_START: GS10, TB3MS
+  and BAA monthly averages and USREC to END_MONTH with invented recession
+  runs (RECESSIONS), and the excess bond premium (EBP) from 1973-01 to
+  EBP_LAG months before END_MONTH;
 - `regimes`, one row a month, classified with the 3-point slope the
   classifier uses (src/regime.py), from 1996-03 to END_MONTH;
 - `event_calendar`: a "CPI Release" at 12:30 UTC around the 12th of each
@@ -39,6 +41,12 @@ HY_END = "2026-09-23"
 HY_WEEKEND = "2024-03-31"      # a FRED weekend month-end stamp
 IG_LAST = ("2026-09-23", 0.77)
 BOND_HOLIDAYS = ("10-12", "11-11")  # Columbus and Veterans Day: NYSE open, no Treasury print
+MODEL_START = "1971-01"        # the recession model reads the spread from 1972-04 (12 months before 1973-04)
+EBP_START = "1973-01"
+EBP_LAG = 2                    # the Board's file runs a month or two behind
+# Invented recession runs (first, last month): not NBER's dates.
+RECESSIONS = (("1974-02", "1975-01"), ("1981-03", "1982-05"), ("1991-02", "1991-09"), ("2002-01", "2002-07"),
+              ("2009-01", "2009-11"), ("2020-03", "2020-04"))
 
 RAW_DDL = """CREATE TABLE raw_series (id INTEGER PRIMARY KEY AUTOINCREMENT, series_id TEXT NOT NULL, date TEXT NOT NULL,
 value REAL NOT NULL, fetched_at TEXT NOT NULL, UNIQUE(series_id, date))"""
@@ -85,6 +93,25 @@ def bond_days(start: str, end: str) -> list[str]:
     return [d.strftime("%Y-%m-%d") for d in pd.bdate_range(start, end) if d.strftime("%m-%d") not in BOND_HOLIDAYS]
 
 
+def recession_model_series(rng: np.random.Generator, end_month: str = END_MONTH) -> dict[str, pd.Series]:
+    """The recession model's monthly series (invented), month-start indexed: GS10, TB3MS, BAA and USREC from
+    MODEL_START to `end_month`, EBP from EBP_START to EBP_LAG months before it. The spread inverts about a year
+    before each invented recession (RECESSIONS) and the premium rises a few months before it, so the fit has a
+    signal to find."""
+    mm = pd.date_range(f"{MODEL_START}-01", f"{end_month}-01", freq="MS")
+    usrec = pd.Series(0.0, index=mm)
+    for a, b in RECESSIONS:
+        usrec.loc[(mm >= f"{a}-01") & (mm <= f"{b}-01")] = 1.0
+    ahead12 = usrec.shift(-12).fillna(0.0).rolling(6, min_periods=1).max()
+    ahead3 = usrec.shift(-3).fillna(0.0).rolling(4, min_periods=1).max()
+    tb3 = pd.Series(np.clip(5.0 + np.cumsum(rng.normal(0.0, 0.2, len(mm))), 0.05, 15.0), index=mm).round(2)
+    gs10m = (tb3 + 1.2 - 2.0 * ahead12 + rng.normal(0.0, 0.3, len(mm))).clip(lower=0.3).round(2)
+    baa = (gs10m + 2.0 + 1.0 * ahead3 + rng.normal(0.0, 0.2, len(mm))).round(2)
+    ebp_idx = pd.date_range(f"{EBP_START}-01", (pd.Timestamp(f"{end_month}-01") - pd.DateOffset(months=EBP_LAG)), freq="MS")
+    ebp = pd.Series(-0.1 + 1.2 * ahead3.reindex(ebp_idx).to_numpy() + rng.normal(0.0, 0.25, len(ebp_idx)), index=ebp_idx)
+    return {"GS10": gs10m, "TB3MS": tb3, "BAA": baa, "USREC": usrec, "EBP": ebp}
+
+
 def build(path: Path, *, seed: int = 7, end_month: str = END_MONTH, regimes: bool = True, desk: bool = True,
           calendar: bool = True, watermarks: bool = True) -> Path:
     from src.market_data import desk_history
@@ -102,11 +129,15 @@ def build(path: Path, *, seed: int = 7, end_month: str = END_MONTH, regimes: boo
     t5 = pd.Series(2.0 + rng.normal(0.0, 0.2, n), index=months)
     ig = pd.Series(np.clip(1.2 + np.cumsum(rng.normal(0.0, 0.05, n)), 0.5, 5.0), index=months)
 
+    model = recession_model_series(rng, end_month)
+    gs10m, tb3, baa, usrec, ebp = (model[k] for k in ("GS10", "TB3MS", "BAA", "USREC", "EBP"))
+
     conn = sqlite3.connect(path)
     conn.execute(RAW_DDL)
     conn.execute(REGIMES_DDL)
     for sid, s in (("INDPRO", indpro), ("CPIAUCSL", cpi), ("DGS10", dgs10), ("DGS2", dgs2), ("UNRATE", unrate),
-                   ("BAMLH0A0HYM2", hy), ("T10YIE", t10), ("T5YIE", t5), ("BAMLC0A0CM", ig)):
+                   ("BAMLH0A0HYM2", hy), ("T10YIE", t10), ("T5YIE", t5), ("BAMLC0A0CM", ig),
+                   ("GS10", gs10m), ("TB3MS", tb3), ("BAA", baa), ("USREC", usrec), ("EBP", ebp)):
         write_raw(conn, sid, s)
     if regimes:
         write_regimes(conn, classify(pd.DataFrame({"growth": indpro, "inflation": cpi}).dropna()))
