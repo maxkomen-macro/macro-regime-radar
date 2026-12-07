@@ -351,7 +351,7 @@ def series_catalog() -> list[str]:
 
 @app.get("/series/latest", response_model=list[SeriesPoint])
 def series_latest_all() -> list[SeriesPoint]:
-    return [SeriesPoint(**r) for r in _guarded(db.latest_series_all)]
+    return [SeriesPoint(**r) for r in _guarded(lambda: db.latest_series_all(finite_only=True))]
 
 
 @app.get("/series/{series_id}/latest", response_model=SeriesPoint)
