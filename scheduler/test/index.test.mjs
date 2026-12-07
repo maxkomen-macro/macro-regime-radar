@@ -382,6 +382,22 @@ test("a dispatch stopped by another tick's wait records nothing", async () => {
   assert.equal(posts().length, 1);
 });
 
+test("a refused dispatch with a full history keeps every earlier replay record", async () => {
+  // Reviewer P2 at 3fb6a49c: the reservation pushed the oldest of 300 ticks out, the
+  // rollback removed only its own, and a replay of that oldest tick posted again
+  const start = Date.parse("2026-11-30T09:40:00Z"); // oldest: a news-only tick; newest 2026-12-01T10:35
+  const history = Array.from({ length: 300 }, (_, i) => new Date(start + i * 5 * 60000).toISOString());
+  const oldest = history[0];
+  store.put("dispatchedTicks", history);
+  answers.dispatchStatus = 422;
+  await assert.rejects(run("2026-12-01T11:15:00Z"), /HTTP 422/);
+  assert.deepEqual(store.get("dispatchedTicks"), history);
+  answers.dispatchStatus = 200;
+  const replay = await tick(new Date(oldest), ENV, store, Date.parse("2026-12-01T11:16:00Z"));
+  assert.equal(replay.dispatch, null);
+  assert.equal(posts().length, 1); // only the refused one
+});
+
 test("a refused dispatch undoes every record it made", async () => {
   answers.dispatchStatus = 422;
   await assert.rejects(run("2026-12-01T11:15:00Z"), /HTTP 422/);

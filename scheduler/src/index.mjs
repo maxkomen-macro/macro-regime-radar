@@ -372,7 +372,11 @@ export async function tick(now, env, store = memoryStore(), clock = now.getTime(
         // record this dispatch made is undone. A 5xx or a lost answer may have started a
         // run, so the reservation stands and the next ticks hold (reviewer P1: a 502).
         if (refused(err) || err instanceof CoolingDown) {
-          store.put("dispatchedTicks", (store.get("dispatchedTicks") || []).filter((k) => k !== tickKey));
+          // The history goes back to what it was, so a full history keeps the oldest tick
+          // the reservation pushed out (reviewer P2: its replay posted again). A tick
+          // recorded meanwhile by another holder is kept.
+          const added = (store.get("dispatchedTicks") || []).filter((k) => k !== tickKey && !before.ticks.includes(k));
+          store.put("dispatchedTicks", [...before.ticks, ...added].slice(-DISPATCHED_TICKS_KEPT));
           store.put("lastDispatch", before.last);
           if (job === "full") store.put("fullSlot", before.slot);
         }
