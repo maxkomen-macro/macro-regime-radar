@@ -28,6 +28,7 @@ import sys
 import time
 from datetime import date, datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 import pytest
 from fastapi.testclient import TestClient
@@ -570,7 +571,15 @@ ETF_AWAITING = ["xlb", "xle", "xlf", "xli", "xlk", "xlp", "xlu", "xlv", "xly", "
 # adds without an entry here fails the inventory check.
 LBO_BODY = {"ebitda": 100.0, "ebitda_growth_rate": 5.0, "entry_multiple": 8.0, "exit_multiple": 9.0, "hold_period": 5,
             "leverage_ratio": 4.5, "interest_rate": 9.0, "amortization_rate": 5.0, "mgmt_fee_pct": 1.5}
-ROUTES: dict[tuple[str, str], tuple[str, int, dict | None]] = {
+def _served_scenario_body(tc: TestClient) -> dict:
+    """A scenario body naming exactly the served model's features, at the values it scored. Post-merge review
+    (2026-12-07): a fixed {curve_3m, ebp} body answers 422 whenever the all-FRED version serves (it reads
+    baa_10y), so the sweep failed on a store without the premium."""
+    feats = tc.get("/api/recession/probability").json().get("model", {}).get("features") or []
+    return {"inputs": {f["key"]: (f["value"] if f["value"] is not None else 0.0) for f in feats}}
+
+
+ROUTES: dict[tuple[str, str], tuple[str, int, dict | Callable[[TestClient], dict] | None]] = {
     # Atlas's frozen, unprefixed contract
     ("GET", "/health"): ("/health", 200, None),
     ("GET", "/regime/latest"): ("/regime/latest", 200, None),
@@ -608,8 +617,8 @@ ROUTES: dict[tuple[str, str], tuple[str, int, dict | None]] = {
     ("GET", "/api/allocation"): ("/api/allocation", 200, None),  # the copy keeps asset_prices
     # calculators over stored data
     ("POST", "/api/regime/scenario"): ("/api/regime/scenario", 200, {"scenario_key": "rate_shock"}),
-    ("POST", "/api/recession/scenario"): ("/api/recession/scenario", 200,
-                                          {"inputs": {"curve_3m": 0.5, "ebp": 0.1}}),
+    # the served model's own feature keys (curve_ebp's or the all-FRED curve_baa's), read at sweep time
+    ("POST", "/api/recession/scenario"): ("/api/recession/scenario", 200, lambda tc: _served_scenario_body(tc)),
     ("POST", "/api/lbo/run"): ("/api/lbo/run", 200, LBO_BODY),
     # the on-demand symbol layer, tokenless: typed 503 missing_token
     ("GET", "/api/market/search"): ("/api/market/search?q=SPY", 503, None),
@@ -673,7 +682,7 @@ def served_routes() -> set[tuple[str, str]]:
     return {(m.upper(), path) for path, ops in app.openapi()["paths"].items() for m in ops}
 
 
-def route_sweep_failures(tc: TestClient, routes: dict[tuple[str, str], tuple[str, int, dict | None]]) -> dict[str, tuple]:
+def route_sweep_failures(tc: TestClient, routes: dict[tuple[str, str], tuple[str, int, dict | Callable[[TestClient], dict] | None]]) -> dict[str, tuple]:
     """Every inventory entry that does not answer its expected status; a 404 is
     always a failure, whatever the entry expects. The provider layer's cached
     entitlement verdicts are cleared before each request, so an entry answers
@@ -684,6 +693,8 @@ def route_sweep_failures(tc: TestClient, routes: dict[tuple[str, str], tuple[str
     failed: dict[str, tuple] = {}
     for (method, template), (url, expected, body) in routes.items():
         entitlements.reset_for_tests()
+        if callable(body):
+            body = body(tc)
         r = tc.get(url) if method == "GET" else tc.post(url, json=body)
         if r.status_code == 404:
             failed[f"{method} {template}"] = (404, "not served", r.text[:200])
