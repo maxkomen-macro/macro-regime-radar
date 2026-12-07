@@ -200,12 +200,13 @@ def list_series() -> list[str]:
     return [r["series_id"] for r in rows]
 
 
-# A stored value that is not a number (text in a row) is skipped, so each series
-# answers its newest numeric row under that row's own date: the response's float
-# field once raised on such a row and the whole list answered 500 (outside review,
-# 2026-12-07). Every row a refresh writes is numeric, so on a sound file this
-# changes nothing.
-_NUMERIC = "typeof(value) IN ('real', 'integer')"
+# A stored value that is not a finite number (text in a row, or ±Infinity, which
+# SQLite keeps as a real) is skipped, so each series answers its newest finite row
+# under that row's own date: text once made the response's float field raise and
+# the whole list answer 500, and an infinity answered 200 with value null against
+# the float schema (outside review, 2026-12-07). Every row a refresh writes is
+# finite, so on a sound file this changes nothing. The bound is the largest double.
+_NUMERIC = "typeof(value) IN ('real', 'integer') AND abs(value) <= 1.7976931348623157e308"
 
 
 def latest_series_all() -> list[dict]:
