@@ -69,7 +69,10 @@ The Release asset is overwritten only after validation, so the usual rollback is
 gh run list --workflow "Refresh Data" --limit 10
 gh run download <run-id> --name validated-db --dir /tmp/validated
 python scripts/validate_db.py /tmp/validated/macro_radar.db --mode verify-only --allow-stale "rollback"
-gh release upload data-latest /tmp/validated/macro_radar.db --clobber
+# replace the asset the way the workflows do: upload under a temporary name, check its digest,
+# then rename it into place, so the release is never left without a database (scripts/gh_retry.sh)
+. scripts/gh_retry.sh
+gh_upload_retry gh release upload data-latest /tmp/validated/macro_radar.db --clobber --repo maxkomen-macro/macro-regime-radar
 ```
 
 The API swaps it in at its next bootstrap check (`BOOTSTRAP_DB_REFRESH_MIN`) or restart: the upload gives the asset a new id, and a new asset identity is what makes the API download (fix/prelaunch-1). It builds the new generation in the background and switches every screen to it at once; no restart is needed for consistency.

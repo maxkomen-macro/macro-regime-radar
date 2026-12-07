@@ -207,3 +207,38 @@ def test_a_failed_release_check_is_recorded_as_an_error(env, monkeypatch):
     st = bootstrap.status()
     assert st["last_result"] == "error" and "ConnectError" in (st["last_error"] or "")
     assert "test-token-not-real" not in (st["last_error"] or "")
+
+
+class SwapInProgress(GitHub):
+    """The release mid-publish (scripts/gh_retry.sh, 2026-12-07): the new file under a temporary
+    name and the old one moved aside, beside the real asset or, for two renames, without it."""
+
+    def __init__(self, asset: dict | None, payload: bytes = b"") -> None:
+        super().__init__(asset or _asset(0, "", 0), payload)
+        self.real = asset
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/releases/tags/data-latest"):
+            self.requests.append(str(request.url))
+            temp = {**_asset(91, "2026-09-22T00:00:00Z", 10), "name": "macro_radar.db.upload-1-1-1-1-1"}
+            aside = {**_asset(92, "2026-09-22T00:00:01Z", 10), "name": "macro_radar.db.replaced-1-1-1-1"}
+            return httpx.Response(200, json={"assets": [temp, aside] + ([self.real] if self.real else [])})
+        return super().handler(request)
+
+
+def test_a_publish_in_progress_is_never_read_as_the_database(env, monkeypatch):
+    asset = _asset(11, "2026-09-20T11:30:00Z", env.stat().st_size)
+    _write_identity(asset)
+    inode = env.stat().st_ino
+    # the temporary and moved-aside copies beside the real asset: only the real one counts
+    gh = SwapInProgress(asset)
+    _install(monkeypatch, gh)
+    assert bootstrap.refresh_db() is False and gh.downloads == 0
+    assert bootstrap.status()["last_result"] == "unchanged"
+    # between the two renames the name is free for a moment: the served database stays as it is
+    gh = SwapInProgress(None)
+    _install(monkeypatch, gh)
+    assert bootstrap.refresh_db() is False and gh.downloads == 0
+    assert bootstrap.status()["last_result"] == "no_asset"
+    assert env.stat().st_ino == inode
+    assert json.loads(bootstrap.identity_path().read_text()) == bootstrap.asset_identity(asset)

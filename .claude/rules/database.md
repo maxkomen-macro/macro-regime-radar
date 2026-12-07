@@ -24,8 +24,9 @@ download the sources"). As of Jun 2026 the DB is **gitignored** and shipped as a
 **GitHub Release asset** on the **`data-latest`** tag instead:
 
 - **Writers** (`refresh-data.yml`, `intraday-refresh.yml`) `gh release download` the DB from
-  `data-latest` at job start, run their incremental update, then `gh release upload … --clobber`
-  it back. They are in the `data-write` concurrency group so uploads don't race.
+  `data-latest` at job start, run their incremental update, then replace it through
+  `gh_upload_retry` (`scripts/gh_retry.sh`: upload under a temporary name, check the digest, then
+  rename into place; `.claude/rules/workflows.md`). They are in the `data-write` concurrency group so uploads don't race.
 - **Readers** (`daily-memo.yml`, `weekly-memo.yml`): a manual run downloads it read-only to build the memo. A queued run (CS-2) never reads the Release; it builds from its source refresh attempt's `validated-db` run artifact, checked by hash.
 - **API** (`api/bootstrap.py`) downloads the asset at startup when `GH_DB_TOKEN` is set, and
   swaps it in atomically; no token → no-op, dev keeps the on-disk DB (`.claude/rules/api.md`).
