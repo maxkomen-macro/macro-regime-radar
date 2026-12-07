@@ -270,7 +270,9 @@ export default function RegimeLabScreen() {
     },
     {
       id: "model-vs-market",
-      label: "Model vs market",
+      // Outside review (2026-12-07): the card stamps both the classifier and the recession model, so the label
+      // says which score it reads (the classifier's Recession Risk odds against credit pricing).
+      label: <Jargon term="divergence">Model vs market</Jargon>,
       value: rec ? (
         `${rec.divergence_label}${rec.divergence_score != null ? ` · ${fmtSigned(rec.divergence_score, 0)} on ±100` : ""}`
       ) : recession.isError ? (

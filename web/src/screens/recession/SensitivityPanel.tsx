@@ -57,18 +57,20 @@ export function latestWords(m: Pick<RecessionMetrics, "current_input_months"> | 
   return parts.length ? `Latest readings: ${parts.join(", ")}.` : null;
 }
 
-/** The fit a scenario is scored against: the served fit's id (`model.fit_id`, outside review 2026-12-04), else,
- *  from an API that predates it, the headline's scored month and probability (Codex S-09). A refit changes it, so
- *  a cached scenario from the older fit is never reused for the newer headline. */
+/** The fit and headline a scenario is scored against: the served fit's id (`model.fit_id`, outside review
+ *  2026-12-04) with the headline's probability, else, from an API that predates the id, the headline's scored month
+ *  and probability (Codex S-09). A refit, or a revised input that moves the headline under the same fit, changes it,
+ *  so a cached scenario is never reused for another headline (outside review, 2026-12-07). */
 export function scenarioFit(m: RecessionMetrics | null | undefined): string | null {
   if (!m) return null;
   const id = m.model?.fit_id;
-  return id ? `fit:${id}` : `${m.probability_month ?? ""}|${m.recession_prob ?? ""}`;
+  return id ? `fit:${id}|${m.recession_prob ?? ""}` : `${m.probability_month ?? ""}|${m.recession_prob ?? ""}`;
 }
 
-/** A scenario belongs to the headline's fit when both carry the same fit id; from an API without fit ids, when the
- *  server's baseline (its generation's own headline) is the headline on screen. A missing id on one side, or a
- *  missing baseline, is never taken as a match (outside review, 2026-12-04). */
+/** A scenario belongs to the headline on screen when the server's baseline (its generation's own headline) is that
+ *  headline and, where either side carries a fit id, both carry the same one. A missing id on one side, or a missing
+ *  baseline, is never taken as a match (outside review, 2026-12-04); a same-fit answer against another headline (a
+ *  revised input month) is not one either (2026-12-07). */
 export function sameFit(
   result: Pick<RecessionScenarioResult, "baseline_prob" | "fit_id"> | null | undefined,
   m: Pick<RecessionMetrics, "recession_prob" | "model"> | null | undefined,
@@ -76,7 +78,7 @@ export function sameFit(
   if (!result || !m) return false;
   const served = m.model?.fit_id ?? null;
   const scored = result.fit_id ?? null;
-  if (served != null || scored != null) return served != null && scored === served;
+  if ((served != null || scored != null) && !(served != null && scored === served)) return false;
   return result.baseline_prob != null && m.recession_prob != null && result.baseline_prob === m.recession_prob;
 }
 
