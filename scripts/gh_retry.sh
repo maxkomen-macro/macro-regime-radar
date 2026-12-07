@@ -89,7 +89,7 @@ _gh_delete_named() {  # repo listing prefix: delete every listed asset whose nam
   local aid aname
   while IFS=$'\t' read -r aid aname _; do
     case "$aname" in
-      "$3"*) gh api -X DELETE "repos/$1/releases/assets/$aid" --silent \
+      "$3"*) gh api -X DELETE "repos/$1/releases/assets/$aid" --silent </dev/null \
                || echo "gh_upload_retry: could not delete the leftover $aname (harmless: no reader uses that name)" >&2 ;;
     esac
   done <<<"$2"

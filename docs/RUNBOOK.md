@@ -75,6 +75,8 @@ python scripts/validate_db.py /tmp/validated/macro_radar.db --mode verify-only -
 gh_upload_retry gh release upload data-latest /tmp/validated/macro_radar.db --clobber --repo maxkomen-macro/macro-regime-radar
 ```
 
+If a publish was cut off between its two renames (a cancelled run, a lost runner), the release lists `macro_radar.db.replaced-<id>` and no `macro_radar.db`, and the next refresh's fetch step stops with "Could not read data-latest". Rename the copy back (find its id with `gh api repos/maxkomen-macro/macro-regime-radar/releases/tags/data-latest --jq '.assets[] | "\(.id) \(.name)"'`, then `gh api -X PATCH repos/maxkomen-macro/macro-regime-radar/releases/assets/<id> -f name=macro_radar.db`). Leftover `*.upload-*` and `*.replaced-*` assets beside a present `macro_radar.db` are harmless and the next publish deletes them.
+
 The API swaps it in at its next bootstrap check (`BOOTSTRAP_DB_REFRESH_MIN`) or restart: the upload gives the asset a new id, and a new asset identity is what makes the API download (fix/prelaunch-1). It builds the new generation in the background and switches every screen to it at once; no restart is needed for consistency.
 
 ## 6. API host
