@@ -549,7 +549,7 @@ def test_api_recession_scenario_reproduces_baseline():
     """Plan v2: POSTing the served model's own inputs for the scored month
     reproduces the headline (they are exactly what it scored); a body that
     does not name exactly the served features is refused (422); the older
-    five-field body scores the baseline and says which fields it ignored."""
+    five-field body is refused too (422, the owner retired it 2026-12-07)."""
     metrics = client.get("/api/recession/probability").json()
     feats = metrics["model"]["features"]
     if any(f["value"] is None for f in feats):
@@ -560,7 +560,7 @@ def test_api_recession_scenario_reproduces_baseline():
     body = r.json()
     assert body["label"] in {"Low Risk", "Elevated", "High Risk"}
     assert abs(body["probability"] - metrics["recession_prob"]) <= 0.05 + 1e-9  # rounded to one place
-    assert body["delta_pp"] is not None and abs(body["delta_pp"]) <= 0.1 and body["ignored_fields"] is None
+    assert body["delta_pp"] is not None and abs(body["delta_pp"]) <= 0.1 and "ignored_fields" not in body
     # outside review (2026-12-04): the answer names the fit that scored it, the headline's own
     assert body["fit_id"] and body["fit_id"] == metrics["model"]["fit_id"]
     # moving the curve changes the answer
@@ -574,12 +574,11 @@ def test_api_recession_scenario_reproduces_baseline():
 
     legacy = {"yield_curve_bps": 50, "unemployment": 4.3, "hy_oas_bps": 300, "indpro_yoy": 1.0, "lei": 0.2}
     old = client.post("/api/recession/scenario", json=legacy)
-    assert old.status_code == 200
-    ob = old.json()
-    assert ob["ignored_fields"] == list(legacy) and ob["delta_pp"] == 0.0
-    assert ob["fit_id"] == metrics["model"]["fit_id"]
-    assert abs(ob["probability"] - metrics["recession_prob"]) <= 0.05 + 1e-9
-    assert client.post("/api/recession/scenario", json={**legacy, "unemployment": 55}).status_code == 422
+    assert old.status_code == 422
+    assert "the recession model changed" in str(old.json()["detail"])
+    assert client.post("/api/recession/scenario", json={**legacy, "inputs": inputs}).status_code == 422
+    assert client.post("/api/recession/scenario", json={"unemployment": 4.3}).status_code == 422
+    assert client.post("/api/recession/scenario", json={}).status_code == 422
 
 
 # ── LBO endpoints (night-2) ──────────────────────────────────────────────────

@@ -996,8 +996,9 @@ class CreditMetrics(BaseModel):
 
 # ── Response models: Recession sensitivity ───────────────────────────────────
 
-# The five fields the recession model scored before its revision (plan v2, 2026-12-02); a body
-# that still sends them is answered with the baseline and told they were ignored.
+# The five fields the recession model scored before its revision (plan v2, 2026-12-02). The owner retired them
+# (2026-12-07): a body that still sends them is refused with a 422 that says the model changed, never answered
+# with the headline as if it were a scenario.
 LEGACY_SCENARIO_FIELDS = ("yield_curve_bps", "unemployment", "hy_oas_bps", "indpro_yoy", "lei")
 SCENARIO_INPUT_BOUND = 50.0  # |value| in the feature's own unit (percentage points): a typo guard, not a range
 
@@ -1005,28 +1006,26 @@ SCENARIO_INPUT_BOUND = 50.0  # |value| in the feature's own unit (percentage poi
 class RecessionScenarioRequest(BaseModel):
     """`inputs`: one value per feature key of the served model
     (`model.features[].key` on /api/recession/probability), in the feature's
-    unit. The older five-field body (bounds as before) is still accepted from
-    a client that predates the revision; it is scored as the baseline and the
-    answer lists the fields as ignored."""
+    unit. The older five-field body is refused (422)."""
 
-    inputs: dict[str, float] | None = None
-    yield_curve_bps: float | None = Field(None, ge=-200, le=300)
-    unemployment: float | None = Field(None, ge=2.0, le=15.0)
-    hy_oas_bps: float | None = Field(None, ge=100, le=2000)
-    indpro_yoy: float | None = Field(None, ge=-20.0, le=10.0)
-    lei: float | None = Field(None, ge=-5.0, le=5.0)
+    inputs: dict[str, float]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_retired_body(cls, data):
+        if isinstance(data, dict):
+            retired = [f for f in LEGACY_SCENARIO_FIELDS if f in data]
+            if retired:
+                raise ValueError(
+                    f"the recession model changed (plan v2) and no longer reads {retired}; "
+                    "send `inputs` with one value per feature key in /api/recession/probability's model.features")
+        return data
 
     @model_validator(mode="after")
-    def _one_body(self) -> "RecessionScenarioRequest":
-        legacy = [f for f in LEGACY_SCENARIO_FIELDS if getattr(self, f) is not None]
-        if self.inputs is not None:
-            if legacy:
-                raise ValueError("send `inputs` or the older five fields, not both")
-            for k, v in self.inputs.items():
-                if not math.isfinite(v) or abs(v) > SCENARIO_INPUT_BOUND:
-                    raise ValueError(f"input {k!r} must be a finite number within ±{SCENARIO_INPUT_BOUND:g}")
-        elif len(legacy) != len(LEGACY_SCENARIO_FIELDS):
-            raise ValueError("send `inputs` (one value per served feature key)")
+    def _finite(self) -> "RecessionScenarioRequest":
+        for k, v in self.inputs.items():
+            if not math.isfinite(v) or abs(v) > SCENARIO_INPUT_BOUND:
+                raise ValueError(f"input {k!r} must be a finite number within ±{SCENARIO_INPUT_BOUND:g}")
         return self
 
 
@@ -1036,8 +1035,6 @@ class RecessionScenarioResult(BaseModel):
     color: str
     baseline_prob: float | None
     delta_pp: float | None  # probability − baseline, percentage points
-    # Fields of the body the served model does not read (the older five-field body); None otherwise.
-    ignored_fields: list[str] | None = None
     # The fit that scored it, the same id /api/recession/probability's model block carries (outside review,
     # 2026-12-04): a client keeps a scenario answer only for the fit its headline came from.
     fit_id: str | None = None
@@ -1570,8 +1567,7 @@ def api_recession_scenario(req: RecessionScenarioRequest) -> RecessionScenarioRe
     """Score user-set inputs against the fitted model. Read-only; the model is
     the one this request's generation fitted, the same one behind
     /api/recession/probability. `inputs` must name exactly the served model's
-    feature keys (422 otherwise); the older five-field body scores the
-    baseline and lists its fields as ignored."""
+    feature keys (422 otherwise); the older five-field body is refused (422)."""
     from api.recession_cache import peek_baseline_prob, score_recession_scenario, served_feature_keys, served_fit_id
 
     keys = _guarded(served_feature_keys)
@@ -1584,19 +1580,15 @@ def api_recession_scenario(req: RecessionScenarioRequest) -> RecessionScenarioRe
     baseline = peek_baseline_prob()
     if baseline is None:
         raise HTTPException(status_code=404, detail="Recession model has no data.")
-    ignored: list[str] | None = None
-    if req.inputs is None:
-        prob, ignored = float(baseline), list(LEGACY_SCENARIO_FIELDS)
-    else:
-        missing = [k for k in keys if k not in req.inputs]
-        unknown = sorted(set(req.inputs) - set(keys))
-        if missing or unknown:
-            raise HTTPException(status_code=422, detail=(
-                f"inputs must name the served model's features {keys}"
-                + (f"; missing {missing}" if missing else "") + (f"; not read by this model {unknown}" if unknown else "")))
-        prob = _guarded(lambda: score_recession_scenario(req.inputs))
-        if prob is None:
-            raise HTTPException(status_code=404, detail="Recession model has no data.")
+    missing = [k for k in keys if k not in req.inputs]
+    unknown = sorted(set(req.inputs) - set(keys))
+    if missing or unknown:
+        raise HTTPException(status_code=422, detail=(
+            f"inputs must name the served model's features {keys}"
+            + (f"; missing {missing}" if missing else "") + (f"; not read by this model {unknown}" if unknown else "")))
+    prob = _guarded(lambda: score_recession_scenario(req.inputs))
+    if prob is None:
+        raise HTTPException(status_code=404, detail="Recession model has no data.")
     from src.analytics.recession import _classify_prob  # loaded by the worker's preload
     label, color = _classify_prob(prob)
     return RecessionScenarioResult(
@@ -1605,7 +1597,6 @@ def api_recession_scenario(req: RecessionScenarioRequest) -> RecessionScenarioRe
         color=color,
         baseline_prob=baseline,
         delta_pp=round(prob - baseline, 1),
-        ignored_fields=ignored,
         fit_id=_guarded(served_fit_id),
     )
 

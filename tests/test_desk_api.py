@@ -609,7 +609,7 @@ ROUTES: dict[tuple[str, str], tuple[str, int, dict | None]] = {
     # calculators over stored data
     ("POST", "/api/regime/scenario"): ("/api/regime/scenario", 200, {"scenario_key": "rate_shock"}),
     ("POST", "/api/recession/scenario"): ("/api/recession/scenario", 200,
-                                          {"yield_curve_bps": 50, "unemployment": 4.3, "hy_oas_bps": 350, "indpro_yoy": 1.0, "lei": 0.0}),
+                                          {"inputs": {"curve_3m": 0.5, "ebp": 0.1}}),
     ("POST", "/api/lbo/run"): ("/api/lbo/run", 200, LBO_BODY),
     # the on-demand symbol layer, tokenless: typed 503 missing_token
     ("GET", "/api/market/search"): ("/api/market/search?q=SPY", 503, None),
