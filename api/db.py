@@ -201,21 +201,28 @@ def list_series() -> list[str]:
 
 
 # A stored value that is not a finite number (text in a row, or ±Infinity, which
-# SQLite keeps as a real) is skipped, so each series answers its newest finite row
-# under that row's own date: text once made the response's float field raise and
-# the whole list answer 500, and an infinity answered 200 with value null against
-# the float schema (outside review, 2026-12-07). Every row a refresh writes is
-# finite, so on a sound file this changes nothing. The bound is the largest double.
+# SQLite keeps as a real) is skipped by the two Atlas series routes, so each
+# series answers its newest finite row under that row's own date: text once made
+# the response's float field raise and the whole list answer 500, and an infinity
+# answered 200 with value null against the float schema (outside review,
+# 2026-12-07). Every row a refresh writes is finite, so on a sound file this
+# changes nothing. The bound is the largest double. Only those routes filter
+# (``finite_only=True``): /api/freshness, the Regime Lab blocks and the Desk
+# pipeline inventory read each series' newest stored date whatever its value,
+# because they report when a series was last written, not what it says (second
+# outside review of the fix, 2026-12-07).
 _NUMERIC = "typeof(value) IN ('real', 'integer') AND abs(value) <= 1.7976931348623157e308"
 
 
-def latest_series_all() -> list[dict]:
+def latest_series_all(*, finite_only: bool = False) -> list[dict]:
+    keep = f"WHERE {_NUMERIC} " if finite_only else ""
+    keep_r = f"WHERE {_NUMERIC.replace('value', 'r.value')} " if finite_only else ""
     with closing(_connect()) as conn:
         rows = conn.execute(
             "SELECT r.series_id, r.date, r.value FROM raw_series r "
-            f"JOIN (SELECT series_id, MAX(date) AS md FROM raw_series WHERE {_NUMERIC} GROUP BY series_id) m "
+            f"JOIN (SELECT series_id, MAX(date) AS md FROM raw_series {keep}GROUP BY series_id) m "
             "  ON r.series_id = m.series_id AND r.date = m.md "
-            f"WHERE {_NUMERIC.replace('value', 'r.value')} "
+            f"{keep_r}"
             "ORDER BY r.series_id"
         ).fetchall()
     return [dict(r) for r in rows]
