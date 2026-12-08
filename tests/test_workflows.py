@@ -1399,6 +1399,16 @@ def test_old_leftovers_of_this_asset_are_pruned_after_a_success_only(tmp_path):
         assert b"old" in [d for _, d in remote.values()], "this call's moved-aside original stays"
 
 
+def test_a_call_never_prunes_its_own_uploads_however_old(tmp_path):
+    # this call's unfinished first upload is hours old by the time it succeeds (each call takes
+    # 4,000 s on the fake clock): it is this call's own and stays
+    env = _fake_release(tmp_path, ["partial", "ok"], remote={"macro_radar.db": b"old"})
+    done = _upload(tmp_path, {**env, "FAKE_CALL_S": "4000"})
+    assert done.returncode == 0, done.stderr
+    assert _count(tmp_path, "delete") == 0
+    assert ("starter", b"new") in _remote(tmp_path).values()
+
+
 def test_pruning_deletes_at_most_twenty_leftovers_a_call(tmp_path):
     env = _fake_release(tmp_path, ["ok"], remote={"macro_radar.db": b"old"})
     for i in range(25):

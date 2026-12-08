@@ -58,8 +58,8 @@
 # upload, or free before this call moved the original aside, means another
 # publisher is at work: the call stops at once and changes nothing more.
 #
-# Nothing this call made or moved is ever deleted: its moved-aside original is
-# the next rollback copy. A release holds at most 1,000 assets and the workflows
+# Nothing this call made or moved is ever deleted (excluded by id and by its
+# upload names): its moved-aside original is the next rollback copy. A release holds at most 1,000 assets and the workflows
 # publish about 25 an hour, so after a success the call deletes, by id from that
 # read, the temporary and moved-aside copies of this asset (<stem>.upload-*<ext>,
 # <stem>.replaced-*<ext>) that no change has touched for GH_RETRY_PRUNE_AGE
@@ -236,15 +236,16 @@ _gh_swap() {  # phase 2: at most five reads and three renames after the move asi
 }
 
 _gh_prune() {  # after a success: delete, by id, leftovers of this asset no change touched for pruneage seconds
-  local now aid aname upd cut=0
+  local now aid aname upd pruned=0
   echo "gh_upload_retry: $name replaced on the release and checked by its digest" >&2
   now=$(_gh_now)
   while IFS=$'\t' read -r aid aname _ _ upd; do
     if [ -z "$aid" ] || [ "$aid" = "$orig" ] || [ "$aid" = "$tid" ] || [ "$aname" = "$name" ]; then continue; fi
+    case "$aname" in "$stem".upload-"$id"-*) continue ;; esac  # this call's own uploads, whatever their age
     case "$aname" in "$stem".upload-*"$ext"|"$stem".replaced-*"$ext") ;; *) continue ;; esac
     case "$upd" in ''|*[!0-9]*) continue ;; esac
-    if [ $((now - upd)) -le "$pruneage" ] || [ "$cut" -ge 20 ]; then continue; fi
-    cut=$((cut + 1))
+    if [ $((now - upd)) -le "$pruneage" ] || [ "$pruned" -ge 20 ]; then continue; fi
+    pruned=$((pruned + 1))
     _gh_call "$calltime" gh api -X DELETE "repos/$repo/releases/assets/$aid" --silent </dev/null \
       || echo "gh_upload_retry: could not delete the old leftover $aname (harmless: no reader uses that name)" >&2
   done <<<"$list"
