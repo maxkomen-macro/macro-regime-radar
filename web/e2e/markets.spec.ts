@@ -64,6 +64,27 @@ interface DailyBar {
   date: string;
   ret_1w: number | null;
 }
+/** GET /api/sectors (the eleven sector ETFs, worker item sector_moves); a server without it answers 404. */
+interface SectorMove {
+  symbol: string;
+  date: string | null;
+  close: number | null;
+  ret_1d: number | null;
+  prev_date: string | null;
+  prev_close: number | null;
+  ret_1w: number | null;
+}
+interface SectorMoves {
+  as_of: string | null;
+  sectors: SectorMove[];
+}
+/** The eleven when the API serves them with a move, else null (the screen falls back to the tape's four). */
+async function servedSectors(page: Page): Promise<SectorMoves | null> {
+  const r = await page.request.get("/api/sectors");
+  if (!r.ok()) return null;
+  const body = (await r.json()) as SectorMoves;
+  return body.as_of && body.sectors.some((x) => x.ret_1d != null) ? body : null;
+}
 interface PricedMetric {
   group: string;
   metric: string;
@@ -191,15 +212,19 @@ test.describe("markets (checklist 05 E.3)", () => {
     const pill = hero(page).locator(".mrr-pill");
     await expect(pill).toHaveCount(1);
     const pillText = await contentText(pill);
-    expect(pillText).toMatch(/^\d of \d sectors up$/);
-    await expect(heatTiles(page)).toHaveCount(4);
+    expect(pillText).toMatch(/^\d+ of \d+ sectors up$/);
+    const eleven = await servedSectors(page);
+    note("sector set", eleven ? "eleven (/api/sectors)" : "four (the tape's market_daily)");
+    await expect(heatTiles(page)).toHaveCount(eleven ? 11 : 4);
     const tileTexts = await heatTiles(page).allInnerTexts();
     const green = tileTexts.map(tileValue).filter((v) => v != null && v.startsWith("+")).length;
     expect(Number(pillText.split(" ")[0]), `pill ${pillText} vs green tiles ${tileTexts.map(tileValue).join(", ")}`).toBe(green);
 
     const h2 = hero(page).locator("h2").first();
     expect(await visibleText(h2)).toMatch(/^(?:US session|Stream unavailable)/);
-    await expect(hero(page)).toContainText("Headline and pill read the one-day moves of the four stored sector ETFs");
+    await expect(hero(page)).toContainText(
+      `Headline and pill read the one-day moves of the ${eleven ? "eleven SPDR" : "four stored"} sector ETFs`,
+    );
 
     const chart = hero(page).locator("svg[role='img']");
     await expect(chart).toHaveCount(1, { timeout: 30_000 });
@@ -437,8 +462,32 @@ test.describe("markets (checklist 05 E.3)", () => {
     });
   });
 
-  test("10. heatmap: four tiles with signed two-decimal values or the dash, and the 1W note wherever ret_1w is served", async ({ page }) => {
+  test("10. heatmap: eleven tiles ranked by /api/sectors' one-day move (or the tape's four), signed two-decimal values or the dash, and the 1W note wherever ret_1w is served", async ({ page }) => {
     await open(page);
+    const eleven = await servedSectors(page);
+    if (eleven) {
+      // Each tile is the served row: best first, nulls last, its value the served ret_1d, its title the two closes.
+      const want = [...eleven.sectors].sort((a, b) =>
+        a.ret_1d == null || b.ret_1d == null
+          ? (a.ret_1d == null ? 1 : 0) - (b.ret_1d == null ? 1 : 0) || a.symbol.localeCompare(b.symbol)
+          : b.ret_1d - a.ret_1d || a.symbol.localeCompare(b.symbol),
+      );
+      await expect(heatTiles(page)).toHaveCount(11);
+      const tiles = heatTiles(page);
+      for (let i = 0; i < want.length; i++) {
+        const row = want[i];
+        const tile = tiles.nth(i);
+        await expect(tile).toHaveAttribute("data-symbol", row.symbol);
+        const t = await tile.innerText();
+        const shown = row.ret_1d == null ? "\u2014" : `${row.ret_1d >= 0 ? "+" : "-"}${Math.abs(row.ret_1d).toFixed(2)}%`;
+        expect(tileValue(t), `${row.symbol} value in "${clean(t)}"`).toBe(shown);
+        if (row.ret_1w != null) expect(t, `${row.symbol} 1W note`).toMatch(/1W [+-]\d+\.\d%/);
+        if (row.ret_1d != null) expect(await tile.getAttribute("title"), row.symbol).toContain(` at the `);
+      }
+      await expect(page.locator("#sector-heatmap")).toContainText("The eleven SPDR sector ETFs, best to worst");
+      await expect(page.locator("#sector-heatmap")).toContainText("tint steps at ±1% and ±2%");
+      return;
+    }
     await expect(heatTiles(page)).toHaveCount(4);
     const bars = (await (await page.request.get("/api/market/daily?symbols=XLF,XLE,XLI,XLK&days=60")).json()) as DailyBar[];
     const texts = await heatTiles(page).allInnerTexts();
