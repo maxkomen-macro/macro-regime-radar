@@ -1,207 +1,354 @@
 # Plan: protection-cost card on Desk › Technicals
 
-Status: **revision 2, proposed, awaiting the owner's approval** (2026-12-07). Nothing here is built. Method name: `pc-v1`. Revision 1 (commit `837a1aa`) had an outside review: REQUEST CHANGES, 2 P0, 9 P1, 3 P2, 1 P3. This revision answers every finding; the table at the end maps each finding to the section that answers it. The review's three owner questions were answered on 2026-12-07 and are folded in (marked **OWNER DECISION**): realized vol on SPY, launch without unverified history, publish the put's bid and ask.
+Status: **revision 3, proposed, awaiting the owner's approval** (2026-12-08). Nothing here is built. Method name: `pc-v1`.
+
+History:
+- Revision 1 (`837a1aa`) had an outside review: REQUEST CHANGES.
+- Revision 2 (`e428635b`) answered it. A re-check returned REQUEST CHANGES again, with new findings 16–26.
+- On 2026-12-07 the owner narrowed v1 (OWNER DECISION 4). v1 serves today's readings only. The percentile, trend, history backfill and the history-equivalence probe move to a later version that ranks the readings v1 stores.
+
+This revision is written to that scope and answers every open finding. The table at the end maps each finding to its answer.
 
 ## Summary
 
-The card "What protection costs right now" is empty because no SPY option data has ever been collected: the daily collector exists on `main` but its switch, `OPTION_SNAPSHOT_ENABLED`, is off (the 2026-12-06 full refresh logged `held ... detail=disabled`). The API answers the card's `vol` block with "needs stored SPY option snapshots and a versioned skew method", and the page prints that reason.
+**Why the card is empty.** No SPY option data has ever been collected. The daily collector exists on `main`, but its switch, `OPTION_SNAPSHOT_ENABLED`, is off; the 2026-12-06 full refresh logged `held ... detail=disabled`. The API answers the card's `vol` block with "needs stored SPY option snapshots and a versioned skew method", and the page prints that reason.
 
-The plan has four parts:
+**What v1 shows** for the newest collected session, each number traced to that session's stored chain and stored inputs:
+- 1-month skew (25-delta put minus call)
+- ATM implied vol at 1, 3 and 6 months
+- 1-month implied vs realized vol
+- one real protective put with its closing bid and ask
 
-1. **Collect.** Turn the existing collector on, so one full SPY chain a session lands in the private archive.
-2. **Derive.** A new refresh step turns each stored chain into a small set of numbers under a named method (`pc-v1`), with every input and every interpolation bracket recorded, in three new database tables keyed by session and method.
-3. **Backfill, only if proven equivalent.** Pull SPY history back to Q4 2023 from EODHD's historical options endpoint, but only if a Phase 0 probe proves that endpoint reconstructs a session's chain the way the daily collector sees it. If it cannot, history is not filled: the card launches with current readings and the percentile accrues (OWNER DECISION 2).
-4. **Serve.** A worker item reads the tables and fills the `/technicals` `vol` block and `GET /vol`; the card's live layout, which is already built, shows it with dated stamps.
+**How it works:**
+1. **Collect.** Turn the existing collector on, so one full SPY chain a session lands in the private archive. The collector gains one addition: it writes its outcome to a small result file the next step reads.
+2. **Calibrate, then freeze.** Before any `pc-v1` row is written, the owner runs a read-only calibration report over the collected sessions. The method's thresholds are frozen from it. Rows are only ever written under frozen values.
+3. **Derive.** A new refresh step turns each stored chain into numbers under `pc-v1`. Every input, input version and interpolation bracket goes into public tables keyed by session and method.
+4. **Serve.** A worker item reads the tables and fills the `/technicals` `vol` block and `GET /vol`. The card's live layout, already built, shows them with dated stamps.
 
-Effort: about 11 to 14 working days of build in two PRs, plus the backfill's elapsed time if it goes ahead. The serving PR touches `TechnicalsPage.tsx`, so it starts after PR 87 merges.
+**Effort:** about 8 to 10 working days of build, in two PRs. Calibration needs at least 10 collected sessions, so collection should be switched on now; it then runs in parallel with the build. PR 87 has merged (`b43c04ba`), so neither PR waits on it.
 
 ## What exists today
 
-| Piece | Where | State on 2026-12-07 |
+| Piece | Where | State on 2026-12-08 |
 | --- | --- | --- |
 | Live card layout | `web/src/screens/desk/technicals/TechnicalsPage.tsx` `VolCard` | Built. Reads `skew_25d_1m_pts`, `skew_pct_2y`, `skew_trend`, `atm_iv_1m`, `realized_20d`, `term.1m/3m/6m`, `source`, `history_from`. Prints the served reason today. |
 | Field shape | `docs/desk/DESK_FRAME3_SPEC.md` §12.13 "Vol" and the `vol` row of §12.7 | Deferred in §12.13; awaiting in §12.7. |
 | Awaiting reason | `api/desk_envelope.py` `VOL_REASON` | Served for `/technicals` `vol` and `GET /vol`. |
-| Daily chain collector | `src/market_data/option_snapshots.py`, step in `refresh-data.yml` (full mode) | Merged dormant 2026-11-05 (`1a433a6`). Writes every SPY contract's EODHD attributes object (gzip JSON lines plus a manifest with session, per-row session histogram, checksum and completeness) to monthly releases in the private archive repository. Its `Store` can list manifests and add assets but has no operation that reads a raw chain back. Switch off. |
-| Option library | `src/desk/options_finder.py`, `src/desk/options_math.py` | The Finder's accepted Tier 1 code: `quote_screen` (standard contract, bid/ask sanity, both sides from the session), `build_curve` (latest stored DGS3MO/DGS2/DGS5 on or before the session), `normalize_dividends` and `schedule` (declared plus projected regular dividends), `calibrate_all` (market forward per expiry from de-Americanized parity with the dividend schedule), `iv_american`, `iv_european`, Black-76. |
-| Realized volatility | `src/analytics/technicals.realized_vol` | Shared: 100 × √252 × sample s.d. (ddof 1) of 21 daily log returns from 22 contiguous closes; null when any close is missing. Used by Overview's VIX tile. |
-| Prototype card | `web/src/screens/desk/prototypes/ProtectionCard.tsx`, `proto-protection.json` | Hidden since 2026-11-16 (`shown: false`). The target design. |
+| Daily chain collector | `src/market_data/option_snapshots.py`; step "Collect private SPY option snapshot (Desk D3)" in `refresh-data.yml` (full mode) | Merged dormant 2026-11-05. Writes every SPY contract's EODHD attributes as gzip JSON lines, sorted (`encode`), with a manifest (session, completeness, checksum), to monthly releases in the private archive. Ends every run with a `Result` (`held`, `already_stored`, `stored`, `stored_partial`, `not_entitled`, `provider_error`, `session_unknown`, `storage_refused`, `storage_failed`, `attempts_exhausted`), prints one line and exits 0. Its `Store` cannot read a chain back. Switch off. |
+| Provider row decoder | `api/providers/market.finder_row` | Maps one EODHD option row to the Finder's row: numbers, EODHD's `volatility` as `implied_vol`, and `bid_session`/`ask_session` from `eod_session(stamp, now)` |
+| Option library | `src/desk/options_finder.py`, `src/desk/options_math.py` | The Finder's accepted Tier 1 code: `quote_screen`, `single_bounds_ok`, `_spread_ok` with `PAIR_SPREAD`, `_informative`, `build_curve`, `normalize_dividends`, `schedule`, `calibrate_all`, `pair_forward_gen`, `iv_american`, `iv_european`, Black-76. Imported, never copied. |
+| Dividend rows | `api/desk_options._dividends` | The Finder's adapter from EODHD rows to `{ex_date, cum_session, amount, period, declared_on}` |
+| Realized volatility | `src/analytics/technicals.realized_vol` | Shared: 100 × √252 × sample s.d. (ddof 1) of 21 daily log returns from 22 contiguous closes |
+| SPY daily closes | `asset_prices` (`symbol='SPY'`), written by the full refresh's "Store allocation price histories" step | Dividend-adjusted closes, refetched whole every full run (adjustments restate), with `provider` |
+| Prototype card | `web/src/screens/desk/prototypes/ProtectionCard.tsx` | Hidden since 2026-11-16 (`shown: false`). The target design. |
 
-EODHD's options add-on serves the current chain at `/mp/unicornbay/options/contracts` and history at `/mp/unicornbay/options/eod` (coverage from Q4 2023; 10 marketplace calls a request; 100,000 calls a rolling 24 hours, shared with the Options lens and the Finder) ([EODHD options guide](https://eodhd.com/financial-academy/stocks-data-analysis-examples/options-data-api-guide), read 2026-12-07). Dividends come from `/div/SPY.US` and raw daily closes from `/eod/SPY.US` (1 call each), both already wrapped in `api/providers/eodhd.py`.
+EODHD's options add-on serves the current chain at `/mp/unicornbay/options/contracts`. Each request costs 10 marketplace calls; the limit is 100,000 calls in a rolling 24 hours, shared with the Options lens and the Finder. The collector already caps itself at 200 requests a run and stops on 429 or 402. v1 adds no marketplace requests. Its derive step makes two ordinary EODHD requests a run, for raw SPY closes and dividends (`EodhdClient.eod` and `.dividends`).
 
 ## Inputs and their provenance
 
-Every input is stored with its provider, its own date and its value, so each number on screen traces to stored rows.
+Every input is stored with its provider, its own date or fetch time, and its value. Each number on screen traces to stored rows, not to a later re-read of a provider.
 
 | Input | Source | Rule | Missing or bad |
 | --- | --- | --- | --- |
-| Option quotes | The session's complete chain in the private archive (collected), or a proven-equivalent backfill asset | Each row passes the Finder's `quote_screen`: standard SPY contract symbol, bid ≥ $0.01, ask ≥ bid, and **both `bid_session` and `ask_session` equal the chain's session** (via `api/providers/market.eod_session`; an unparseable stamp fails). Then a relative spread of at most 10% of mid (`2(ask − bid) ≤ 0.10 (ask + bid)`, the Finder's `PAIR_SPREAD`) and the Finder's `_informative` test. Rejections are counted per reason | A row that fails is dropped and counted; it can never feed a point or the displayed put |
-| Spot | EODHD `/eod/SPY.US` **raw `close`** (not `adjusted_close`) for the chain's session: the share basis of listed strikes and premiums | Fetched by the derive step (1 request a run) and once over the range by the backfill; stored with provider and date | Retryable null: "SPY close for <session> not stored yet" |
-| Treasury curve | Stored FRED DGS3MO, DGS2, DGS5 through the Finder's `build_curve` | The latest observation of each on or before the session (bond-market holidays fall back to the prior day) and **at most 7 calendar days old** (`CURVE_STALE_DAYS`); dates and values stored | Retryable null: "Treasury curve older than 7 days" |
-| Dividends | EODHD `/div/SPY.US`, stored as raw rows in a small public table `spy_dividends` | Knowable on session t: a row counts only if its declaration date is on or before t; rows without a declaration date count only once their ex-date is on or before t. The schedule for t is the Finder's `schedule()`: those declared dividends plus regular projections from the last paid regular dividend. The schedule used per expiry is stored | Retryable null: "SPY dividend history not stored" |
-| Realized closes | **OWNER DECISION 1: SPY on both sides.** Dividend-adjusted SPY closes (EODHD `/eod/SPY.US` `adjusted_close`, stored with provider and date), so an ex-dividend drop is not counted as a move. Overview's VIX tile keeps its S&P 500 series | The shared `realized_vol`, 21 returns ending on the chain's session | Final null for that field: "a close is missing in the 22-session window" |
+| Option quotes | The session's complete chain in the private archive | Read through a new `Store.read(asset)`. It checks the SHA-256 against the manifest (refusing on mismatch), gunzips, splits JSON lines (the inverse of `encode`), and maps each row with `api.providers.market.finder_row(row, now=<derive time>)`. Each row then passes `quote_screen`: standard SPY symbol, bid ≥ $0.01, ask ≥ bid, and both `bid_session` and `ask_session` equal to the chain's session (an unparseable stamp fails). Then the 10% relative spread (`2(ask − bid) ≤ 0.10 (ask + bid)`) and `_informative`. Rejections are counted per reason. | A row that fails is dropped and counted. It can never feed a point or the displayed put. |
+| Spot | EODHD `/eod/SPY.US` raw `close` for the chain's session (the share basis of listed strikes and premiums) | Fetched by the derive step and stored in `option_vol_inputs` with fetch time, provider and date | Retryable: "SPY close for <session> not fetched yet" |
+| Treasury curve | Stored FRED DGS3MO, DGS2, DGS5 through `build_curve` | `build_curve` only warns past 7 days; the derive step refuses: any tenor's observation more than `CURVE_STALE_DAYS` (7) calendar days before the session makes the session retryable. Dates and values stored. | Retryable: "Treasury curve older than 7 days" |
+| Dividends | EODHD `/div/SPY.US`, fetched on **every** derive run and stored as an observation (`spy_dividend_obs`: fetch time, every raw row) | See "Dividend knowability" below | Retryable: "SPY dividends not fetched" |
+| Realized closes | **OWNER DECISION 1:** SPY on both sides, dividend-adjusted closes from `asset_prices` | The 127 closes ending on the chain's session (enough for 21, 63 and 126 returns) are **copied** into `option_vol_closes` with provider, read at the moment of derive. Realized vol is the shared `realized_vol` over those stored values only, so a later restatement of `asset_prices` cannot change a stored reading. | See "Realized vol: delayed vs gap" |
 
-## Collection, derive and catch-up flow
+### Dividend knowability (finding 16)
 
-1. **Collect.** The collector (unchanged) stores the last completed session's full chain. EODHD publishes it after midnight UTC, so the first full refresh of the next morning picks it up.
-2. **Record the collection state.** The derive step reads the collector's run result and the archive inventory and stores, in `option_vol_status`: the newest session attempted, its outcome (`stored`, `partial`, `attempts_exhausted`, `disabled`, `not_configured`, `provider_error`), and the last session with a usable reading. The card uses this to explain any gap (see States).
-3. **Derive.** `python -m src.market_data.option_vol` reads chains through a new `Store.read(asset)` that verifies the asset's SHA-256 against its manifest before use (refusing on mismatch). It handles the newest unprocessed complete session first, then older ones, at most 40 sessions a run. Each session's rows in all three tables are written in **one transaction**: a session is either fully present or absent. A retryable null (missing spot, stale curve, no dividend rows, unreadable asset) writes nothing, so the next run retries; a final null (no bracket, non-monotone deltas, no market forward) is stored with its reason and never retried under this method.
-4. **Publish.** `validate_db.py` checks the tables (ranges, keys, one daily row per session and method, every point's bracket references existing contracts), then the refresh publishes as today, and the API worker rebuilds the `vol` item with each generation.
+1. **One version per distribution.**
+   - A distribution is identified by (ex-date, payment date).
+   - Two rows with the same key and different amounts are an amendment, not two payments.
+   - Rows with different payment dates, or a special beside a regular, are distinct payments.
+   - The cutoff in step 2 is applied **before** normalization, and the derive step hands `normalize_dividends` exactly one row per distribution. So the Finder's (ex, amount, period) key never sees two versions. This avoids the double schedule the review reproduced: $1.00 and $1.10 on one ex-date.
+2. **Which observation is used for session t.** The earliest stored dividend observation fetched after t's close. It is normally that night's derive run, a few hours after the close. A catch-up derive for an older t still uses that earliest post-close observation, never a later one, so a correction published later cannot reach back. If no observation was fetched within one session after t's close, the reading records "dividends observed late (<fetch time>)" in its provenance.
+3. **Declared by the close.** EODHD gives a declaration date but no release time. A declaration dated on session t is therefore treated as unknown on t and effective from the next session. A row counts for t only if its declaration date is strictly before t. A row without a declaration date counts only once its ex-date is on or before t.
+4. **The schedule.** The schedule for t is the Finder's `schedule()`: the admitted declared dividends plus regular projections from the last paid regular dividend. The rows used, the projections and their versions are stored per session.
 
-Throughput: 504 sessions at 40 a run take at least 13 successful full refreshes (about a week at two a day). Download completion, derive completion and card readiness are reported as separate dates.
+Tests:
+- an amendment next to two genuinely distinct payments on one ex-date
+- a declaration dated on the session, which takes effect at the next session
+- a correction observed after the first post-close observation, which is not used
+- a catch-up derive that uses the earliest post-close observation
 
-The workflow step is a new `refresh-data.yml` step after the collector, full mode only, `continue-on-error`, 10-minute timeout, with `EODHD_OPTIONS_TOKEN`, `OPTION_SNAPSHOT_REPO` and `OPTION_SNAPSHOT_GH_TOKEN`. `tests/test_option_snapshots.py::test_the_three_secrets_appear_only_in_that_step` pins those secrets to the collector step today; PR 1 changes it to name exactly two steps (collector and derive) and to keep every other step free of them. Both are workflow changes for the owner's approval.
+### Realized vol: delayed vs gap (finding 20)
 
-## Backfill: only if proven equivalent
+Realized fields live in their own row, `option_vol_realized`, written once per session and method, separately from the surface rows.
 
-**Phase 0 probe** (the owner runs it; counts and contract IDs only, no prices printed). It must establish, on at least 5 sessions that overlap collected chains (so collection must run for a week first) and 5 older sessions:
+- **Not stored yet (retryable).** The chain session's own close is not yet in `asset_prices`. The card shows "realized vol for <session> not stored yet". The next run retries.
+- **Confirmed gap (final, stored with its reason).** A close inside the window is missing, an NYSE session per the Desk's XNYS calendar, while a later close is stored. The windows that need that close are null with "a close is missing on <date>". The others are stored.
 
-1. **Row identity and dating.** Which field of a historical record names the observation session (the JSON:API `id` or a date field), and how it relates to `tradetime`, `bid_date` and `ask_date`. The backfill preserves the wrapper `id`, which the collector discards today.
-2. **Quoted but untraded contracts.** Whether a contract with a two-sided quote but no trade on the session is returned; a `tradetime` filter can omit it.
-3. **Equivalence on overlap sessions.** For the same session from both endpoints: the same contract set within the method's expiry and strike neighbourhoods, the same bid/ask and their sessions, the same eligible brackets, and derived outputs within 0.25 vol points.
+Replay test: derive a session, change the `asset_prices` history (a restated adjustment), and derive the stored session's realized fields again from `option_vol_closes`. The result is identical.
 
-If any of the three fails, the backfill does not run, and history accrues from collection only. **OWNER DECISION 2:** the card then launches with current readings, and the percentile shows the date it becomes available ("Percentile from <date>: needs 378 of the last 504 sessions; has n"), the date being the session on which n would reach 378 if every session from now on is eligible. No vendor-method history is used under `pc-v1`.
+## Collection, derive and status flow (finding 21)
 
-**If it runs.** For each session:
+1. **Collect.** The collector gains `--result-file PATH`. It writes its existing `Result` as one bounded JSON object: state, expected session, observed session, detail, requests, and `complete`, without prices or names. It still exits 0. The workflow passes `$RUNNER_TEMP/option_snapshot_result.json` to the collector and the derive step.
+2. **Record status.** The derive step first writes one `option_vol_status` row in its own transaction, whatever happens next. The row holds:
+   - run time
+   - expected session (`api.calendar.last_completed_session` at run time)
+   - the collector's state and detail, or `no_result` when the file is missing (a timeout or crash)
+   - then, per session it touched, the derive outcome: `derived`, `retry` with its reason, `final` with its reason, or `derive_error`
 
-1. Discover the expiries listed on that session (not by projecting today's calendar), then request expiry by expiry, type by type, partitioned by strike so no query reaches EODHD's 10,000-row offset cap; verify each partition's terminal page and de-duplicate by `id`.
-2. Start from a strike neighbourhood around spot and **widen** strikes and expiries until each `pc-v1` point (ATM, 25-delta put, 25-delta call at 30, 91 and 182 days, and the protection put) has a valid bracket after screening, or a documented limit is reached (strikes 50% to 150% of spot; expiries 7 to 250 days).
-3. Archive the rows as `SPY-options-bf-<session>-aNN` assets with a manifest recording the queries, partitions, terminal-page evidence and coverage. The `Store` learns this asset pattern; backfill assets never overwrite or mix with collected chains.
+   `held` with detail `disabled`, `no_options_token` or `no_private_store`, `already_stored`, `stored_partial` followed by a retryable derive failure, and `no_result` are all distinct, tested outcomes.
+3. **Derive.** `python -m src.market_data.option_vol` derives the complete archived sessions that have no `pc-v1` daily row:
+   - Newest first, at most 10 a run.
+   - Each session's surface rows are written in **one transaction**, so a session is either fully present or absent.
+   - A retryable null writes no surface rows, so the next run retries. Retryable nulls: missing spot, stale curve, no dividend observation, or an unreadable or mismatched asset.
+   - A final null is stored with its reason and never retried under this method. Final nulls: no bracket, an ambiguous crossing, no market forward, or pair forwards that disagree.
+4. **Publish.** `validate_db.py` checks the tables:
+   - value ranges
+   - keys, with one daily row per session and method
+   - every point's bracket refers to stored contracts
+   - every reading refers to its input rows
 
-A later method may need data a backfill never fetched; any method cutover is gated on a check that the archive covers that method's inputs for the sessions it restates.
+   They are advisory: a failure warns and never blocks the publish. The API worker rebuilds the `vol` item with each generation.
 
-**Quota.** Phase 0 measures requests and runtime per usable session before any estimate is trusted (rev 1's 9,000 requests is a guess). The backfill keeps its own request counter in its progress manifest across restarts, stops for the day at 2,500 requests (25,000 calls, a quarter of the window) so the collector's at most 200 requests and the Finder keep headroom, stops on 429 or 402, and commits progress per session.
+**Workflow change** (the owner approves it):
+- `refresh-data.yml` gets a new full-mode step after the collector and after "Store allocation price histories". It is `continue-on-error`, with a 10-minute timeout, and its env carries `EODHD_OPTIONS_TOKEN`, `OPTION_SNAPSHOT_REPO` and `OPTION_SNAPSHOT_GH_TOKEN`. The collector step gains the result-file argument.
+- The derive module reads the token only through `option_snapshots.options_token()` and builds its archive through `option_snapshots.store_from_env()`. So `test_no_other_module_reads_the_collector_token` (the only module naming `EODHD_OPTIONS_TOKEN` stays `option_snapshots.py`) passes unchanged.
+- `test_the_three_secrets_appear_only_in_that_step` changes to name exactly two steps, the collector and the derive, and keeps every other step free of the three secrets.
 
 ## Method pc-v1: the exact math
 
-Calendar days count from the chain's session to expiry; τ = days / 365 (ACT/365). Expiries under 7 days are never used.
+Calendar days count from the chain's session to expiry; τ = days / 365 (ACT/365). Expiries under 7 days are never used. Thresholds marked **[frozen at calibration]** are frozen by the owner from the calibration report before any `pc-v1` row is written (see Calibration). The value given is the proposal.
 
 **Step 1, screen quotes** as in Inputs.
 
-**Step 2, forward per expiry** with the Finder's `calibrate_all`: the dividend schedule and curve above, de-Americanized put-call parity on up to 3 strikes nearest the dividend-adjusted forward (`PAIRS_PER_EXPIRY`), each pair's legs screened. `pc-v1` accepts an expiry's forward only when the carry source is `market`, **at least 2 pairs solved**, and the pair forwards' range is at most 0.05% of spot. Otherwise the expiry is a final null with the reason ("fewer than 2 parity pairs", "parity forwards disagree by more than 5 bp", "solver outside its validated domain"). The residual yield the Finder reports is stored.
+**Step 2, forward per expiry (finding 17).**
+- Run `calibrate_all` with the stored dividend schedule and curve. It uses de-Americanized put-call parity on up to 3 strikes nearest the dividend-adjusted forward (`PAIRS_PER_EXPIRY`), each pair's legs screened. It returns the median forward, the pair count and each solved pair's (strike, common sigma), but not the individual pair forwards.
+- So `pc-v1` re-solves each solved pair:
+  - Same strike, the same screened legs (the first call and put at that strike after `single_bounds_ok`, `_spread_ok(PAIR_SPREAD)` and `_informative`, in the chain's stored order), same inputs, through `pair_forward_gen` and `options_math.drive`.
+  - The re-solved sigma must equal `calibrate_all`'s within 1e-12. Otherwise the expiry is a final null "pair re-solve mismatch".
+  - Each pair's strike, leg contract IDs, forward and sigma are stored in `option_vol_pair`.
+- The Finder's code is imported and not changed.
+- The expiry's forward is accepted only if all three hold:
+  - the carry source is `market`
+  - at least 2 pairs solved
+  - (max pair forward − min pair forward) ≤ **0.0005 × spot** [frozen at calibration]
+- Otherwise it is a final null with its reason: "fewer than 2 parity pairs", "parity forwards disagree by X bp", or "solver outside its validated domain".
+- Tests: ranges just below, exactly at (accepted) and just above the limit.
 
-**Step 3, implied vol per contract.** Out-of-the-money contracts only: puts with K < F, calls with K ≥ F. Each mid is inverted with `iv_american` on the dividend-exact lattice, or `iv_european` where the library proves early exercise cannot matter; a solver failure drops that contract with its reason. Delta is the **undiscounted forward Black-76 delta** at that vol (not the Finder's carry-adjusted `european_delta`):
+**Step 3, implied vol per contract.**
+- Out-of-the-money contracts only: puts with K < F, calls with K ≥ F.
+- Each mid is inverted with `iv_american` on the dividend-exact lattice, or with `iv_european` where the library proves early exercise cannot matter.
+- A solver failure drops that contract with its reason.
+- Delta is the undiscounted forward Black-76 delta at that vol:
 
     d1 = (ln(F/K) + σ²τ/2) / (σ√τ),   Δcall = N(d1),   Δput = N(d1) − 1
 
-**Step 4, points on each expiry.**
-
-- **25-delta put / call.** Order the expiry's surviving OTM puts (calls) by strike. Deltas must be strictly monotone in strike across the bracket and its neighbours; otherwise the point is a final null ("non-monotone deltas"). A contract whose delta equals the target within 1e-9 is used directly. Else take the adjacent pair whose deltas straddle −0.25 (+0.25) and interpolate vol linearly in delta. The two strikes may be at most 2% of F apart.
-- **ATM.** A strike equal to F within 1e-9 × F is used directly. Else the nearest surviving put below F and call at or above F, at most 1% of F apart, interpolated linearly in ln(K/F) at 0.
+**Step 4, points on each expiry (findings 14, 25).**
+- **25-delta put / call.**
+  - Order the expiry's surviving OTM puts (calls) by strike.
+  - A crossing is a contract whose delta equals the target within 1e-9, or an adjacent pair whose deltas straddle −0.25 (+0.25).
+  - There must be **exactly one** crossing; otherwise the point is a final null, "ambiguous 25-delta crossing (n)" or "no 25-delta crossing".
+  - The crossing pair's two strikes may be at most **2% of F** apart [frozen at calibration].
+  - Vol is interpolated linearly in delta between them.
+- **ATM.** A strike equal to F within 1e-9 × F is used directly. Otherwise use the nearest surviving put below F and call at or above F, at most **1% of F** apart [frozen at calibration], interpolated linearly in ln(K/F) at 0.
 - No point is extrapolated. A missing bracket is a final null with its reason.
 
-**Step 5, constant maturity** at T* = 30, 91 and 182 days. An expiry exactly on T* with the point is used alone. Else the nearest expiry on each side with the point, each within ±15 days of T* for 30, ±30 for 91 and ±60 for 182, and total variance w = σ²τ interpolated linearly in τ:
+**Step 5, constant maturity** at T* = 30, 91 and 182 days.
+- An expiry exactly on T* with the point is used alone.
+- Otherwise take the nearest expiry on each side that has the point, each within ±15 days of T* for 30, ±30 for 91 and ±60 for 182 [frozen at calibration], and interpolate total variance w = σ²τ linearly in τ:
 
     w* = w1 + (w2 − w1)(τ* − τ1)/(τ2 − τ1),   σ* = √(w*/τ*)
 
-If w2 < w1 (decreasing total variance), the tenor point is a final null with a "calendar arbitrage" diagnostic. Every point stores its bracket expiries, contracts, strikes, deltas, vols and weights.
+- If w2 < w1 − 1e-6, the tenor point is a final null: "decreasing interpolated total variance". These are mids from two interpolations, so this is a data-quality stop, not a claim of executable calendar arbitrage.
+- Every point stores its bracket expiries, contracts, strikes, deltas, vols and weights.
 
-**Skew sign.** Skew = 25-delta put vol − 25-delta call vol, in vol points: positive when puts are richer, the usual state of equity index options.
+**Skew sign.** Skew = 25-delta put vol − 25-delta call vol, in vol points. It is positive when puts are richer, the usual state of equity index options.
 
-**The protection put.** Eligible: expiry 23 to 37 calendar days out, |Δ| between 0.20 and 0.30, passing the screen and the 10% spread. Choose the expiry nearest 30 days (tie: the later), then the delta nearest −0.25 (tie: the tighter relative spread, then the lower contract ID). It is a real quote at the session's close, so it traces to one stored row. **OWNER DECISION 3: publish the actual quote.** Stored and shown: contract, expiry and days, strike, delta, vol, the closing **bid and ask** (original quote values), the spread width in dollars and as % of mid, the mid, and the mid as % of spot. None eligible: "not available: no 23–37-day put between 20 and 30 delta with a tight quote."
+**The protection put.**
+- **Eligible:**
+  - expiry 23 to 37 calendar days out
+  - its expiry's forward accepted in step 2
+  - |Δ| between 0.20 and 0.30
+  - passing the screen and the 10% spread
+- **Choice:** the expiry nearest 30 days (tie: the later), then the delta nearest −0.25 (tie: the tighter relative spread, then the lower contract ID).
+- It comes from the whole archived chain, so the eligible universe is the full chain.
+- **OWNER DECISION 3:** stored and shown:
+  - contract, expiry and days, strike
+  - delta and vol
+  - the closing bid and ask, as quoted
+  - the spread in dollars and as % of mid
+  - the mid, and the mid as % of spot
+- None eligible: "not available: no 23–37-day put between 20 and 30 delta with a tight quote."
 
-## The card's numbers
+## The card's numbers (v1)
 
-Vols are annualized percentage points throughout the `vol` block (the existing `/technicals.realized_vol.value` stays a fraction; the block says so in its `units` field).
+Vols are annualized percentage points throughout the `vol` block. The existing `/technicals.realized_vol.value` stays a fraction, and the block says so in its `units` field. The card shows **one session**: the newest session with a stored `pc-v1` daily row. A field withheld or null for that session says so; it never falls back to an older session's value.
 
 | Card label | Field | Definition (pc-v1) |
 | --- | --- | --- |
 | Puts vs calls · 1 month out | `skew_25d_1m_pts`, `iv_25d_put_1m`, `iv_25d_call_1m` | 30-calendar-day 25-delta put vol minus call vol |
-| What protection costs | `protection` | The put above |
-| What options expect vs what happened | `atm_iv_1m` vs `realized_21d` | Labelled "SPY 30-calendar-day ATM implied vol" against "SPY trailing 21-session realized vol (dividend-adjusted closes)", both annualized. This can differ from Overview's S&P 500 realized figure, and the card's source line says so. `realized_20d` stays as an alias of `realized_21d` for the current card; the UI's "last 20 days delivered" becomes "the last 21 sessions' realized vol" |
-| 1 month · 3 months · 6 months | `term.1m/3m/6m`, `realized.3m/6m` | ATM vol at 30, 91 and 182 days, each tenor rendered on its own (one null tenor never hides the others); realized over 63 and 126 returns under Advanced |
-| Skew · where it sits | `skew_pct_2y`, `skew_pct_n`, `history_from` | Window: the 504 NYSE sessions ending on the chain's session, inclusive. Eligible: same method, skew not null, cross-check not flagged. Percentile = eligible values ≤ today's ÷ eligible count n, today included. Served with "n of 504" only when n ≥ 378; otherwise "Needs 378 of the last 504 sessions; has n." |
-| (sentence under skew) | `skew_trend`, `skew_chg_21` | Today's skew minus the eligible value exactly 21 NYSE sessions earlier; null if either is absent. Above +1.0 "rising", below −1.0 "falling", otherwise (±1.0 included) "steady" |
-| Advanced | `skew_series`, `provenance` | The two-year daily line with gaps left as gaps; the chain session, asset, method, input dates, counts of rejected rows by reason |
+| What protection costs | `protection` | The put above, with its quote |
+| What options expect vs what happened | `atm_iv_1m` vs `realized_21d` | "SPY 30-calendar-day ATM implied vol" against "SPY trailing 21-session realized vol (dividend-adjusted closes)", both annualized. The source line says this can differ from Overview's S&P 500 figure. `realized_20d` stays as an alias of `realized_21d` for the current card. The UI's "the last 20 days delivered" becomes "the last 21 sessions' realized vol". |
+| 1 month · 3 months · 6 months | `term.1m/3m/6m`, `realized.3m/6m` | ATM vol at 30, 91 and 182 days, each tenor rendered on its own (one null tenor never hides the others). Realized over 63 and 126 returns under Advanced. |
+| Advanced | `provenance` | Chain session, asset and SHA-256, method, input dates and versions, cross-check results per tenor, rejected rows by reason |
 
-All fields are additive; none is renamed. `/vol` and the S&P `/technicals` block read the same generation-pinned worker result.
+**Not in v1 (OWNER DECISION 4):** `skew_pct_2y`, `skew_pct_n`, `skew_trend`, `skew_chg_21`, `skew_series` and `history_from` are served as null with the reason `"history not served in pc-v1"`. The card omits the "where it sits" line and the trend sentence. All fields are additive; none is renamed. `/vol` and the S&P `/technicals` block read the same generation-pinned worker result.
 
-## Cross-check against EODHD's own IV
+## Cross-check against EODHD's own IV (finding 19)
 
-EODHD sends an IV per contract. Same session, same contracts: the contracts in the 30-day ATM and 25-delta brackets (up to 8). Units normalized (Phase 0 confirms EODHD's unit), absolute differences, median. Status: **passed** (median ≤ 3 vol points, at least 4 contracts compared), **flagged** (above 3), **unavailable** (fewer than 4). A flagged session keeps its protection put (a raw quote), withholds its surface-derived fields (skew, ATM, term) with the reason "our surface and EODHD's disagree by X points", and is excluded from the percentile history. The 3-point threshold is provisional: the acceptance run calibrates it before PR 2 opens, and the owner confirms the value.
+EODHD sends an IV per contract (`implied_vol` after `finder_row`; its unit is confirmed by calibration). The check runs **per tenor**:
+
+1. **Population.** All unique contract IDs contributing to that tenor's ATM, 25-delta put and 25-delta call points, across both bracket expiries. That is up to 12 contracts, and as few as 3 on exact hits. Contracts without an EODHD IV are counted and left out.
+2. **Sample minimum first.** Fewer than 4 compared contracts → **unavailable**. The tenor's values are shown, labelled "not cross-checked (n contracts)".
+3. Otherwise compute the median absolute difference in vol points:
+   - **Passed:** median ≤ **3** [frozen at calibration].
+   - **Flagged:** above it. Only that tenor's fields are withheld, with "our surface and EODHD's disagree by X points at <tenor>".
+     - A flagged 30-day tenor withholds skew, both 25-delta wings, ATM 1m and the implied-vs-realized line.
+     - A flagged 91- or 182-day tenor withholds only that term point.
+
+**The put** never loses its quote fields: contract, expiry, strike, bid, ask and spread are stored market values. Its delta and vol are our calculation, always labelled "calculated". When that put's own EODHD IV differs from ours by more than the threshold, they carry "differs from EODHD's by X points" and stay shown (OWNER DECISION 3).
+
+Every tenor's status, population, count and median are stored. v2 decides how flagged sessions enter any ranking.
 
 ## Empty, partial and stale states
 
-Freshness is computed when the route answers, against the current last completed NYSE session (`api/calendar`), so a frozen database ages on screen even when the worker's generation is unchanged.
+Freshness is computed when the route answers: the newest daily row's session against `api.calendar.last_completed_session(now)`. So a frozen database ages on screen even when the worker's generation is unchanged. The "why" comes from the newest `option_vol_status` rows.
 
 | Situation | What the viewer sees |
 | --- | --- |
-| Collection disabled, nothing stored | "SPY option collection is switched off." |
-| Collector not configured | "SPY option collection is not configured." |
-| Enabled, first chain not yet derived | "Collecting SPY option snapshots; the first reading follows the next full refresh." |
-| Newest usable reading is the last completed session | All values, stamped "SPY chain, close of <session>" |
-| Newest usable reading 1 to 3 sessions old | All values labelled historical: "as of <session> close", plus why, from `option_vol_status`: "the <date> chain was partial", "collection stopped after 4 attempts", "the <date> reading was withheld by the cross-check" |
+| Collector `held disabled`, no reading stored | "SPY option collection is switched off." |
+| Collector `held no_options_token` / `no_private_store`, no reading | "SPY option collection is not configured." |
+| Collecting, no reading derived yet | "Collecting SPY option snapshots; the first reading follows the next full refresh." |
+| Newest reading is the last completed session | All values, stamped "SPY chain, close of <session>" |
+| Newest reading 1 to 3 sessions old | All values, labelled "as of <session> close", plus why. Examples: "collection is switched off" (disabled after an older reading), "the <date> chain was partial", "collection stopped after 4 attempts", "the <date> reading is waiting on <input>", "the refresh did not report" (`no_result`) |
 | More than 3 sessions old | Values withheld: "The SPY chain has not updated since <session>", with the same why |
-| A field is a final null for that session | That stat alone reads "not available" with its reason; the others show |
-| Percentile below its floor | As in the table above |
+| A field is a final null, or withheld by the cross-check, for that session | That stat alone reads "not available" or "withheld" with its reason; the others show |
 
-The card stays for the S&P 500 only; a stock's Technicals page keeps its "not available for this instrument" state.
+The card stays for the S&P 500 only. A stock's Technicals page keeps its "not available for this instrument" state.
 
 ## Storage and lineage
 
-Raw chains stay in the private archive (about 10,000 rows a session would roughly double the public 30 MB database within a year). Public tables:
+Raw chains stay in the private archive: about 10,000 rows a session would roughly double the public 30 MB database within a year. Public tables:
 
 | Table | Key | Holds |
 | --- | --- | --- |
-| `option_vol_daily` | session, method | spot (value, provider, date), curve points used, dividend schedule reference, realized windows and their closes' dates, the card fields, the protection put, cross-check status and numbers, source (`eodhd-contracts` or `eodhd-eod-backfill`), asset name and SHA-256, rejected-row counts by reason, `computed_at` |
+| `option_vol_daily` | session, method | asset name and SHA-256, input row references (spot fetch, curve dates, dividend observation id, closes snapshot), the protection put, cross-check per tenor, rejected-row counts, `computed_at` |
 | `option_vol_expiry` | session, method, expiry | days, rate, discount factor, forward, pairs solved, pair-forward range, residual yield, dividends owed, quotes kept |
-| `option_vol_point` | session, method, tenor or expiry, point | value or null, null reason, final or retryable, bracket expiries, contracts, strikes, deltas, vols, weights |
-| `option_vol_status` | run | newest session attempted, outcome, last usable session |
-| `spy_dividends` | ex-date, amount | EODHD's raw dividend rows with declaration, record and pay dates |
+| `option_vol_pair` | session, method, expiry, strike | leg contract IDs, mids, pair forward, sigma |
+| `option_vol_point` | session, method, tenor or expiry, point | value or null, reason, final or retryable, bracket expiries, contracts, strikes, deltas, vols, weights |
+| `option_vol_realized` | session, method | 21/63/126-return realized vols or nulls with reasons |
+| `option_vol_closes` | session, method, close date | the adjusted close used, provider |
+| `option_vol_inputs` | session, input | spot raw close and the curve observations used, with fetch time and provider |
+| `spy_dividend_obs` | observation id, row | every raw `/div` row of each fetch, with fetch time |
+| `option_vol_status` | run | as in the status flow |
 
-A method change gets a new method name; rows are never edited in place. The API reads one method, named in code.
+Rows are never edited in place. A method change gets a new method name. The API reads one method, named in code. The daily rows hold observations only, never ranks, counts or trends, so later history can never make a stored row wrong (finding 22). v2 builds its percentile and trend in the worker from these rows.
+
+## Calibration and freezing (findings 17, 22, 25)
+
+`scripts/option_vol_calibrate.py` is read-only: it writes no table. The owner runs it on the PR 1 branch against the archive; it needs the archive credentials, which only the owner and the workflow hold. It needs at least 10 complete collected sessions. It prints counts and distributions only, no prices:
+
+- pair-forward range, in bp of spot, by tenor bucket and relative spread
+- the rejection rate at 3, 5 and 10 bp
+- 25-delta and ATM point coverage by tenor at the proposed gap limits and at ×0.5 and ×2
+- tenor windows hit or missed
+- ambiguous-crossing and decreasing-variance counts
+- EODHD's IV unit
+- the cross-check median distribution per tenor
+- protection-put availability
+
+The owner freezes the bracketed values from that report in PR 1's last commit, `PC_V1` in one constant block. Until those values are frozen, `option_vol` writes nothing (status `derive_error: pc-v1 not frozen`). Every `pc-v1` row is therefore written under one definition. Changing a value later means a new method name.
 
 ## Tests and verification
 
 Committed test data is invented (`.claude/rules/test-data.md`). Real-session evidence goes to the project's private files, with summary statistics in the PR.
 
-**Independent pricing check (`tests/test_option_vol.py`).** A synthetic chain priced by an independent American pricer (QuantLib, already used by the options bench tests) with a discrete dividend 1 day and 20 days ahead, a known sloped smile and separate put and call term structures. Tolerances fixed before any run: forward within 1e-4 × spot, each wing and ATM within 0.10 vol points, skew sign right, variance interpolation exact to 1e-9, protection put ID exact. A second chain with no dividend input, and one with the schedule dropped, must show the difference the dividend makes (rev 1's review reproduced 99.8277 vs 99.7855).
+**Independent pricing check (`tests/test_option_vol.py`).**
+- A synthetic chain priced by an independent American pricer (QuantLib, already used by the options bench tests).
+- It has a discrete dividend 1 day and 20 days ahead, a known sloped smile, and separate put and call term structures.
+- Tolerances are fixed before any run:
+  - forward within 1e-4 × spot
+  - each wing and ATM within 0.10 vol points
+  - skew sign right
+  - variance interpolation exact to 1e-9
+  - protection put ID exact
+- Comparison chains with no dividend input, and with the schedule dropped, must show the difference the dividend makes.
 
-**Edges.** Mixed-date chain, a stale ask on one contract, an unparseable stamp, an early-close session; exact strike and delta hits; non-monotone deltas; widely separated brackets at each gap limit; decreasing total variance; a missing wing; 377 vs 378 eligible sessions; a missing 21st-prior session; exactly ±1.0 trend; a richer-puts chain giving positive skew; atomic write (a failure mid-session leaves nothing); retryable vs final nulls; determinism of every numeric column on two runs (`computed_at` excluded).
+**Edges.**
+- Quotes: a mixed-date chain, a stale ask on one contract, an unparseable stamp, an early-close session.
+- Points: exact strike and delta hits; two separate 25-delta crossings (ambiguous); widely separated brackets just inside and outside each gap limit; decreasing total variance at the 1e-6 boundary; a missing wing.
+- Forwards: pair-forward ranges below, at and above the limit; pair re-solve agreement.
+- Cross-check: per-tenor withholding, n = 3 unavailable vs n = 4 checked.
+- Positive skew from a richer-puts chain.
+- The put's eligibility when its expiry's forward fails.
+- Dividends: every case in "Dividend knowability".
+- Realized: the cases in "delayed vs gap", plus the replay.
+- Writes: atomic (a failure mid-session leaves nothing); retryable vs final nulls; deterministic numeric columns on two runs (`computed_at` excluded); refusal to write before freeze.
 
-**Pipeline.** Derive against a fake archive: checksum refusal, both asset patterns, newest-first ordering, the 40 cap, status outcomes, one count line with no prices, exit 0 on every end. Backfill against a fake endpoint: partition splitting before the offset cap, terminal-page checks, `id` de-duplication, widening until brackets exist, the daily cap and restart.
+**Stress and missing data (finding 24).** Synthetic chains with stressed vols (ATM 45%, steep skew) and with a missing 25-delta call wing run end to end through derive, worker and both routes. That is enough for launch. The first real stressed session (VIX close above 30) and the first real missing-wing session are recomputed and hand-checked when they first occur after launch, as a tracked follow-up, not a launch gate.
 
-**API and web.** Every state above on both routes, including a frozen database across a session close; §12.7 and §12.13 both updated; `tests/desk_contract.py`, `web/src/data/schema.ts`, `types.ts`, fixtures (invented values), the e2e Desk spec, Build Notes, `scope.ts`, the README line; the prototype leaves `prototypes/` and the registry together.
+**Pipeline.**
+- The derive step runs against a fake archive and fake result files: checksum refusal, newest-first order, the 10 cap, every collector and derive outcome above, one count line with no prices, and exit 0 on every end.
+- The collector's `--result-file`: written on every `Result` path, bounded size, no secrets or prices.
 
-**Real-data acceptance before PR 2 opens.** At least 10 collected sessions, the live/backfill overlap sessions (if backfilled), one stressed session (a day the VIX closed above 30) and one session with a missing wing: every point recomputed from archived rows by an independent script, the cross-check distribution used to set its threshold, and one session hand-checked end to end. VIX is shown as context only, with no pass/fail bound (it is an SPX variance strip, not SPY ATM vol).
+**API and web.**
+- Every state above on both routes, including a frozen database across a session close and a disabled collector after an older reading.
+- §12.7 and §12.13 updated, plus `tests/desk_contract.py`, `web/src/data/schema.ts`, `types.ts`, fixtures (invented values), the e2e Desk spec, Build Notes, `scope.ts` and the README line.
+- The prototype leaves `prototypes/` and the registry together.
+
+**Real-data acceptance before PR 2 opens.**
+- The 10 or more calibration sessions.
+- Every point recomputed from the archived rows by an independent script (its own parity, inversion and interpolation, not `option_vol`).
+- One session hand-checked end to end.
+- VIX is shown as context only, with no pass/fail bound: it is an SPX variance strip, not SPY ATM vol.
 
 ## Owner decisions
 
 | # | Decision | Status |
 | --- | --- | --- |
-| Approval | The plan, its method and thresholds | Open |
-| 1 | Realized series | **Decided 2026-12-07:** SPY on both sides, dividend-adjusted closes (in the stored data SPY and ^GSPC realized differed by over 1 point in 33 of 798 windows since Q4 2023, by the review's count) |
-| 2 | If Phase 0 cannot prove historical equivalence | **Decided 2026-12-07:** launch with current readings, the percentile accrues and shows when it becomes available; no vendor-method history |
-| 3 | Publish the protection put's bid and ask | **Decided 2026-12-07:** publish bid, ask, strike, expiry, delta and spread width |
-| Then | `OPTION_SNAPSHOT_ENABLED` to `true`; the derive step and credential-test change; the backfill run; merges; the Render deploy after a full refresh has written the tables | Each separately |
+| Approval | The plan and its method | Open |
+| 1 | Realized series | **Decided 2026-12-07:** SPY on both sides, dividend-adjusted closes |
+| 2 | Unverified history | **Superseded by 4:** v1 uses no history; collected readings accrue for v2 |
+| 3 | Publish the protection put's bid and ask | **Decided 2026-12-07:** bid, ask, strike, expiry, delta and spread width |
+| 4 | Scope | **Decided 2026-12-07:** v1 = today's readings only. Percentile, trend, backfill and history probe go to a later version built from v1's stored readings. |
+| Freeze | The bracketed thresholds, from the calibration report | Before PR 1 merges |
+| Then, each separately | `OPTION_SNAPSHOT_ENABLED` to `true` (recommended now); the workflow step and credential-test change; merges; the Render deploy after a full refresh has written the tables | |
 
 ## Effort, sequencing and risks
 
-| Phase | Work | Effort | Gate |
+| Step | Work | Effort | Gate |
 | --- | --- | --- | --- |
-| 0. Probe | Probe script; collect a week of chains first for the overlap sessions | 1 day of work, 1 to 2 weeks elapsed | Equivalence proven; otherwise launch without backfill (owner decision 2) |
-| 1. PR 1, data | Inputs, method, five tables, archive reader, derive step, status, backfill script, validation, tests | 6 to 8 days | Review, workflow approval, merge |
-| 2. Backfill and catch-up | Only if proven | Measured in Phase 0 | 378 eligible sessions for the percentile (the card itself launches before) |
-| 3. PR 2, serving | Worker item, both routes, contract and spec, card, docs, acceptance | 4 to 5 days | Acceptance, review, merge, Render deploy |
+| Now | Owner switches collection on | minutes | Owner |
+| PR 1, data | Collector result file, inputs, method, tables, `Store.read`, derive step, status, validation, calibration script, tests | 5 to 6 days | Calibration run on ≥ 10 sessions, freeze, review, workflow approval, merge |
+| PR 2, serving | Worker item, both routes, contract and spec, card, docs, acceptance | 3 to 4 days | Acceptance, review, merge, Render deploy |
 
-Risks: sparse 6-month quotes leave that tenor null on some days (shown as not available); the lattice cost of up to 40 sessions a run is measured in PR 1 against the 10-minute step timeout, and the cap lowered if needed; quota contention pauses the backfill, never the collector.
+**Risks:**
+- **Sparse 6-month quotes** leave that tenor null on some days (shown as not available).
+- **Lattice cost:** a 10-session catch-up run is measured in PR 1 against the 10-minute step timeout, and the cap is lowered if needed.
+- **`api/calendar`'s holiday table runs through 2027.** `eod_session`, the collector's session check and the answer-time staleness count all stop naming sessions on 2028-01-01 unless it is extended. That is a repo-wide follow-up, not this card's; v2's availability date needs the same extension.
 
 ## Review findings and where they are answered
 
 | Finding | Answered in |
 | --- | --- |
-| 01 P0 mixed-date quotes | Inputs (option quotes), Tests (edges) |
-| 02 P0 dividends and forward | Inputs (dividends), Method step 2, Tests (independent pricing check) |
-| 03 P1 historical dating | Backfill, Phase 0 |
-| 04 P1 backfill universe | Backfill, "If it runs" |
-| 05 P1 spot, curve, provenance | Inputs (spot, curve), Storage |
-| 06 P1 protection put, spreads | Method (protection put), Inputs (spread) |
-| 07 P1 IV cross-check | Cross-check |
-| 08 P1 states | States, Collection flow step 2 |
-| 09 P1 reader, lineage, retries | Collection flow step 3, Storage |
-| 10 P1 implied vs realized | Inputs (realized), Card numbers |
-| 11 P1 acceptance | Tests |
-| 12 P2 percentile, trend, fallback | Card numbers, Backfill |
-| 13 P2 quota, throughput, workflow | Backfill (quota), Collection flow |
-| 14 P2 interpolation, spec | Method steps 4 and 5, Tests (API and web) |
-| 15 P3 conventions | Method step 3 (delta), skew sign, Card numbers (same pinned result) |
+| 01 mixed-date quotes | Inputs (option quotes), Tests (edges) |
+| 02 dividends and forward | Dividend knowability, Method step 2 |
+| 03 historical dating | Out of scope (decision 4) |
+| 04 backfill universe | Out of scope (decision 4) |
+| 05 spot, curve | Inputs (spot; curve refusal is the derive step's) |
+| 06 protection put | Method (protection put) |
+| 07 cross-check | Cross-check |
+| 08 states | States, Status flow |
+| 09 reader, lineage | Inputs, Storage |
+| 10 implied vs realized | Inputs, Card numbers |
+| 11 acceptance | Tests |
+| 12 percentile, trend | Out of scope (decision 4); fields null with reason |
+| 13 quota, workflow | What exists today (quota), Workflow change |
+| 14 interpolation, spec | Method steps 4–5, Tests |
+| 15 conventions | Method step 3, Skew sign |
+| 16 dividend knowability | Dividend knowability |
+| 17 parity agreement | Method step 2, Calibration |
+| 18 backfill widening | Out of scope (decision 4); the put uses the full chain |
+| 19 cross-check withholding | Cross-check |
+| 20 realized lineage | Realized vol: delayed vs gap; Storage |
+| 21 collector status | Status flow |
+| 22 immutable rows, calibration | Storage (observations only), Calibration and freezing |
+| 23 percentile date | Out of scope (decision 4); calendar risk noted |
+| 24 current-only acceptance | Tests (stress and missing data) |
+| 25 crossings, variance wording | Method steps 4–5 |
+| 26 quota, token, decoder | Inputs (decoder), Workflow change (token), no backfill quota |
