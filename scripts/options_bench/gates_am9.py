@@ -32,8 +32,10 @@ G-5. Stage B also records each quantity's last resolve() inputs (its last resolv
 comes from). The report trusts no stored derived value (re-check RC-3): from those inputs it re-derives the
 lattice's stated bump (4/3 of the raw difference), u_seq, the frozen u_seq and u_L, and rebuilds the P3-AM9
 reference, the frozen reference and the bump-only counterfactual itself; any disagreement with stage B's stored
-values fails G-5, and only the rebuilt results explain a difference. A resolver-only change can therefore be
-re-checked from the inputs without the studies.
+values fails G-5, and only the rebuilt results explain a difference. Re-check 2 (RC2-1, RC2-2): every quantity is
+either rebuilt from valid recorded inputs, with its stored summaries compared whole, or a pre-resolver refusal
+re-verified from its context (redrawn from the dev seed); anything else fails G-5. A resolver-only change can
+therefore be re-checked from the inputs without the studies.
 """
 
 from __future__ import annotations
@@ -231,8 +233,8 @@ def lattice_derivation(name: str, inp: dict, old_gr) -> list[str]:
     """Re-check RC-3: the recorded lattice's derived values that disagree with their formulas from E, the raw
     half-bump difference and the tolerance lattice_seq was given (exact: the same float operations)."""
     lat, tl = inp["lattice"], inp.get("lattice_tol")
-    if lat.get("G") is None:
-        return [k for k in ("u_seq", "u_bump", "u_L") if lat.get(k) is not None]
+    if lat.get("G") is None:      # no value: every derived field must be null too (re-check RC2-2)
+        return [k for k in ("u_seq", "u_bump", "u_bump_raw", "u_L", "u_seq_frozen", "E") if lat.get(k) is not None]
     if not isinstance(tl, (int, float)) or lat.get("E") is None or lat.get("u_bump_raw") is None:
         return ["missing"]
     want = {"u_seq": max(GR.LATTICE_F * lat["E"], GR.LATTICE_FLOOR.get(name, GR.REF_FLOOR) * tl),
@@ -240,6 +242,68 @@ def lattice_derivation(name: str, inp: dict, old_gr) -> list[str]:
             "u_bump": GR.LATTICE_BUMP_F * lat["u_bump_raw"]}
     want["u_L"] = want["u_seq"] + want["u_bump"]
     return [k for k, v in want.items() if lat.get(k) != v]
+
+
+LAT_SUMMARY = ("G", "u_seq", "u_bump", "u_bump_raw", "u_L", "E", "flags")
+
+
+def valid_inputs(inp) -> bool:
+    """Re-check RC2-1: a recorded resolve() call with every field the replay reads."""
+    if not isinstance(inp, dict) or not isinstance(inp.get("f"), dict) or not isinstance(inp.get("lattice"), dict):
+        return False
+    if not isinstance(inp.get("tol"), (int, float)) or not isinstance(inp.get("lattice_tol"), (int, float)):
+        return False
+    if not (inp.get("q") is None or isinstance(inp["q"], dict) and set(Q_KEYS) <= set(inp["q"])):
+        return False
+    return set(F_KEYS) <= set(inp["f"]) and set(L_KEYS) <= set(inp["lattice"])
+
+
+def frozen_lattice(inp: dict, old_gr) -> dict:
+    """The frozen (03f08323) lattice_seq's return on the recorded study: u_seq = max(3E, 0.02·tol given), the raw
+    bump, no u_bump_raw or u_L (as _old_lattice builds it in stage B)."""
+    lat, tl = inp["lattice"], inp.get("lattice_tol")
+    flags = list(lat.get("flags") or [])
+    if lat.get("G") is None:
+        return {"G": None, "u_seq": None, "u_bump": None, "flags": flags}
+    return {"G": lat["G"], "u_seq": max(old_gr.LATTICE_F * lat["E"], old_gr.REF_FLOOR * tl),
+            "u_bump": lat["u_bump_raw"], "E": lat["E"], "flags": flags}
+
+
+def _ref_summary(res: dict, lat: dict) -> dict:
+    """A resolve() result and its lattice as stage B's _summary stores them."""
+    return {**{k: res.get(k) for k in REF_KEYS}, "lattice": {k: lat.get(k) for k in LAT_SUMMARY}}
+
+
+def _stored_summary(v: dict) -> dict:
+    return {**{k: v.get(k) for k in REF_KEYS}, "lattice": {k: (v.get("lattice") or {}).get(k) for k in LAT_SUMMARY}}
+
+
+def refusal_why(cid: str, name: str, nv: dict, ov: dict, cfg) -> str | None:
+    """Re-check RC2-1: None when a quantity without recorded inputs is a verified pre-resolver refusal: the same
+    whole summary both ways, no resolver field and no lattice value, and the status that references() gives before
+    any solve (the context's state check, then the quantity's spec), recomputed here from the context, which is
+    redrawn from the dev seed and the id. A refusal after solves began (the work cap, a read outside the grid)
+    cannot be verified without the study and is not accepted."""
+    try:
+        group, idx = cid.rsplit("/", 1)
+        case = cases.case(DEV_SEED, group, int(idx)).to_json()
+    except Exception as e:                # an id that is not a dev context
+        return f"the context cannot be redrawn from the dev seed: {e}"
+    if nv != ov:
+        return "the refusal differs between the codes"
+    if any(v is not None for k, v in nv.items() if k not in ("status", "lattice")) or any(
+            v is not None for v in (nv.get("lattice") or {}).values()):
+        return "a resolver field or lattice value without recorded inputs"
+    c = C.to_ctx(cases.Case.from_json(case))
+    bad = G.state_failure(c)
+    if bad is not None or c.days == 0:
+        want = f"unresolved: {bad or G.R_EXPIRY}"
+    else:
+        sp = GR.spec(c, name, cfg)
+        if not isinstance(sp, str):
+            return "the quantity is studied: a refusal after solves began cannot be verified"
+        want = f"unresolved: {sp}"
+    return None if nv.get("status") == want else f"the status is not the pre-resolver refusal {want!r}"
 
 
 def rebuild(inp: dict, old_gr) -> tuple[dict, dict, dict]:
@@ -594,9 +658,14 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
     # re-derives the lattice's stated values (u_bump = 4/3 of the raw difference, u_seq and the frozen u_seq from E
     # and the tolerance lattice_seq was given, u_L) and fails on any that disagree; it rebuilds the P3-AM9 reference
     # (replay), the frozen reference and the bump-only counterfactual itself, and fails where stage B's stored ones
-    # differ. A quantity without recorded inputs (no lattice) must not differ at all.
+    # differ. Re-check 2 (RC2-1, RC2-2): every resolver-produced result must have valid recorded inputs and be
+    # rebuilt; a quantity without them is accepted only as a pre-resolver refusal re-verified here from its context
+    # (no solve: the state check and the quantity's spec); the stored summaries are compared whole (every REF_KEY
+    # and the lattice fields, expected nulls included), not only the registered fields.
     old_gr = _W.get("old_gr") or _frozen_reference()
+    cfg = _W.get("cfg") or run_p3.greek_config(json.loads(FREEZE_PATH.read_text())["config"])
     diffs, unexplained, derivation_bad, rebuild_bad, replay_bad = [], [], [], [], []
+    unverified, rebuilt, refusals = [], 0, 0
     for x in fulls:
         if "error" in x:
             continue
@@ -605,18 +674,27 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
             inp = (x.get("resolve_inputs") or {}).get(q)
             stored_new, stored_old = {k: nv.get(k) for k in CMP_KEYS}, {k: ov.get(k) for k in CMP_KEYS}
             cf = None
-            if inp is None:
+            if not valid_inputs(inp):
+                why_not = refusal_why(x["id"], q, nv, ov, cfg)
+                if inp is not None or why_not:
+                    unverified.append({"id": x["id"], "quantity": q,
+                                       "why": "invalid recorded inputs" if inp is not None else why_not})
+                else:
+                    refusals += 1
                 a_, b_, lo, ln = stored_new, stored_old, {}, {}
             else:
                 bad = lattice_derivation(q, inp, old_gr)
                 if bad:
                     derivation_bad.append({"id": x["id"], "quantity": q, "fields": bad})
                 got_new, got_old, got_cf = rebuild(inp, old_gr)
+                rebuilt += 1
                 a_, b_ = {k: got_new.get(k) for k in CMP_KEYS}, {k: got_old.get(k) for k in CMP_KEYS}
-                if a_ != stored_new:
+                if (_ref_summary(got_new, inp["lattice"]) != _stored_summary(nv)
+                        or nv.get("lattice_tol") != inp.get("lattice_tol")):
                     replay_bad.append({"id": x["id"], "quantity": q})
                 stored_cf = (x.get("counterfactual") or {}).get(q) or {}
-                if b_ != stored_old or {k: got_cf.get(k) for k in CMP_KEYS} != {k: stored_cf.get(k) for k in CMP_KEYS}:
+                if (_ref_summary(got_old, frozen_lattice(inp, old_gr)) != _stored_summary(ov)
+                        or {k: got_cf.get(k) for k in CMP_KEYS} != {k: stored_cf.get(k) for k in CMP_KEYS}):
                     rebuild_bad.append({"id": x["id"], "quantity": q})
                 cf = {k: got_cf.get(k) for k in CMP_KEYS}
                 lo = (got_old.get("corroborators") or {}).get("lattice") or {}
@@ -652,11 +730,12 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
           "by_cause": dict(Counter(d["cause"] for d in diffs)), "sample": want_c,
           "reconstruction_checked": len(refs), "reconstruction_mismatch": mismatch, "replay_mismatch": replay_bad,
           "derivation_mismatch": derivation_bad, "rebuild_mismatch": rebuild_bad,
-          "inputs_checked": sum(len(x.get("resolve_inputs") or {}) for x in fulls if "error" not in x),
+          "rebuilt": rebuilt, "refusals_verified": refusals, "unverified": unverified,
+          "quantities": sum(len(x.get("quantities") or {}) for x in fulls if "error" not in x),
           "stricter_reason_only": sorted(f"{x['id']} {q}" for x in fulls if "error" not in x
                                          for q, v in (x.get("quantities") or {}).items() if v.get("lattice_stricter_why"))}
     g5["pass"] = (complete["pass"] and not unexplained and not mismatch and not replay_bad and not derivation_bad
-                  and not rebuild_bad)
+                  and not rebuild_bad and not unverified and rebuilt + refusals == g5["quantities"])
     cpu = {"stage_A": sum(r.get("cpu_s", 0.0) for r in recs) / 3600.0,
            "stage_B": sum(x.get("cpu_s", 0.0) for x in fulls) / 3600.0,
            "stage_C": sum(x.get("cpu_s", 0.0) for x in refs) / 3600.0}

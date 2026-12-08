@@ -197,7 +197,7 @@ def test_g5_rebuilds_the_frozen_reference_and_counterfactual_itself(monkeypatch)
     rec = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.025)))           # a genuine bump flip
     g5 = A.report([], [rec], [], None)["G-5"]
     assert g5["unexplained"] == [] and len(g5["differences"]) == 1 and g5["replay_mismatch"] == []
-    assert g5["inputs_checked"] == 1 and g5["rebuild_mismatch"] == [] and g5["derivation_mismatch"] == []
+    assert g5["rebuilt"] == 1 and g5["rebuild_mismatch"] == [] and g5["derivation_mismatch"] == []
     for field in ("quantities", "counterfactual"):
         rec[field][G.VEGA]["R"] = 7.0
     got = A.report([], [rec], [], None)["G-5"]
@@ -273,3 +273,76 @@ def test_a_replay_that_disagrees_fails_g5(monkeypatch):
     rec = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.0)))
     rec["resolve_inputs"][G.VEGA]["f"]["R"] = 5.0                           # the recorded inputs are not the study's
     assert A.report([], [rec], [], None)["G-5"]["replay_mismatch"] == [{"id": rec["id"], "quantity": G.VEGA}]
+
+
+Q_AGREE = {"G": 1.0, "u_ref": 0.001, "u_bump": 0.0, "flags": []}
+
+
+# ── re-check 2, RC2-1 and RC2-2: every resolver result rebuilt, every refusal re-verified, whole summaries ────────
+
+def test_a_resolver_result_without_valid_inputs_fails_g5(monkeypatch):
+    """RC2-1, the reviewer's probe: the replay input nulled and both stored R values edited. Before, the quantity
+    was skipped and still counted; now it is neither rebuilt nor a verifiable refusal, so G-5 fails."""
+    rec = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.0, q=Q_AGREE)))
+    assert A.report([], [rec], [], None)["G-5"]["rebuilt"] == 1
+    rec["resolve_inputs"][G.VEGA] = None
+    for side in ("quantities", "old"):
+        rec[side][G.VEGA]["R"] = rec[side][G.VEGA]["R"] + 1.0
+    g5 = A.report([], [rec], [], None)["G-5"]
+    assert g5["rebuilt"] == 0 and g5["pass"] is False
+    assert [u["quantity"] for u in g5["unverified"] if u["quantity"] == G.VEGA] == [G.VEGA]
+    rec["resolve_inputs"][G.VEGA] = {"tol": 1.0}                              # present but not a whole call
+    assert {"id": rec["id"], "quantity": G.VEGA, "why": "invalid recorded inputs"} in \
+        A.report([], [rec], [], None)["G-5"]["unverified"]
+
+
+def _refusal_record(group, idx, name, cfg):
+    c = cases.case(A.DEV_SEED, group, idx)
+    sp = GR.spec(C.to_ctx(c), name, cfg)
+    assert isinstance(sp, str)
+    summ = {**{k: None for k in A.REF_KEYS}, "status": f"unresolved: {sp}",
+            "lattice": {k: None for k in A.LAT_SUMMARY}}
+    rec = {"id": c.id, "quantities": {name: summ}, "old": {name: json.loads(json.dumps(summ))},
+           "counterfactual": {}, "resolve_inputs": {}}
+    return rec
+
+
+def test_a_pre_resolver_refusal_is_re_verified_from_its_context(monkeypatch):
+    cfg = G.GreekConfig()
+    monkeypatch.setattr(A, "_W", {"old_gr": frozen.load(frozen.REFERENCE), "cfg": cfg})
+    rec = _refusal_record("G0-exempt", 0, G.DIVIDEND, cfg)            # no dividend owed
+    g5 = A.report([], [rec], [], None)["G-5"]
+    assert g5["refusals_verified"] == 1 and g5["unverified"] == [] and g5["quantities"] == 1
+    for edit in (lambda r: r["quantities"][G.DIVIDEND].update(status="unresolved: something else"),
+                 lambda r: r["quantities"][G.DIVIDEND].update(R=1.0),
+                 lambda r: r["quantities"][G.DIVIDEND]["lattice"].update(G=1.0),
+                 lambda r: r["old"][G.DIVIDEND].update(status="unresolved: edited")):
+        bad = json.loads(json.dumps(rec))
+        edit(bad)
+        got = A.report([], [bad], [], None)["G-5"]
+        assert got["refusals_verified"] == 0 and len(got["unverified"]) == 1
+    other = {**json.loads(json.dumps(rec)), "id": "not-a-dev/0"}
+    assert len(A.report([], [other], [], None)["G-5"]["unverified"]) == 1    # no dev context to verify it against
+
+
+def test_g5_compares_the_whole_stored_summaries(monkeypatch):
+    """RC2-2: a stored lattice field or a non-registered reference field that disagrees with the rebuild fails."""
+    rec = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.0, q=Q_AGREE)))
+    for side, edit in (("quantities", lambda v: v["lattice"].update(u_bump=0.5)),
+                       ("quantities", lambda v: v.update(u_L=9.0)),
+                       ("old", lambda v: v["lattice"].update(u_seq=0.5)),
+                       ("old", lambda v: v.update(diff=9.0))):
+        bad = json.loads(json.dumps(rec))
+        edit(bad[side][G.VEGA])
+        got = A.report([], [bad], [], None)["G-5"]
+        key = "replay_mismatch" if side == "quantities" else "rebuild_mismatch"
+        assert got[key] == [{"id": rec["id"], "quantity": G.VEGA}], (side, got[key])
+
+
+def test_a_lattice_without_a_value_has_only_null_derived_fields():
+    old_gr = frozen.load(frozen.REFERENCE)
+    inp = {"lattice": {"G": None, "u_seq": None, "u_bump": None, "u_bump_raw": None, "u_L": None,
+                       "u_seq_frozen": None, "E": None, "flags": ["short"]}, "lattice_tol": 1.0}
+    assert A.lattice_derivation(G.GAMMA, inp, old_gr) == []
+    inp["lattice"]["u_seq_frozen"] = 1.0                                    # the reviewer's gamma probe
+    assert A.lattice_derivation(G.GAMMA, inp, old_gr) == ["u_seq_frozen"]
