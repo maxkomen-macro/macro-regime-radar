@@ -459,12 +459,12 @@
         "validated_at": "2026-12-08T22:32:23Z",
         "validation_sha256": "11ac92cbf2ad75d6122257e2de8d749f037c712202b23b80795822fb167f52d6"
       },
-      "state": "attempt",
+      "state": "sending",
       "tries": 1,
-      "updated_at": "2026-12-08T22:35:30Z"
+      "updated_at": "2026-12-08T22:35:47Z"
     }
   },
   "kind": "daily",
-  "published": "2026-12-07",
+  "published": "2026-12-08",
   "version": 1
 }
