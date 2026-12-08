@@ -432,7 +432,8 @@ class SectorMove(BaseModel):
     ret_1w: float | None
     week_date: str | None
     week_close: float | None
-    reason: str | None
+    reason_1d: str | None
+    reason_1w: str | None
 
 
 class SectorMoves(BaseModel):
@@ -440,6 +441,7 @@ class SectorMoves(BaseModel):
     source: str
     providers: list[str]
     sectors: list[SectorMove]
+    freshness: dict[str, Any] | None = None
 
 
 class IntradayPoint(BaseModel):
@@ -1252,7 +1254,45 @@ def api_sectors() -> SectorMoves:
     provider, so it waits with the stored-data reads."""
     from api import analytics_cache
 
-    return SectorMoves(**_guarded(analytics_cache.get_sector_moves))
+    payload = _guarded(analytics_cache.get_sector_moves)
+    return SectorMoves(**payload, freshness=_sector_freshness(payload.get("as_of")))
+
+
+SECTOR_STATE_ID = "sector_moves"
+
+
+def _sector_freshness(as_of: str | None) -> dict[str, Any]:
+    """Review F4: the heatmap's state is judged on the board's own session,
+    not on the table's newest row (asset_prices also holds other symbols, and
+    one sector can trail the rest). The same rule as the asset_prices state
+    (api/freshness.assess: the last completed session, the 06:00 UTC grace),
+    computed per response because it depends on now, with the board's as_of
+    in the table date's place."""
+    try:
+        base = dict(_guarded(db.freshness))
+        base["asset_prices_date"] = as_of
+        rep = freshness_mod.assess(db_fresh=base, series_latest=_guarded(db.latest_series_all), relay=stream.hub.debug(),
+                                   bootstrap=None, watermarks=_guarded(db.watermarks), attempts=bootstrap.refresh_attempts())
+    except provenance.SchemaCheckFailed as exc:
+        return {"status": "awaiting", "reason": f"The freshness of these numbers could not be judged this time: {exc}"}
+    except HTTPException:
+        raise
+    except Exception as exc:  # the moves still serve; the stamp says their state could not be judged, and the log says why
+        log.warning("sector freshness not judged: %s", type(exc).__name__)
+        return {"status": "awaiting", "reason": "The freshness of these numbers could not be judged this time."}
+    st = next((s for s in rep["series"] if s["id"] == "asset_prices"), None)
+    if st is None:
+        return {}
+    if as_of is None:
+        reason = "No sector ETF close is stored in this database."
+    elif st.get("state") == "stale":
+        reason = (f"The sector moves are read on the {as_of} close, {st.get('cycles_behind')} session(s) older "
+                  "than the last completed session.")
+    else:
+        reason = f"The sector moves are read on the {as_of} close" + (
+            "; the full refresh stores the last completed session by 06:00 UTC." if "06:00" in str(st.get("reason") or "")
+            else ", the last completed session.")
+    return {SECTOR_STATE_ID: {**st, "id": SECTOR_STATE_ID, "label": "Sector ETF closes (stored)", "reason": reason}}
 
 
 @api.get("/market/intraday", response_model=list[IntradayPoint])

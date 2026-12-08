@@ -19,7 +19,11 @@ that is never filled). Rules:
 - One-week move: close(as_of) / close(five sessions earlier) − 1, the same way
   (the five-row lag `/api/market/daily` uses, here on the session calendar).
 - Every served move carries the closes and dates it was computed from, so a
-  number on screen can be traced to two stored rows.
+  number on screen can be traced to two stored rows; every null move carries
+  its own reason (`reason_1d`, `reason_1w`), one per horizon (review F2).
+- A stored series with no valid close (none of its rows a finite, positive
+  close on an XNYS session) says so for both horizons, whether or not any
+  other sector sets the session.
 
 Stdlib at import; the store pulls numpy, pandas and the engine at the point of
 use. The connection is closed in a `finally`.
@@ -48,7 +52,7 @@ def _move(store: Any, key: str, t: int, back: int) -> dict:
 def sector_moves(ctx: dict | None = None) -> dict:
     """The sector_moves item: each of the eleven sector ETFs' newest one-day and
     one-week moves on one session, in the registry's order."""
-    from api.desk_items_etf import SECTOR_KEYS, Store, provider_words
+    from api.desk_items_etf import SECTOR_KEYS, Store, no_valid_close, provider_words
     from api.desk_items_macro import _connect
     from src.desk import event_study as es
     from src.desk import series as registry
@@ -66,17 +70,20 @@ def sector_moves(ctx: dict | None = None) -> dict:
         key = tick.lower()
         row: dict[str, Any] = {"symbol": tick, "name": name, "date": None, "close": None,
                                "providers": [], "ret_1d": None, "prev_date": None, "prev_close": None,
-                               "ret_1w": None, "week_date": None, "week_close": None, "reason": None}
+                               "ret_1w": None, "week_date": None, "week_close": None,
+                               "reason_1d": None, "reason_1w": None}
         if not store.has(key):
-            row["reason"] = "not stored in this database"
-        elif t is not None:
+            row["reason_1d"] = row["reason_1w"] = "not stored in this database"
+        elif store.newest(key) is None or t is None:
+            row["reason_1d"] = row["reason_1w"] = no_valid_close(store, key)
+        else:
             day, week = _move(store, key, t, 1), _move(store, key, t, WEEK_SESSIONS)
             close = store.close(key, t)
             row.update({"date": store.iso[t] if close is not None else None, "close": close,
                         "providers": provider_words(store.providers_of([key])),
                         "ret_1d": day["ret"], "prev_date": day["from_date"], "prev_close": day["from_close"],
                         "ret_1w": week["ret"], "week_date": week["from_date"], "week_close": week["from_close"],
-                        "reason": day["reason"]})
+                        "reason_1d": day["reason"], "reason_1w": week["reason"]})
         rows.append(row)
     return {
         "as_of": store.iso[t] if t is not None else None,

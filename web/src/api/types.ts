@@ -116,7 +116,10 @@ export interface SectorMove {
   ret_1w: number | null;
   week_date: string | null;
   week_close: number | null;
-  reason: string | null;
+  /** Why ret_1d is null (review F2: one reason per horizon). */
+  reason_1d: string | null;
+  /** Why ret_1w is null. */
+  reason_1w: string | null;
 }
 
 /** GET /api/sectors: the eleven SPDR sector ETFs from asset_prices, on one session. */
@@ -125,6 +128,9 @@ export interface SectorMoves {
   source: string;
   providers: string[];
   sectors: SectorMove[];
+  /** The board's state judged on its own session (`sector_moves`), or an
+   * awaiting block when the freshness could not be judged (review F4). */
+  freshness?: Record<string, SeriesState> | { status: "awaiting"; reason: string } | null;
 }
 
 export interface IntradayPoint {

@@ -12,7 +12,7 @@
  * never reuse the mockup's numbers: the assertions are the copy rules.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { QueryClient } from "@tanstack/react-query";
 import MarketsScreen from "./MarketsScreen";
 import { DAILY_FETCH, DB_SYMBOLS, SINGLE_NAMES } from "./tape";
@@ -522,7 +522,7 @@ describe("MarketsScreen (checklist 05 E.1)", () => {
     const bps = [...ddFor("US 10Y").querySelectorAll<HTMLElement>("span")].find((s) => text(s).startsWith("+6 bps"));
     expect(bps, "the bps span").toBeDefined();
     expect(bps?.style.color).toBe("var(--pos)");
-    expect(text(ddFor("Sectors · 1d"))).toBe("Technology +1.23% leads · Energy -2.14% lags");
+    expect(text(ddFor("Sectors · 1d"))).toBe("Technology +1.23% leads · Energy -2.14% lags · Sep 18 close");
     // Leader in --pos, laggard in --neg: found by their figures so the span may or may not wrap the name.
     const lead = [...ddFor("Sectors · 1d").querySelectorAll<HTMLElement>("span")].find((s) => text(s).includes("+1.23%"));
     const lag = [...ddFor("Sectors · 1d").querySelectorAll<HTMLElement>("span")].find((s) => text(s).includes("-2.14%"));
@@ -1242,8 +1242,25 @@ const SECTOR_MOVES: SectorMoves = {
     ret_1w: r == null ? null : r + 0.5,
     week_date: "2026-09-11",
     week_close: 49,
-    reason: r == null ? `no close stored for ${DAILY_DATE}` : null,
+    reason_1d: r == null ? `no close stored for ${DAILY_DATE}` : null,
+    reason_1w: r == null ? `no close stored for ${DAILY_DATE}` : null,
   })),
+  // Review F4: the board's own state, judged on its as_of (an invented older session, so the stamp is visibly its own).
+  freshness: {
+    sector_moves: {
+      id: "sector_moves",
+      label: "Sector ETF closes (stored)",
+      kind: "market",
+      cadence: "daily",
+      as_of: DAILY_DATE,
+      state: "stale",
+      delay_min: null,
+      cycles_behind: 2,
+      stale: true,
+      discontinued: false,
+      reason: `The sector moves are read on the ${DAILY_DATE} close, 2 sessions older than the last completed session.`,
+    },
+  },
 };
 
 describe("MarketsScreen, eleven sectors served by /api/sectors", () => {
@@ -1258,7 +1275,11 @@ describe("MarketsScreen, eleven sectors served by /api/sectors", () => {
     expect(text(ts[0])).toContain("XLV · Health care");
     expect(text(ts[0])).toContain("+2.40%");
     expect(text(ts[0])).toContain("1W +2.9%");
-    expect(ts[0].getAttribute("title")).toBe(`XLV 51.20 at the Sep 18, 2026 close vs 50.00 at the Sep 17, 2026 close · provider: Yahoo`);
+    // Review F3: one line per shown horizon, each from its own two closes.
+    expect(ts[0].getAttribute("title")).toBe(
+      "1D: XLV 51.20 at the Sep 18, 2026 close vs 50.00 at the Sep 17, 2026 close\n" +
+        "1W: XLV 51.20 at the Sep 18, 2026 close vs 49.00 at the Sep 11, 2026 close\nProvider: Yahoo",
+    );
     expect(text(ts[10])).toContain("XLRE · Real estate");
     expect(text(ts[10])).toContain("—");
     expect(text(ts[10])).toContain(`no close stored for ${DAILY_DATE}`);
@@ -1273,7 +1294,65 @@ describe("MarketsScreen, eleven sectors served by /api/sectors", () => {
     await awaitHero("Risk-on");
     expect(text(hero().querySelector(".mrr-pill"))).toBe("8 of 10 sectors up");
     expect(text(hero())).toContain("Headline and pill read the one-day moves of the eleven SPDR sector ETFs at the Sep 18, 2026 close");
-    await waitFor(() => expect(text(ddFor("Sectors · 1d"))).toBe("Health care +2.40% leads · Energy -2.14% lags"));
+    await waitFor(() => expect(text(ddFor("Sectors · 1d"))).toBe("Health care +2.40% leads · Energy -2.14% lags · Sep 18 close"));
+  });
+
+  it("review F4: the heatmap, hero and summary stamp the board's own session state, never the table-wide one", async () => {
+    stubFetch(routes({ "/api/sectors": () => SECTOR_MOVES }));
+    renderMarkets();
+    await awaitHero("Risk-on");
+    const heat = await awaitSection("sector-heatmap");
+    await waitFor(() => expect(tiles(heat)).toHaveLength(11));
+    const reason = SECTOR_MOVES.freshness && "sector_moves" in SECTOR_MOVES.freshness ? SECTOR_MOVES.freshness.sector_moves.reason : "";
+    const stamped = (el: Element) => [...el.querySelectorAll<HTMLElement>("[title]")].some((n) => (n.getAttribute("title") ?? "").includes(reason));
+    expect(stamped(heat)).toBe(true);
+    expect(stamped(hero())).toBe(true);
+    expect(stamped(document.getElementById("markets-summary")!)).toBe(true);
+  });
+
+  it("review F1: weekly moves with no one-day move keep the eleven; the hero and summary say no one-day move can be read", async () => {
+    const weekOnly: SectorMoves = { ...SECTOR_MOVES, sectors: SECTOR_MOVES.sectors.map((s) => ({ ...s, ret_1d: null, prev_close: null, reason_1d: "no close stored for 2026-09-17" })) };
+    stubFetch(routes({ "/api/sectors": () => weekOnly }));
+    renderMarkets();
+    const heat = await awaitSection("sector-heatmap");
+    await waitFor(() => expect(tiles(heat)).toHaveLength(11));
+    expect(text(tiles(heat)[0])).toContain("XLB · Materials");
+    expect(text(tiles(heat)[0])).toContain("1W +0.8%");
+    expect(text(tiles(heat)[0])).toContain("no close stored for 2026-09-17");
+    expect(text(heat)).toContain("in ticker order (no one-day move can be read) at the Sep 18, 2026 close");
+    await waitFor(() => expect(text(hero())).toContain("No one-day sector move can be read at the Sep 18, 2026 close."));
+    expect(hero().querySelector(".mrr-pill")).toBeNull();
+  });
+
+  it("review F6: a flat sector prints 0.00% with no sign, untinted, and counts as not up", async () => {
+    const flat: SectorMoves = { ...SECTOR_MOVES, sectors: SECTOR_MOVES.sectors.map((s) => (s.symbol === "XLI" ? { ...s, ret_1d: 0, ret_1w: 0 } : s)) };
+    stubFetch(routes({ "/api/sectors": () => flat }));
+    renderMarkets();
+    const heat = await awaitSection("sector-heatmap");
+    await waitFor(() => expect(tiles(heat)).toHaveLength(11));
+    const xli = tiles(heat).find((t) => t.getAttribute("data-symbol") === "XLI")!;
+    expect(text(xli)).toContain("0.00%");
+    expect(text(xli)).not.toMatch(/[+-]0\.00%/);
+    expect(text(xli)).toContain("1W 0.0%");
+    expect(xli.getAttribute("style") ?? "").not.toMatch(/40, ?209, ?124|240, ?80, ?63/);
+    await waitFor(() => expect(text(hero().querySelector(".mrr-pill"))).toBe("7 of 10 sectors up"));
+  });
+
+  it("review F5: a refetch that fails after a served board drops to the tape's four", async () => {
+    let calls = 0;
+    stubFetch(routes({ "/api/sectors": () => (++calls === 1 ? SECTOR_MOVES : { status: 503, body: { detail: "warming" } }) }));
+    const client = makeClient();
+    renderMarkets({ client });
+    const heat = await awaitSection("sector-heatmap");
+    await waitFor(() => expect(tiles(heat)).toHaveLength(11));
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["sectors"] });
+    });
+    await waitFor(() => expect(client.getQueryState(["sectors"])?.status).toBe("error"));
+    expect(client.getQueryData(["sectors"])).toEqual(SECTOR_MOVES); // React Query keeps the old answer ...
+    await waitFor(() => expect(tiles(heat)).toHaveLength(4)); // ... the screen does not show it
+    expect(text(hero().querySelector(".mrr-pill"))).toBe("2 of 4 sectors up");
+    expect(text(ddFor("Sectors · 1d"))).toBe("Technology +1.23% leads · Energy -2.14% lags · Sep 18 close");
   });
 
   it("an API without the route (404) keeps the tape's four, as before", async () => {

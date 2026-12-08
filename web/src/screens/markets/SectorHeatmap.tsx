@@ -16,7 +16,7 @@ import { fmtDate, fmtSignedPct } from "../../lib/format";
 import { Caption, MISSING, StateNote, monoNoteStyle } from "../shared/screen-ui";
 import { MetaWithStamp, SRC, Stamp } from "../shared/Stamp";
 import { useFreshReport } from "../shared/useFreshReport";
-import type { SectorBoard } from "./sector-board";
+import { SECTOR_STATE_ID, type SectorBoard } from "./sector-board";
 
 interface Props {
   board: SectorBoard;
@@ -39,19 +39,22 @@ function tint(ret: number | null): CSSProperties | undefined {
     : { background: `linear-gradient(180deg, rgba(${base},.10), rgba(${base},.055))`, borderColor: `rgba(${base},.22)` };
 }
 
-// The header's as-of is the stamp's state for the table the board reads (A1):
-// asset_prices for the eleven, market_daily for the four.
+// The header's as-of is the stamp's state for the session the board reads
+// (A1; review F4): for the eleven, the state /api/sectors judges on its own
+// as_of (never the asset_prices table's newest row); market_daily for the four.
 export default function SectorHeatmap({ board, status = "ready" }: Props) {
   const eleven = board.set === "eleven";
   const anyClose = board.tiles.some((t) => t.ret != null || t.week != null);
+  const anyDay = board.tiles.some((t) => t.ret != null);
   const report = useFreshReport();
+  const stamp = eleven ? report.series(SECTOR_STATE_ID, board.freshness) : report.series("market_daily");
   return (
     <Card as="section" variant="panel" id="sector-heatmap" style={{ minWidth: 0 }}>
       <SectionHeader
         layout="panel"
         title="Sector heatmap"
         description="One-day moves from stored closes"
-        right={<MetaWithStamp meta="daily closes" stamp={<Stamp source={SRC.closes} label={report.series(eleven ? "asset_prices" : "market_daily")} />} />}
+        right={<MetaWithStamp meta="daily closes" stamp={<Stamp source={SRC.closes} label={stamp} />} />}
       />
       {/* Homogeneous tiles: auto-fit reflows them (2-up at 375) with no width
           conditional at all. */}
@@ -65,7 +68,7 @@ export default function SectorHeatmap({ board, status = "ready" }: Props) {
           gap: "var(--gap-tile)",
         }}
       >
-        {board.tiles.map(({ symbol, name, ret, week, trace, reason }) => {
+        {board.tiles.map(({ symbol, name, ret, week, trace, reason, weekReason }) => {
           return (
             <Card
               key={symbol}
@@ -102,6 +105,10 @@ export default function SectorHeatmap({ board, status = "ready" }: Props) {
               {ret == null && reason ? (
                 <div style={{ ...monoNoteStyle, marginTop: 2, whiteSpace: "normal" }}>{reason}</div>
               ) : null}
+              {/* Review F2: the week's own reason, when it differs from the day's. */}
+              {week == null && weekReason && weekReason !== (ret == null ? reason : null) ? (
+                <div style={{ ...monoNoteStyle, marginTop: 2, whiteSpace: "normal" }}>1W: {weekReason}</div>
+              ) : null}
             </Card>
           );
         })}
@@ -113,10 +120,11 @@ export default function SectorHeatmap({ board, status = "ready" }: Props) {
       ) : null}
       {eleven ? (
         <Caption>
-          The eleven SPDR sector ETFs, best to worst by the one-day move at the{" "}
+          The eleven SPDR sector ETFs,{" "}
+          {anyDay ? "best to worst by the one-day move" : "in ticker order (no one-day move can be read)"} at the{" "}
           {board.date ? fmtDate(board.date) : "latest stored"} close, from stored adjusted closes; tint steps at ±1% and
-          ±2%. Hover a tile for the two closes it reads. Sector ETFs are not on the live stream; this block moves once a
-          day.
+          ±2%. Hover a tile for the two closes each move reads. Sector ETFs are not on the live stream; this block moves
+          once a day.
         </Caption>
       ) : (
         <Caption>

@@ -59,7 +59,7 @@ def test_each_sector_moves_on_the_newest_session_against_the_previous_and_five_b
         assert (r["close"], r["prev_close"], r["week_close"]) == (p[t], p[days[i - 1]], p[days[i - 5]])
         assert r["ret_1d"] == pytest.approx(_pct(p[t], p[days[i - 1]]), abs=1e-12)
         assert r["ret_1w"] == pytest.approx(_pct(p[t], p[days[i - 5]]), abs=1e-12)
-        assert r["reason"] is None and r["providers"] == ["Yahoo"]
+        assert r["reason_1d"] is None and r["reason_1w"] is None and r["providers"] == ["Yahoo"]
 
 
 def test_a_missing_close_is_null_with_its_reason_never_an_older_move(tmp_path, monkeypatch):
@@ -71,9 +71,9 @@ def test_a_missing_close_is_null_with_its_reason_never_an_older_move(tmp_path, m
     path = _db(tmp_path, drop={"XLE": (t,), "XLF": (days[-2],)})
     rows = {r["symbol"]: r for r in _item(monkeypatch, path)["sectors"]}
     assert rows["XLE"]["ret_1d"] is None and rows["XLE"]["date"] is None and rows["XLE"]["close"] is None
-    assert rows["XLE"]["ret_1w"] is None and rows["XLE"]["reason"] == f"no close stored for {t}"
-    assert rows["XLF"]["ret_1d"] is None and rows["XLF"]["reason"] == f"no close stored for {days[-2]}"
-    assert rows["XLF"]["date"] == t and rows["XLF"]["ret_1w"] is not None
+    assert rows["XLE"]["ret_1w"] is None and rows["XLE"]["reason_1d"] == rows["XLE"]["reason_1w"] == f"no close stored for {t}"
+    assert rows["XLF"]["ret_1d"] is None and rows["XLF"]["reason_1d"] == f"no close stored for {days[-2]}"
+    assert rows["XLF"]["date"] == t and rows["XLF"]["ret_1w"] is not None and rows["XLF"]["reason_1w"] is None
     assert all(r["ret_1d"] is not None for s, r in rows.items() if s not in ("XLE", "XLF"))
 
 
@@ -84,19 +84,71 @@ def test_a_database_without_some_or_all_sector_etfs_names_them(tmp_path, monkeyp
     assert served == {"XLK", "XLV"}
     for r in d["sectors"]:
         if r["symbol"] not in served:
-            assert r["reason"] == "not stored in this database" and r["close"] is None and r["providers"] == []
+            assert r["reason_1d"] == r["reason_1w"] == "not stored in this database"
+            assert r["close"] is None and r["providers"] == []
     bare = _item(monkeypatch, _synthetic_db(tmp_path / "bare.db"))
     assert bare["as_of"] is None and bare["providers"] == []
-    assert {r["reason"] for r in bare["sectors"]} == {"not stored in this database"}
+    assert {r["reason_1d"] for r in bare["sectors"]} == {r["reason_1w"] for r in bare["sectors"]} == {"not stored in this database"}
+
+
+def test_each_null_horizon_has_its_own_reason(tmp_path, monkeypatch):
+    """Review F2: a gap five sessions back nulls the week only, with the week's
+    reason; the day keeps its value and no reason."""
+    days = store.sessions()
+    path = _db(tmp_path, drop={"XLE": (days[-6],)})
+    xle = next(r for r in _item(monkeypatch, path)["sectors"] if r["symbol"] == "XLE")
+    assert xle["ret_1d"] is not None and xle["reason_1d"] is None
+    assert xle["ret_1w"] is None and xle["reason_1w"] == f"no close stored for {days[-6]}"
+
+
+def test_a_series_without_a_valid_close_says_so_with_or_without_a_session(tmp_path, monkeypatch):
+    """Review F2: XLK's rows all zero (not a valid close) says why on both
+    horizons, both beside other sectors and when it is the only one stored."""
+    for name, only in (("mixed.db", None), ("alone.db", ("XLK",))):
+        path = _db(tmp_path, name, only=only)
+        conn = sqlite3.connect(path)
+        conn.execute("UPDATE asset_prices SET close = 0 WHERE symbol = 'XLK'")
+        conn.commit()
+        conn.close()
+        d = _item(monkeypatch, path)
+        xlk = next(r for r in d["sectors"] if r["symbol"] == "XLK")
+        assert xlk["ret_1d"] is None and xlk["ret_1w"] is None and xlk["close"] is None, name
+        assert xlk["reason_1d"] == xlk["reason_1w"] and xlk["reason_1d"].startswith("no valid close among its "), name
+        assert (d["as_of"] is None) == (only is not None), name
+
+
+def _with_freshness_tables(path: Path) -> Path:
+    """api/db.freshness and latest_series_all read these tables (the Desk v2 gotcha); the real store has them."""
+    conn = sqlite3.connect(path)
+    for ddl in ("CREATE TABLE IF NOT EXISTS signals (date TEXT)", "CREATE TABLE IF NOT EXISTS market_daily (date TEXT)",
+                "CREATE TABLE IF NOT EXISTS market_intraday (ts TEXT)", "CREATE TABLE IF NOT EXISTS news_feed (published_at TEXT)",
+                "CREATE TABLE IF NOT EXISTS raw_series (series_id TEXT, date TEXT, value REAL)"):
+        conn.execute(ddl)
+    conn.commit()
+    conn.close()
+    return path
 
 
 def test_the_route_serves_the_item_under_the_stored_read_ceiling(tmp_path, install_worker, monkeypatch):
-    path = _db(tmp_path)
+    path = _with_freshness_tables(_db(tmp_path))
     _serve(install_worker, monkeypatch, path, items=ITEMS)
     r = TestClient(app).get("/api/sectors")
     assert r.status_code == 200
     body = r.json()
+    fresh = body.pop("freshness")
     assert body == _item(monkeypatch, path)
+    # Review F4: the state is judged on the board's own session, never the table's newest row
+    assert fresh["sector_moves"]["as_of"] == body["as_of"] and fresh["sector_moves"]["id"] == "sector_moves"
+    assert body["as_of"] in fresh["sector_moves"]["reason"]
+
+
+def test_a_freshness_that_cannot_be_judged_never_takes_the_moves_down(tmp_path, install_worker, monkeypatch):
+    path = _db(tmp_path)  # no signals table: api/db.freshness raises
+    _serve(install_worker, monkeypatch, path, items=ITEMS)
+    r = TestClient(app).get("/api/sectors")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["freshness"]["status"] == "awaiting" and body["as_of"] is not None
     from api import security
 
     assert not "/api/sectors".startswith(security.PROVIDER_PREFIX)  # a stored read, never a provider call
@@ -115,8 +167,10 @@ def test_on_the_real_database_every_served_move_is_two_stored_rows(monkeypatch):
 
         for r in d["sectors"]:
             if r["ret_1d"] is None:
-                assert r["reason"], r
+                assert r["reason_1d"], r
                 continue
+            if r["ret_1w"] is None:
+                assert r["reason_1w"], r
             assert r["date"] == d["as_of"]
             (newest,) = conn.execute("SELECT MAX(date) FROM asset_prices WHERE symbol = ? AND interval = '1d'",
                                      (r["symbol"],)).fetchone()

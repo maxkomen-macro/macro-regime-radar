@@ -73,17 +73,25 @@ interface SectorMove {
   prev_date: string | null;
   prev_close: number | null;
   ret_1w: number | null;
+  week_date: string | null;
+  week_close: number | null;
+  reason_1d: string | null;
+  reason_1w: string | null;
 }
 interface SectorMoves {
   as_of: string | null;
   sectors: SectorMove[];
 }
-/** The eleven when the API serves them with a move, else null (the screen falls back to the tape's four). */
+/** The eleven when the API serves them with a move on either horizon (review F1), else null (the screen falls back to the tape's four). */
 async function servedSectors(page: Page): Promise<SectorMoves | null> {
   const r = await page.request.get("/api/sectors");
   if (!r.ok()) return null;
   const body = (await r.json()) as SectorMoves;
-  return body.as_of && body.sectors.some((x) => x.ret_1d != null) ? body : null;
+  return body.as_of && body.sectors.some((x) => x.ret_1d != null || x.ret_1w != null) ? body : null;
+}
+/** The app's signed percent (web/src/lib/format.ts fmtSignedPct): "+" only above zero, so a flat move is "0.00%" (review F6). */
+function signedPct(v: number, dp = 2): string {
+  return `${v > 0 ? "+" : ""}${v.toFixed(dp)}%`;
 }
 interface PricedMetric {
   group: string;
@@ -136,10 +144,10 @@ async function tapeHeaderIndex(page: Page, label: string): Promise<number> {
   const ths = await macroTable(page).locator("thead th").allTextContents();
   return ths.map(clean).indexOf(label);
 }
-/** The one-day value line of a sector tile: "+0.42%" / "-1.20%" / the dash. */
+/** The one-day value line of a sector tile: "+0.42%" / "-1.20%" / "0.00%" (flat, unsigned) / the dash. */
 function tileValue(innerText: string): string | null {
   for (const line of innerText.split("\n").map((l) => l.trim())) {
-    if (/^[+-]\d+\.\d\d%$/.test(line) || line === "\u2014") return line;
+    if (/^[+-]?\d+\.\d\d%$/.test(line) || line === "\u2014") return line;
   }
   return null;
 }
@@ -479,10 +487,15 @@ test.describe("markets (checklist 05 E.3)", () => {
         const tile = tiles.nth(i);
         await expect(tile).toHaveAttribute("data-symbol", row.symbol);
         const t = await tile.innerText();
-        const shown = row.ret_1d == null ? "\u2014" : `${row.ret_1d >= 0 ? "+" : "-"}${Math.abs(row.ret_1d).toFixed(2)}%`;
+        const shown = row.ret_1d == null ? "\u2014" : signedPct(row.ret_1d);
         expect(tileValue(t), `${row.symbol} value in "${clean(t)}"`).toBe(shown);
-        if (row.ret_1w != null) expect(t, `${row.symbol} 1W note`).toMatch(/1W [+-]\d+\.\d%/);
-        if (row.ret_1d != null) expect(await tile.getAttribute("title"), row.symbol).toContain(` at the `);
+        if (row.ret_1w != null) expect(t, `${row.symbol} 1W note`).toContain(`1W ${signedPct(row.ret_1w, 1)}`);
+        // Review F3: the title traces each horizon to its own two closes, or says why it has none.
+        const title = (await tile.getAttribute("title")) ?? "";
+        if (row.ret_1d != null) expect(title, row.symbol).toContain(`1D: ${row.symbol} `);
+        else if (row.reason_1d) expect(title, row.symbol).toContain(`1D: no move (${row.reason_1d})`);
+        if (row.ret_1w != null) expect(title, row.symbol).toContain(`1W: ${row.symbol} `);
+        else if (row.reason_1w) expect(title, row.symbol).toContain(`1W: no move (${row.reason_1w})`);
       }
       await expect(page.locator("#sector-heatmap")).toContainText("The eleven SPDR sector ETFs, best to worst");
       await expect(page.locator("#sector-heatmap")).toContainText("tint steps at ±1% and ±2%");
@@ -496,9 +509,39 @@ test.describe("markets (checklist 05 E.3)", () => {
       expect(t, symbol).toMatch(new RegExp(`^${symbol}\\b`));
       expect(tileValue(t), `${symbol} value in "${clean(t)}"`).not.toBeNull();
       const newest = bars.filter((b) => b.symbol === symbol).sort((a, b) => (a.date < b.date ? 1 : -1))[0];
-      if (newest?.ret_1w != null) expect(t, `${symbol} 1W note`).toMatch(/1W [+-]\d+\.\d%/);
+      if (newest?.ret_1w != null) expect(t, `${symbol} 1W note`).toContain(`1W ${signedPct(newest.ret_1w, 1)}`);
     });
     await expect(page.locator("#sector-heatmap")).toContainText("tint steps at ±1% and ±2%");
+  });
+
+  test("10b. heatmap: a flat sector prints as the app's formatter does (0.00%, 1W 0.0%), untinted and not counted up (review F6; invented moves)", async ({ page }) => {
+    // Invented answer, not market data: eleven tickers, XLI flat on both horizons.
+    const asOf = "2026-09-18";
+    const rets: [string, string, number][] = [
+      ["XLB", "Materials", 0.4], ["XLC", "Communications", 0.3], ["XLE", "Energy", -1.5], ["XLF", "Financials", 0.6],
+      ["XLI", "Industrials", 0], ["XLK", "Technology", 1.2], ["XLP", "Staples", 0.2], ["XLRE", "Real estate", -0.2],
+      ["XLU", "Utilities", 0.1], ["XLV", "Health care", 2.2], ["XLY", "Discretionary", -0.4],
+    ];
+    const body = {
+      as_of: asOf, source: "asset_prices", providers: ["Yahoo"],
+      sectors: rets.map(([symbol, name, r]) => ({
+        symbol, name, date: asOf, close: 100 * (1 + r / 100), providers: ["Yahoo"],
+        ret_1d: r, prev_date: "2026-09-17", prev_close: 100, ret_1w: r, week_date: "2026-09-11", week_close: 100,
+        reason_1d: null, reason_1w: null,
+      })),
+      freshness: {},
+    };
+    await page.route("**/api/sectors", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) }));
+    await open(page);
+    await expect(heatTiles(page)).toHaveCount(11, { timeout: 30_000 });
+    const xli = page.locator("#sector-heatmap [data-symbol='XLI']");
+    const t = await xli.innerText();
+    expect(tileValue(t), `XLI value in "${clean(t)}"`).toBe("0.00%");
+    expect(t).toContain("1W 0.0%");
+    expect((await xli.getAttribute("style")) ?? "").not.toMatch(/40, ?209, ?124|240, ?80, ?63/);
+    const symbols = await heatTiles(page).evaluateAll((els) => els.map((e) => e.getAttribute("data-symbol")));
+    expect(symbols).toEqual(["XLV", "XLK", "XLF", "XLB", "XLC", "XLP", "XLU", "XLI", "XLRE", "XLY", "XLE"]);
+    await expect(hero(page).locator(".mrr-pill")).toHaveText("7 of 11 sectors up");
   });
 
   test("11. surprises: as many rows as the API serves (ten), a σ cell per row, Calendar → lands on News #calendar", async ({ page }) => {
