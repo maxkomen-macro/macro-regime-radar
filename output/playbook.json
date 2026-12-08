@@ -1,15 +1,15 @@
 {
-  "generated_at": "2026-12-07T11:18:28.187346",
+  "generated_at": "2026-12-08T00:35:27.510610",
   "as_of": "2026-10-01",
   "regime": "Overheating",
   "confidence": 0.4889,
   "baseline": "Inflation risk elevated. Prefer real assets (GLD, commodities) and TIPS. Shorten duration — TLT headwinds. USD may strengthen. Value over growth; energy/materials over tech.",
   "because_today": [
     "Because unemployment labor conditions is below trend in the latest reading (week of 2026-11-06, z=-1.95).",
-    "Because today 10Y real yield is positive at 2.95%, real rates are restrictive — a headwind for equities and gold.",
+    "Because today 10Y real yield is positive at 2.90%, real rates are restrictive — a headwind for equities and gold.",
     "Policy rate (FEDFUNDS) is at 3.88%."
   ],
-  "summary": "Regime: Overheating (confidence 49%). Inflation risk elevated. Prefer real assets (GLD, commodities) and TIPS. Shorten duration — TLT headwinds. USD may strengthen. Value over growth; energy/materials over tech. Because unemployment labor conditions is below trend in the latest reading (week of 2026-11-06, z=-1.95). Because today 10Y real yield is positive at 2.95%, real rates are restrictive — a headwind for equities and gold. Policy rate (FEDFUNDS) is at 3.88%.",
+  "summary": "Regime: Overheating (confidence 49%). Inflation risk elevated. Prefer real assets (GLD, commodities) and TIPS. Shorten duration — TLT headwinds. USD may strengthen. Value over growth; energy/materials over tech. Because unemployment labor conditions is below trend in the latest reading (week of 2026-11-06, z=-1.95). Because today 10Y real yield is positive at 2.90%, real rates are restrictive — a headwind for equities and gold. Policy rate (FEDFUNDS) is at 3.88%.",
   "all_baselines": {
     "Goldilocks": "Risk-on. Overweight equities, underweight bonds. Carry strategies work well. Prefer cyclicals over defensives. Credit spreads typically tightening — HYG/LQD favorable.",
     "Overheating": "Inflation risk elevated. Prefer real assets (GLD, commodities) and TIPS. Shorten duration — TLT headwinds. USD may strengthen. Value over growth; energy/materials over tech.",
