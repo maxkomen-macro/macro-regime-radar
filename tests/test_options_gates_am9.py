@@ -449,6 +449,11 @@ def _replay_bad(q):
       _set(("quantities", G.VEGA, "R"), 2.0), lambda r: r["resolve_inputs"][G.VEGA].pop("q")], _listed(G.VEGA)),             # the reviewer's TypeError probe
     ([_set(("quantities", G.VEGA, "tol"), float("nan")),
       _set(("quantities", G.VEGA, "R"), 2.0)], _replay_bad(G.VEGA)),
+    ([_set(("quantities",), 1)], _listed(None)),                                       # CR13-AM9-1: was TypeError
+    ([_set(("quantities",), [{}])], _listed(None)),
+    ([_set(("quantities", G.VEGA, "tol"), 10 ** 400), _set(("quantities", G.VEGA, "lattice_tol"), 0.5),
+      _set(("quantities", G.VEGA, "R"), 2.0), lambda r: r["resolve_inputs"][G.VEGA].pop("q")],
+     _listed(G.VEGA)),                                                                  # CR13-AM9-2: was OverflowError
 ])
 def test_a_malformed_summary_fails_g5_without_a_crash(monkeypatch, edits, check):
     """CR12-AM9-1: a stored summary or record of the wrong shape, or a non-numeric stored value, fails G-5 and is
@@ -467,6 +472,37 @@ def test_stage_c_with_a_malformed_record_is_a_mismatch(monkeypatch):
     rec = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.0, q=Q_AGREE)))
     g5 = A.report([], [rec], [{"id": rec["id"], "quantities": None}], None)["G-5"]
     assert g5["reconstruction_mismatch"] and g5["pass"] is False
+
+
+def test_a_record_that_cannot_be_read_whole_contributes_nothing(monkeypatch):
+    """CR13-AM9: any failure while checking a record rolls back what that record added and lists it (fail-closed)."""
+    rec = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.0, q=Q_AGREE)))
+    assert A.report([], [rec], [], None)["G-5"]["rebuilt"] == 1
+
+    def boom(*a, **k):
+        raise RuntimeError("probe")
+    monkeypatch.setattr(A, "_ref_summary", boom)
+    g5 = A.report([], [rec], [], None)["G-5"]
+    assert g5["rebuilt"] == 0 and g5["pass"] is False
+    assert [u for u in g5["unverified"] if u["quantity"] is None] == [
+        {"id": rec["id"], "quantity": None, "why": "the record cannot be read: RuntimeError: probe"}]
+    assert not any(u["quantity"] == G.VEGA for u in g5["unverified"])
+
+
+@pytest.mark.parametrize("fulls,refs,key", [
+    (lambda r: [r, 5], lambda r: [], "stage_B_unreadable"),
+    (lambda r: [{**r, "id": ["x"]}], lambda r: [], "stage_B_unreadable"),
+    (lambda r: [r], lambda r: [None], "stage_C_unreadable"),
+    (lambda r: [{**r, "cpu_s": "1"}], lambda r: [], "stage_B_bad_cpu"),
+    (lambda r: [{**r, "cpu_s": float("nan")}], lambda r: [], "stage_B_bad_cpu"),
+    (lambda r: [r], lambda r: [{"id": r["id"], "quantities": {}, "cpu_s": -1.0}], "stage_C_bad_cpu"),
+])
+def test_an_unreadable_stage_b_or_c_line_fails_completeness(monkeypatch, fulls, refs, key):
+    """CR13-AM9: a stage B or C line that is not a record with a string id, or a CPU time that is not a finite
+    non-negative number, is listed in completeness and fails every gate; the report never raises."""
+    rec = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.0, q=Q_AGREE)))
+    out = A.report([], fulls(rec), refs(rec), None)
+    assert out["complete"][key] and out["complete"]["pass"] is False and out["G-5"]["pass"] is False
 
 
 def test_refusal_summaries_must_have_every_field(monkeypatch):

@@ -261,12 +261,21 @@ def _keys_why(d, want, what: str) -> list[str]:
     return []
 
 
+def _cpu_ok(v) -> bool:
+    """A recorded CPU time is a finite, non-negative float or int (CR13-AM9: anything else is listed)."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < float("inf")
+
+
 def _ratio(a, b):
     """A diagnostic ratio of two finite numbers, or None: malformed stored values are listed, never a crash
     (CR12-AM9-1)."""
-    def num(v):
-        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
-    return a / b if num(a) and num(b) and b != 0 else None
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (a, b)):
+        return None
+    try:
+        r = a / b                   # CR13-AM9-2: an oversized int overflows; caught, never a crash
+    except ArithmeticError:
+        return None
+    return r if math.isfinite(r) else None
 
 
 def inputs_why(inp) -> list[str]:
@@ -567,6 +576,11 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
     # completeness (CR2-AM9-5, CR3-AM9-2): every dev context once with no error in stage A; every stage B context
     # once, no error, every quantity with a status both ways; every stage C sample context once, no error, every
     # quantity with a status. Checked on the raw records, before any dictionary is built.
+    # CR13-AM9: a stage B or C line that is not a record with a string id is unreadable: listed, never a crash
+    def readable(x) -> bool:
+        return isinstance(x, dict) and isinstance(x.get("id"), str)
+    unread_b, unread_c = [i for i, x in enumerate(fulls) if not readable(x)], [i for i, x in enumerate(refs) if not readable(x)]
+    fulls, refs = [x for x in fulls if readable(x)], [x for x in refs if readable(x)]
     ids = [r["id"] for r in recs]
     errors = sorted(r["id"] for r in recs if "error" in r)
     dev = [r for r in recs if "error" not in r]
@@ -587,15 +601,19 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
     complete = {"stage_A_missing": sorted(want_ids - set(ids)), "stage_A_unexpected": sorted(set(ids) - want_ids),
                 "stage_A_duplicates": dups(ids), "stage_A_errors": errors,
                 "stage_B_missing": sorted(set(want_b) - set(b_ids)), "stage_B_unexpected": sorted(set(b_ids) - set(want_b)),
+                "stage_B_unreadable": unread_b, "stage_C_unreadable": unread_c,
                 "stage_B_duplicates": dups(b_ids), "stage_B_errors": sorted(x["id"] for x in fulls if "error" in x),
                 "stage_B_incomplete": sorted(x["id"] for x in fulls if "error" not in x and not (
                     quantities_ok(x.get("quantities")) and quantities_ok(x.get("old")) and all(
-                        q in (x.get("counterfactual") or {}) and q in (x.get("resolve_inputs") or {})
+                        isinstance(x.get("counterfactual"), dict) and isinstance(x.get("resolve_inputs"), dict)
+                        and q in x["counterfactual"] and q in x["resolve_inputs"]
                         for q, v in x["quantities"].items() if v.get("lattice_tol") is not None))),
                 "stage_C_missing": sorted(set(want_c) - set(c_ids)), "stage_C_unexpected": sorted(set(c_ids) - set(want_c)),
                 "stage_C_duplicates": dups(c_ids), "stage_C_errors": sorted(x["id"] for x in refs if "error" in x),
                 "stage_C_incomplete": sorted(x["id"] for x in refs if "error" not in x
                                              and not quantities_ok(x.get("quantities")))}
+    complete["stage_B_bad_cpu"] = sorted(x["id"] for x in fulls if not _cpu_ok(x.get("cpu_s")))
+    complete["stage_C_bad_cpu"] = sorted(x["id"] for x in refs if not _cpu_ok(x.get("cpu_s")))
     full = {x["id"]: x for x in fulls if "error" not in x}
     complete["pass"] = not any(complete.values())
     # G-1: dividend sensitivities answered by the FD route, inside the frozen claim regions, re-measure set; scored by
@@ -604,9 +622,15 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
     per_group: dict = {}
     fd_ret, scored, unscored, bad, exact_rows = [], [], [], [], []
     scores = {}
+    unscorable = []
     for r in dev:
         if r["id"] in full and "error" not in full[r["id"]]:
-            scores[r["id"]] = _scored(r, full)
+            try:
+                scores[r["id"]] = _scored(r, full)
+            except Exception as e:       # CR13-AM9: a malformed stage B reference fails completeness, never a crash
+                unscorable.append(f"{r['id']}: {type(e).__name__}: {e}")
+    complete["stage_B_unscorable"] = unscorable
+    complete["pass"] = not any(v for k, v in complete.items() if k != "pass")
     for r in dev:
         if r["id"] not in rm or r["id"] not in scores:
             continue
@@ -701,101 +725,112 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
     cfg = _W.get("cfg") or run_p3.greek_config(json.loads(FREEZE_PATH.read_text())["config"])
     diffs, unexplained, derivation_bad, rebuild_bad, replay_bad = [], [], [], [], []
     unverified, rebuilt, refusals, stricter = [], 0, 0, []
+    acc = (diffs, unexplained, derivation_bad, rebuild_bad, replay_bad, unverified, stricter)
     for x in fulls:
         if "error" in x:
             continue
-        # RC3-2: recorded inputs and counterfactuals belong to quantities only, and to studied ones (checked below)
-        for side in ("resolve_inputs", "counterfactual"):
-            if not isinstance(x.get(side), dict):
-                unverified.append({"id": x["id"], "quantity": None, "why": f"no {side} record"})
-            else:
-                for q in sorted(set(x[side]) - set(x.get("quantities") or {})):
-                    unverified.append({"id": x["id"], "quantity": q, "why": f"{side} for a quantity not studied"})
-        # CR12-AM9-1: a record or summary of the wrong shape is listed as unverified, never a crash
-        qs, olds = x.get("quantities"), x.get("old")
-        if not isinstance(qs, dict):
-            unverified.append({"id": x["id"], "quantity": None, "why": "the quantities are not a record"})
-            continue
-        if not isinstance(olds, dict):
-            unverified.append({"id": x["id"], "quantity": None, "why": "the frozen summaries are not a record"})
-            olds = {}
-        for q in sorted(qs):
-            nv, ov = qs[q], olds.get(q)
-            if not isinstance(nv, dict) or not isinstance(ov, dict):
-                unverified.append({"id": x["id"], "quantity": q,
-                                   "why": "a stored summary (new or frozen) is missing or not a record"})
+        # CR13-AM9: whatever else a record holds, a record that cannot be read whole is listed as unverified,
+        # contributes nothing else and fails G-5 (fail-closed), never a crash
+        mark = (rebuilt, refusals, [len(v) for v in acc])
+        try:
+            # CR12-AM9-1, CR13-AM9-1: a record or summary of the wrong shape is listed as unverified, never a crash
+            qs, olds = x.get("quantities"), x.get("old")
+            if not isinstance(qs, dict) or not all(isinstance(q, str) for q in qs):
+                unverified.append({"id": x["id"], "quantity": None, "why": "the quantities are not a record"})
                 continue
-            ri, cfs = x.get("resolve_inputs"), x.get("counterfactual")
-            ri, cfs = (ri if isinstance(ri, dict) else {}), (cfs if isinstance(cfs, dict) else {})
-            inp = ri.get(q)
-            stored_new, stored_old = {k: nv.get(k) for k in CMP_KEYS}, {k: ov.get(k) for k in CMP_KEYS}
-            cf, lo, ln = None, {}, {}
-            a_, b_ = stored_new, stored_old
-            # re-check RC3-1: the dev context decides first whether the quantity is refused before any solve or
-            # studied; RC3-2: only a studied quantity may carry recorded inputs and a counterfactual
-            try:
-                want = expected_refusal(x["id"], q, cfg)
-            except Exception as e:
-                unverified.append({"id": x["id"], "quantity": q, "why": f"not a dev context: {e}"})
-                continue
-            if want is not None:
-                why_not = refusal_why(want, nv, ov)
-                if q in ri or q in cfs:
-                    why_not.append("a refused quantity carries recorded inputs or a counterfactual")
-                if why_not:
-                    unverified.append({"id": x["id"], "quantity": q, "why": "; ".join(why_not)})
+            # RC3-2: recorded inputs and counterfactuals belong to quantities only, and to studied ones (checked below)
+            for side in ("resolve_inputs", "counterfactual"):
+                if not isinstance(x.get(side), dict):
+                    unverified.append({"id": x["id"], "quantity": None, "why": f"no {side} record"})
                 else:
-                    refusals += 1
-            else:
-                why_not = (inputs_why(inp) + _keys_why(cfs.get(q), REF_KEYS, "the stored counterfactual")
-                           + _keys_why(nv, NEW_SUMMARY_KEYS, "the new summary")
-                           + _keys_why(ov, OLD_SUMMARY_KEYS, "the frozen summary"))
-                if not why_not:
-                    why_not = (_keys_why(nv["lattice"], LAT_SUMMARY, "the new lattice summary")
-                               + _keys_why(ov["lattice"], LAT_SUMMARY, "the frozen lattice summary"))
-                if not why_not:
-                    try:
-                        bad = lattice_derivation(q, inp, old_gr)
-                        got_new, got_old, got_cf = rebuild(inp, old_gr)
-                    except Exception as e:          # RC3-3: a malformed call is listed, never a crash
-                        why_not = [f"the recorded call does not replay: {type(e).__name__}: {e}"]
-                if why_not:
-                    unverified.append({"id": x["id"], "quantity": q, "why": "; ".join(why_not)})
-            if want is None and not why_not:
-                if bad:
-                    derivation_bad.append({"id": x["id"], "quantity": q, "fields": bad})
-                rebuilt += 1
-                a_, b_ = {k: got_new.get(k) for k in CMP_KEYS}, {k: got_old.get(k) for k in CMP_KEYS}
-                if (_ref_summary(got_new, inp["lattice"]) != _stored_summary(nv)
-                        or nv.get("lattice_tol") != inp.get("lattice_tol")
-                        or nv.get("lattice_stricter_why") != got_new.get("lattice_stricter_why")):   # CR10-AM9-1
-                    replay_bad.append({"id": x["id"], "quantity": q})
-                stored_cf = cfs[q]
-                if (_ref_summary(got_old, frozen_lattice(inp, old_gr)) != _stored_summary(ov)
-                        or {k: got_cf.get(k) for k in REF_KEYS} != {k: stored_cf.get(k) for k in REF_KEYS}):  # CR10-AM9-2
-                    rebuild_bad.append({"id": x["id"], "quantity": q})
-                cf = {k: got_cf.get(k) for k in CMP_KEYS}
-                if got_new.get("lattice_stricter_why"):
-                    stricter.append(f"{x['id']} {q}")
-                lo = (got_old.get("corroborators") or {}).get("lattice") or {}
-                ln = (got_new.get("corroborators") or {}).get("lattice") or {}
-                if bad:
-                    cf = None                     # a mis-stated lattice explains nothing
-            if a_ == b_:
-                continue
-            why = [w for w in (ln.get("why") or []) if w.startswith("lattice ")]
-            # explained only as a lattice qualification flip caused by E.2's stated bump alone, reproduced by the
-            # frozen resolver given that bump and the frozen u_seq, all rebuilt here (OR-4, CR6-AM9-1, RC-3)
-            flip = (bool(lo.get("qualified")) and not ln.get("qualified") and why == [GR.LATTICE_BUMP_WHY]
-                    and cf is not None and cf == a_)
-            lat = inp["lattice"] if want is None and not why_not else {}
-            d = {"id": x["id"], "quantity": q, "old": b_, "new": a_, "new_lattice_why": why,
-                 "raw_over_tol": _ratio(lat.get("u_bump_raw"), nv.get("tol")),
-                 "lattice_tol_over_tol": _ratio(nv.get("lattice_tol"), nv.get("tol")),
-                 "cause": ("lattice qualification flip: " + "; ".join(why)) if flip else "unexplained"}
-            diffs.append(d)
-            if not flip:
-                unexplained.append(d)
+                    for q in sorted(map(str, set(x[side]) - set(qs))):
+                        unverified.append({"id": x["id"], "quantity": q, "why": f"{side} for a quantity not studied"})
+            if not isinstance(olds, dict):
+                unverified.append({"id": x["id"], "quantity": None, "why": "the frozen summaries are not a record"})
+                olds = {}
+            for q in sorted(qs):
+                nv, ov = qs[q], olds.get(q)
+                if not isinstance(nv, dict) or not isinstance(ov, dict):
+                    unverified.append({"id": x["id"], "quantity": q,
+                                       "why": "a stored summary (new or frozen) is missing or not a record"})
+                    continue
+                ri, cfs = x.get("resolve_inputs"), x.get("counterfactual")
+                ri, cfs = (ri if isinstance(ri, dict) else {}), (cfs if isinstance(cfs, dict) else {})
+                inp = ri.get(q)
+                stored_new, stored_old = {k: nv.get(k) for k in CMP_KEYS}, {k: ov.get(k) for k in CMP_KEYS}
+                cf, lo, ln = None, {}, {}
+                a_, b_ = stored_new, stored_old
+                # re-check RC3-1: the dev context decides first whether the quantity is refused before any solve or
+                # studied; RC3-2: only a studied quantity may carry recorded inputs and a counterfactual
+                try:
+                    want = expected_refusal(x["id"], q, cfg)
+                except Exception as e:
+                    unverified.append({"id": x["id"], "quantity": q, "why": f"not a dev context: {e}"})
+                    continue
+                if want is not None:
+                    why_not = refusal_why(want, nv, ov)
+                    if q in ri or q in cfs:
+                        why_not.append("a refused quantity carries recorded inputs or a counterfactual")
+                    if why_not:
+                        unverified.append({"id": x["id"], "quantity": q, "why": "; ".join(why_not)})
+                    else:
+                        refusals += 1
+                else:
+                    why_not = (inputs_why(inp) + _keys_why(cfs.get(q), REF_KEYS, "the stored counterfactual")
+                               + _keys_why(nv, NEW_SUMMARY_KEYS, "the new summary")
+                               + _keys_why(ov, OLD_SUMMARY_KEYS, "the frozen summary"))
+                    if not why_not:
+                        why_not = (_keys_why(nv["lattice"], LAT_SUMMARY, "the new lattice summary")
+                                   + _keys_why(ov["lattice"], LAT_SUMMARY, "the frozen lattice summary"))
+                    if not why_not:
+                        try:
+                            bad = lattice_derivation(q, inp, old_gr)
+                            got_new, got_old, got_cf = rebuild(inp, old_gr)
+                        except Exception as e:          # RC3-3: a malformed call is listed, never a crash
+                            why_not = [f"the recorded call does not replay: {type(e).__name__}: {e}"]
+                    if why_not:
+                        unverified.append({"id": x["id"], "quantity": q, "why": "; ".join(why_not)})
+                if want is None and not why_not:
+                    if bad:
+                        derivation_bad.append({"id": x["id"], "quantity": q, "fields": bad})
+                    rebuilt += 1
+                    a_, b_ = {k: got_new.get(k) for k in CMP_KEYS}, {k: got_old.get(k) for k in CMP_KEYS}
+                    if (_ref_summary(got_new, inp["lattice"]) != _stored_summary(nv)
+                            or nv.get("lattice_tol") != inp.get("lattice_tol")
+                            or nv.get("lattice_stricter_why") != got_new.get("lattice_stricter_why")):   # CR10-AM9-1
+                        replay_bad.append({"id": x["id"], "quantity": q})
+                    stored_cf = cfs[q]
+                    if (_ref_summary(got_old, frozen_lattice(inp, old_gr)) != _stored_summary(ov)
+                            or {k: got_cf.get(k) for k in REF_KEYS} != {k: stored_cf.get(k) for k in REF_KEYS}):  # CR10-AM9-2
+                        rebuild_bad.append({"id": x["id"], "quantity": q})
+                    cf = {k: got_cf.get(k) for k in CMP_KEYS}
+                    if got_new.get("lattice_stricter_why"):
+                        stricter.append(f"{x['id']} {q}")
+                    lo = (got_old.get("corroborators") or {}).get("lattice") or {}
+                    ln = (got_new.get("corroborators") or {}).get("lattice") or {}
+                    if bad:
+                        cf = None                     # a mis-stated lattice explains nothing
+                if a_ == b_:
+                    continue
+                why = [w for w in (ln.get("why") or []) if w.startswith("lattice ")]
+                # explained only as a lattice qualification flip caused by E.2's stated bump alone, reproduced by the
+                # frozen resolver given that bump and the frozen u_seq, all rebuilt here (OR-4, CR6-AM9-1, RC-3)
+                flip = (bool(lo.get("qualified")) and not ln.get("qualified") and why == [GR.LATTICE_BUMP_WHY]
+                        and cf is not None and cf == a_)
+                lat = inp["lattice"] if want is None and not why_not else {}
+                d = {"id": x["id"], "quantity": q, "old": b_, "new": a_, "new_lattice_why": why,
+                     "raw_over_tol": _ratio(lat.get("u_bump_raw"), nv.get("tol")),
+                     "lattice_tol_over_tol": _ratio(nv.get("lattice_tol"), nv.get("tol")),
+                     "cause": ("lattice qualification flip: " + "; ".join(why)) if flip else "unexplained"}
+                diffs.append(d)
+                if not flip:
+                    unexplained.append(d)
+        except Exception as e:
+            rebuilt, refusals = mark[0], mark[1]
+            for v, n in zip(acc, mark[2]):
+                del v[n:]
+            unverified.append({"id": x["id"], "quantity": None,
+                               "why": f"the record cannot be read: {type(e).__name__}: {e}"})
     # stage C: the frozen code run whole against stage B's rebuild, the whole summary (every REF_KEY, u_L included,
     # and the lattice's G, u_seq, u_bump, E, flags; outside review OR-5)
     mismatch = []
@@ -821,8 +856,8 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
     g5["pass"] = (complete["pass"] and not unexplained and not mismatch and not replay_bad and not derivation_bad
                   and not rebuild_bad and not unverified and rebuilt + refusals == g5["quantities"])
     cpu = {"stage_A": sum(r.get("cpu_s", 0.0) for r in recs) / 3600.0,
-           "stage_B": sum(x.get("cpu_s", 0.0) for x in fulls) / 3600.0,
-           "stage_C": sum(x.get("cpu_s", 0.0) for x in refs) / 3600.0}
+           "stage_B": sum(x["cpu_s"] for x in fulls if _cpu_ok(x.get("cpu_s"))) / 3600.0,
+           "stage_C": sum(x["cpu_s"] for x in refs if _cpu_ok(x.get("cpu_s"))) / 3600.0}
     cpu["total"] = sum(cpu.values())
     gates = {"G-1": g1, "G-2": g2, "G-3": g3, "G-4": g4, "G-5": g5}
     return {"complete": complete, "cpu_hours": cpu, **gates, "pass": complete["pass"] and all(g["pass"] for g in gates.values())}
