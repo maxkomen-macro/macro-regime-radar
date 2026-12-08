@@ -346,3 +346,19 @@ def test_a_lattice_without_a_value_has_only_null_derived_fields():
     assert A.lattice_derivation(G.GAMMA, inp, old_gr) == []
     inp["lattice"]["u_seq_frozen"] = 1.0                                    # the reviewer's gamma probe
     assert A.lattice_derivation(G.GAMMA, inp, old_gr) == ["u_seq_frozen"]
+
+
+def test_g5_checks_the_stored_stricter_reasons_and_the_whole_counterfactual(monkeypatch):
+    """Code review CR10-AM9-1 and -2: the stored lattice_stricter_why and every stored counterfactual field are
+    compared with the rebuild, and stricter_reason_only comes from the rebuilt results."""
+    rec = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.025, E=0.5 / 3, q=Q_AGREE)))
+    g5 = A.report([], [rec], [], None)["G-5"]
+    assert g5["stricter_reason_only"] == [f"{rec['id']} {G.VEGA}"] and g5["replay_mismatch"] == []
+    bad = json.loads(json.dumps(rec))
+    bad["quantities"][G.VEGA]["lattice_stricter_why"] = None
+    got = A.report([], [bad], [], None)["G-5"]
+    assert got["replay_mismatch"] == [{"id": rec["id"], "quantity": G.VEGA}]
+    assert got["stricter_reason_only"] == [f"{rec['id']} {G.VEGA}"]           # from the rebuild, not the record
+    bad = json.loads(json.dumps(rec))
+    bad["counterfactual"][G.VEGA]["u_L"] = 987.0
+    assert A.report([], [bad], [], None)["G-5"]["rebuild_mismatch"] == [{"id": rec["id"], "quantity": G.VEGA}]

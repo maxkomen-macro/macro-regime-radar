@@ -665,7 +665,7 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
     old_gr = _W.get("old_gr") or _frozen_reference()
     cfg = _W.get("cfg") or run_p3.greek_config(json.loads(FREEZE_PATH.read_text())["config"])
     diffs, unexplained, derivation_bad, rebuild_bad, replay_bad = [], [], [], [], []
-    unverified, rebuilt, refusals = [], 0, 0
+    unverified, rebuilt, refusals, stricter = [], 0, 0, []
     for x in fulls:
         if "error" in x:
             continue
@@ -690,13 +690,16 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
                 rebuilt += 1
                 a_, b_ = {k: got_new.get(k) for k in CMP_KEYS}, {k: got_old.get(k) for k in CMP_KEYS}
                 if (_ref_summary(got_new, inp["lattice"]) != _stored_summary(nv)
-                        or nv.get("lattice_tol") != inp.get("lattice_tol")):
+                        or nv.get("lattice_tol") != inp.get("lattice_tol")
+                        or nv.get("lattice_stricter_why") != got_new.get("lattice_stricter_why")):   # CR10-AM9-1
                     replay_bad.append({"id": x["id"], "quantity": q})
                 stored_cf = (x.get("counterfactual") or {}).get(q) or {}
                 if (_ref_summary(got_old, frozen_lattice(inp, old_gr)) != _stored_summary(ov)
-                        or {k: got_cf.get(k) for k in CMP_KEYS} != {k: stored_cf.get(k) for k in CMP_KEYS}):
+                        or {k: got_cf.get(k) for k in REF_KEYS} != {k: stored_cf.get(k) for k in REF_KEYS}):  # CR10-AM9-2
                     rebuild_bad.append({"id": x["id"], "quantity": q})
                 cf = {k: got_cf.get(k) for k in CMP_KEYS}
+                if got_new.get("lattice_stricter_why"):
+                    stricter.append(f"{x['id']} {q}")
                 lo = (got_old.get("corroborators") or {}).get("lattice") or {}
                 ln = (got_new.get("corroborators") or {}).get("lattice") or {}
                 if bad:
@@ -732,8 +735,7 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
           "derivation_mismatch": derivation_bad, "rebuild_mismatch": rebuild_bad,
           "rebuilt": rebuilt, "refusals_verified": refusals, "unverified": unverified,
           "quantities": sum(len(x.get("quantities") or {}) for x in fulls if "error" not in x),
-          "stricter_reason_only": sorted(f"{x['id']} {q}" for x in fulls if "error" not in x
-                                         for q, v in (x.get("quantities") or {}).items() if v.get("lattice_stricter_why"))}
+          "stricter_reason_only": sorted(stricter)}
     g5["pass"] = (complete["pass"] and not unexplained and not mismatch and not replay_bad and not derivation_bad
                   and not rebuild_bad and not unverified and rebuilt + refusals == g5["quantities"])
     cpu = {"stage_A": sum(r.get("cpu_s", 0.0) for r in recs) / 3600.0,
