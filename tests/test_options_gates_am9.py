@@ -159,7 +159,7 @@ def _pair(old_q, new_q, why=("lattice bump term above 0.03 tolerances",), new_st
     return {"id": "G1-nodiv/0", "quantities": {G.VEGA: {**nv, "tol": 1.0, "lattice": {}}},
             "old": {G.VEGA: {"status": "resolved", "R": 1.0, "u": 0.1, "corroborated_by": ["lattice"],
                              "corroborators": cor(old_q)}},
-            "counterfactual": {G.VEGA: dict(nv) if cf is True else cf}}
+            "counterfactual": {G.VEGA: dict(nv) if cf is True else cf}, "cpu_s": 0.5}
 
 
 def test_g5_explains_nothing_without_recorded_inputs():
@@ -305,7 +305,7 @@ def _refusal_record(group, idx, name, cfg):
     summ = {**{k: None for k in A.REF_KEYS}, "status": f"unresolved: {sp}",
             "lattice": {k: None for k in A.LAT_SUMMARY}}
     rec = {"id": c.id, "quantities": {name: summ}, "old": {name: json.loads(json.dumps(summ))},
-           "counterfactual": {}, "resolve_inputs": {}}
+           "counterfactual": {}, "resolve_inputs": {}, "cpu_s": 0.5}     # stage B writes cpu_s on every record
     return rec
 
 
@@ -505,6 +505,21 @@ def test_an_unreadable_stage_b_or_c_line_fails_completeness(monkeypatch, fulls, 
     rec = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.0, q=Q_AGREE)))
     out = A.report([], fulls(rec), refs(rec), None)
     assert out["complete"][key] and out["complete"]["pass"] is False and out["G-5"]["pass"] is False
+
+
+@pytest.mark.parametrize("studied", [True, False])
+def test_a_record_with_a_bad_cpu_time_counts_nothing(monkeypatch, studied):
+    """CR15-AM9-1: a stage B record that completeness rejects adds neither a rebuild nor a verified refusal."""
+    if studied:
+        rec = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.0, q=Q_AGREE)))
+    else:
+        monkeypatch.setattr(A, "_W", {"old_gr": frozen.load(frozen.REFERENCE), "cfg": G.GreekConfig()})
+        rec = _refusal_record("G0-exempt", 1, G.DIVIDEND, G.GreekConfig())
+    g5 = A.report([], [rec], [], None)["G-5"]
+    assert g5["rebuilt"] + g5["refusals_verified"] == 1
+    rec["cpu_s"] = 10 ** 400
+    g5 = A.report([], [rec], [], None)["G-5"]
+    assert g5["rebuilt"] == 0 and g5["refusals_verified"] == 0 and g5["pass"] is False
 
 
 def test_refusal_summaries_must_have_every_field(monkeypatch):

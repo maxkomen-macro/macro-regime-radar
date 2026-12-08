@@ -736,6 +736,9 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
             continue
         # CR13-AM9: whatever else a record holds, a record that cannot be read whole is listed as unverified,
         # contributes nothing else and fails G-5 (fail-closed), never a crash
+        if not _cpu_ok(x.get("cpu_s")):             # CR15-AM9-1: a record completeness rejects counts nothing here
+            unverified.append({"id": x["id"], "quantity": None, "why": "the record's CPU time is not a finite number"})
+            continue
         mark = (rebuilt, refusals, [len(v) for v in acc])
         try:
             # CR12-AM9-1, CR13-AM9-1: a record or summary of the wrong shape is listed as unverified, never a crash
