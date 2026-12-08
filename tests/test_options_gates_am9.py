@@ -419,6 +419,56 @@ def test_a_partial_or_contradictory_studied_record_is_listed(monkeypatch, edit, 
     assert len(whys) == 1 and whys[0].startswith(start), whys
 
 
+def _set(path, value):
+    def edit(r):
+        d = r
+        for k in path[:-1]:
+            d = d[k]
+        d[path[-1]] = value
+    return edit
+
+
+def _listed(q):
+    return lambda g5: any(u["quantity"] == q for u in g5["unverified"])
+
+
+def _replay_bad(q):
+    return lambda g5: any(m["quantity"] == q for m in g5["replay_mismatch"])
+
+
+@pytest.mark.parametrize("edits,check", [
+    ([_set(("quantities", G.VEGA), None)], _listed(G.VEGA)),                           # CR12-AM9-1: was AttributeError
+    ([_set(("old", G.VEGA), None)], _listed(G.VEGA)),
+    ([_set(("quantities", G.VEGA), [])], _listed(G.VEGA)),
+    ([_set(("quantities",), [])], _listed(None)),
+    ([_set(("old",), "x")], _listed(None)),
+    ([_set(("quantities", G.VEGA, "tol"), "1.0")], _replay_bad(G.VEGA)),             # was TypeError in a ratio
+    ([_set(("quantities", G.VEGA, "tol"), "1.0"),
+      lambda r: r["resolve_inputs"][G.VEGA].pop("q")], _listed(G.VEGA)),
+    ([_set(("quantities", G.VEGA, "tol"), "1.0"), _set(("quantities", G.VEGA, "lattice_tol"), 0.5),
+      _set(("quantities", G.VEGA, "R"), 2.0), lambda r: r["resolve_inputs"][G.VEGA].pop("q")], _listed(G.VEGA)),             # the reviewer's TypeError probe
+    ([_set(("quantities", G.VEGA, "tol"), float("nan")),
+      _set(("quantities", G.VEGA, "R"), 2.0)], _replay_bad(G.VEGA)),
+])
+def test_a_malformed_summary_fails_g5_without_a_crash(monkeypatch, edits, check):
+    """CR12-AM9-1: a stored summary or record of the wrong shape, or a non-numeric stored value, fails G-5 and is
+    listed; the report never raises."""
+    rec = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.0, q=Q_AGREE)))
+    g5 = A.report([], [rec], [], None)["G-5"]
+    assert _whys(rec, G.VEGA) == [] and not g5["replay_mismatch"] and not _listed(None)(g5)
+    for edit in edits:
+        edit(rec)
+    g5 = A.report([], [rec], [], None)["G-5"]
+    assert g5["pass"] is False and check(g5)
+
+
+def test_stage_c_with_a_malformed_record_is_a_mismatch(monkeypatch):
+    """CR12-AM9-1: stage C's record of the wrong shape is a mismatch, never a crash."""
+    rec = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.0, q=Q_AGREE)))
+    g5 = A.report([], [rec], [{"id": rec["id"], "quantities": None}], None)["G-5"]
+    assert g5["reconstruction_mismatch"] and g5["pass"] is False
+
+
 def test_refusal_summaries_must_have_every_field(monkeypatch):
     """RC3-3: refusal summaries reduced to their status alone are not accepted."""
     rec = _refusal_record("G0-exempt", 1, G.DIVIDEND, G.GreekConfig())

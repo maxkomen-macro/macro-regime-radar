@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import multiprocessing as mp
 import os
 import sys
@@ -258,6 +259,14 @@ def _keys_why(d, want, what: str) -> list[str]:
     if set(d) != set(want):
         return [f"{what} has fields {sorted(set(d) ^ set(want))} wrong (stage B writes exactly {sorted(want)})"]
     return []
+
+
+def _ratio(a, b):
+    """A diagnostic ratio of two finite numbers, or None: malformed stored values are listed, never a crash
+    (CR12-AM9-1)."""
+    def num(v):
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    return a / b if num(a) and num(b) and b != 0 else None
 
 
 def inputs_why(inp) -> list[str]:
@@ -702,8 +711,20 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
             else:
                 for q in sorted(set(x[side]) - set(x.get("quantities") or {})):
                     unverified.append({"id": x["id"], "quantity": q, "why": f"{side} for a quantity not studied"})
-        for q in sorted(x.get("quantities") or {}):
-            nv, ov = x["quantities"][q], (x.get("old") or {}).get(q) or {}
+        # CR12-AM9-1: a record or summary of the wrong shape is listed as unverified, never a crash
+        qs, olds = x.get("quantities"), x.get("old")
+        if not isinstance(qs, dict):
+            unverified.append({"id": x["id"], "quantity": None, "why": "the quantities are not a record"})
+            continue
+        if not isinstance(olds, dict):
+            unverified.append({"id": x["id"], "quantity": None, "why": "the frozen summaries are not a record"})
+            olds = {}
+        for q in sorted(qs):
+            nv, ov = qs[q], olds.get(q)
+            if not isinstance(nv, dict) or not isinstance(ov, dict):
+                unverified.append({"id": x["id"], "quantity": q,
+                                   "why": "a stored summary (new or frozen) is missing or not a record"})
+                continue
             ri, cfs = x.get("resolve_inputs"), x.get("counterfactual")
             ri, cfs = (ri if isinstance(ri, dict) else {}), (cfs if isinstance(cfs, dict) else {})
             inp = ri.get(q)
@@ -769,8 +790,8 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
                     and cf is not None and cf == a_)
             lat = inp["lattice"] if want is None and not why_not else {}
             d = {"id": x["id"], "quantity": q, "old": b_, "new": a_, "new_lattice_why": why,
-                 "raw_over_tol": (lat.get("u_bump_raw") / nv["tol"]) if lat.get("u_bump_raw") is not None and nv.get("tol") else None,
-                 "lattice_tol_over_tol": (nv.get("lattice_tol") / nv["tol"]) if nv.get("lattice_tol") and nv.get("tol") else None,
+                 "raw_over_tol": _ratio(lat.get("u_bump_raw"), nv.get("tol")),
+                 "lattice_tol_over_tol": _ratio(nv.get("lattice_tol"), nv.get("tol")),
                  "cause": ("lattice qualification flip: " + "; ".join(why)) if flip else "unexplained"}
             diffs.append(d)
             if not flip:
@@ -781,8 +802,12 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
     for x in refs:
         if "error" in x or x["id"] not in full:
             continue
-        for q, v in (x.get("quantities") or {}).items():
-            st = (full[x["id"]].get("old") or {}).get(q) or {}
+        qs, olds = x.get("quantities"), full[x["id"]].get("old")
+        if not isinstance(qs, dict):
+            mismatch.append({"id": x["id"], "quantity": None, "frozen_run": qs, "stage_B": None})
+            continue
+        for q, v in qs.items():
+            st = (olds if isinstance(olds, dict) else {}).get(q) or {}
             if v != st:
                 mismatch.append({"id": x["id"], "quantity": q, "frozen_run": v, "stage_B": st})
     g5 = {"contexts": len(full), "differences": diffs, "unexplained": unexplained,
@@ -790,7 +815,8 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
           "reconstruction_checked": len(refs), "reconstruction_mismatch": mismatch, "replay_mismatch": replay_bad,
           "derivation_mismatch": derivation_bad, "rebuild_mismatch": rebuild_bad,
           "rebuilt": rebuilt, "refusals_verified": refusals, "unverified": unverified,
-          "quantities": sum(len(x.get("quantities") or {}) for x in fulls if "error" not in x),
+          "quantities": sum(len(x["quantities"]) for x in fulls
+                            if "error" not in x and isinstance(x.get("quantities"), dict)),
           "stricter_reason_only": sorted(stricter)}
     g5["pass"] = (complete["pass"] and not unexplained and not mismatch and not replay_bad and not derivation_bad
                   and not rebuild_bad and not unverified and rebuilt + refusals == g5["quantities"])
