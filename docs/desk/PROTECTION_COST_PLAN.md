@@ -1,8 +1,8 @@
 # Plan: protection-cost card on Desk › Technicals
 
-Status: **revision 5, proposed, awaiting the owner's approval** (2026-12-08). Nothing here is built. Method name: `pc-v1`.
+Status: **revision 6, proposed, awaiting the owner's approval** (2026-12-08). Nothing here is built. Method name: `pc-v1`.
 
-History: revisions 1 to 4 (`837a1aa`, `e428635b`, `0207c8c5`, `d425b106`) each drew REQUEST CHANGES from the outside review. Revision 4's re-check raised findings 37–47 and left some earlier ones partly open. On 2026-12-07 the owner set v1's scope (OWNER DECISION 4): today's readings only.
+History: revisions 1 to 5 (`837a1aa`, `e428635b`, `0207c8c5`, `d425b106`, `443f1c58`) each drew REQUEST CHANGES from the outside review. Revision 5's re-check raised findings 48–54 and left some earlier ones partly open. Where a rule would get complex, this revision withholds conservatively instead. On 2026-12-07 the owner set v1's scope (OWNER DECISION 4): today's readings only.
 
 This revision answers every open finding. The last table maps each finding to its section and to the named test or acceptance item that proves it.
 
@@ -25,7 +25,7 @@ Every number traces to that session's stored chain and stored inputs. When today
 4. **Derive.** From then on, the refresh computes `pc-v1` results.
 5. **Serve.** A worker item fills the `/technicals` `vol` block and `GET /vol`.
 
-**Effort:** about 11 to 13 working days of build in three PRs (data and capture; freeze; serving), plus about two weeks of capture between PR 1's merge and the freeze.
+**Effort:** about 12 to 14 working days of build in three PRs (data and capture; freeze; serving), plus about two weeks of capture between PR 1's merge and the freeze.
 
 ## What exists today
 
@@ -46,12 +46,22 @@ Every number traces to that session's stored chain and stored inputs. When today
 
 v1 adds no marketplace requests. Each full run makes two ordinary EODHD requests with the options token, read only through `option_snapshots.options_token()`: `/eod/SPY.US` for raw closes and `/div/SPY.US` from two years back.
 
-## Two small shared-code changes (owner approves with the plan)
+## Three small shared-code changes (owner approves with the plan)
 
-Both are behaviour-preserving for existing callers and are proven so by tests.
+All three preserve behaviour for existing callers, and tests prove it. Together they define one conversion path from EODHD's wire rows to the Finder's input, shared by the Finder and the derive step (finding 48).
 
-1. **`api/desk_options.dividend_rows(raw_rows, through)`**: a pure function factored out of `_dividends`. `_dividends` keeps fetching, then calls it. The Finder's output is byte-identical, pinned by its existing tests plus `test_dividend_rows_extraction_is_identical`. The derive step calls only the pure function, on stored rows, and never fetches inside stages B or C.
-2. **`EodhdClient.dividends(..., strict=False)`**: with `strict=True` it raises on a non-list answer, the pattern `splits` already uses. The default is unchanged.
+1. **`api/providers/market.dividend_from_wire(d)`.** A pure function factored out of `corporate_actions`'s list comprehension. It maps a wire row (`date`, `value`, `unadjustedValue`, `currency`, `period`, `declarationDate`, `recordDate`, `paymentDate`) to the corporate-actions shape (`date`, `value` as a float via `_f`, `declaration_date`, `record_date`, `payment_date`, ...).
+2. **`api/desk_options.dividend_rows(ca_rows, through)`.** A pure function factored out of `_dividends`. It maps corporate-actions rows to the Finder's `{ex_date, cum_session, amount, period, declared_on}`. `_dividends` keeps fetching, then calls it.
+3. **`EodhdClient.dividends(..., strict=False)`.** With `strict=True` it raises on a non-list answer or on any element that is not an object, exactly as `splits(strict=True)` does. The lenient default is unchanged.
+
+**The derive step's path** for stored wire rows:
+1. `dividend_from_wire`
+2. identity resolution on the corporate-actions shape, which still carries `payment_date`
+3. `dividend_rows`
+4. `normalize_dividends`
+5. `schedule()`
+
+The derive step never fetches inside stages B or C.
 
 ## Collection and the collector's record (findings 21, 30, 44, 47)
 
@@ -71,11 +81,11 @@ The collector gains two things, both additive. Its existing tests stay and are e
 
 `python -m src.market_data.option_vol` is a new full-mode step in `refresh-data.yml`. It runs after the collector and after "Store allocation price histories", with `continue-on-error: true` and `timeout-minutes: 10`, so its failure never stops other feeds or publication.
 
-Each run has three independent stages. Within each stage:
-1. **Expirations first, uncapped and cheap.** Every pending session more than **10 XNYS sessions** past its own session (counted on the Desk's XNYS calendar) gets its final outcome without an attempt.
+Each run has three independent stages. **Acquisition deadlines apply only to inputs still being acquired**, in stages A and B (finding 50). Within stages A and B:
+1. **Expirations first, uncapped and cheap.** Every session whose input is still unresolved more than **10 XNYS sessions** after its own session (counted on the Desk's XNYS calendar) gets its final input outcome without an attempt.
 2. **Then up to 10 attempts,** least recently attempted first, newest session breaking ties.
 
-So a run of retrying sessions can never starve an older one.
+**Stage C has no age deadline.** A session whose inputs are complete and usable stays eligible until it is derived or gets a pricing-specific final reason; three `error` outcomes in a row give final `pricing_error`. So a freeze that lands late never discards a ready session. Stage C makes up to 10 attempts a run, least recently attempted first, newest breaking ties.
 
 ### Stage A: inputs (always)
 
@@ -98,16 +108,16 @@ See Realized vol.
 
 For each session with a usable inputs row and no `pc-v1` daily row, the method runs from stored inputs and the archived chain, with **no provider call**. All of the session's result rows are written in one transaction. Before the freeze it writes nothing and records `held: pc-v1 not frozen`.
 
-### Publication (finding 37)
+### Publication (findings 37, 53)
 
-Each run's observations, results and events are durable only once that run's database is published. So `MODE_TABLES["full"]` gains:
+Each run's observations, results and events are durable only once that run's database is published. So `MODE_TABLES["full"]` gains five publication triggers:
 - `option_vol_inputs`, `option_vol_realized`, `option_vol_daily`
 - `spy_dividend_obs`
 - `option_vol_events`
 
-An option-only change, including an event-only run, then publishes. All of them are in `ADVISORY_TABLES` too, so they never block a publish.
+An option-only change, including an event-only run, then publishes. **Every option-owned table** in Storage is in `ADVISORY_TABLES`, the child tables included, so no option table ever blocks a publish (finding 53).
 
-Consequence: every full run now records at least one event, so every full run publishes and asks Vercel to rebuild, weekends included. On trading days that already happens.
+Consequence: every full run now records at least one event, so every full run publishes. Where the deploy hook is configured, it also asks Vercel to rebuild, weekends included. On trading days that already happens.
 
 ### Status events (findings 21, 34, 44)
 
@@ -121,11 +131,11 @@ Kinds:
 
 A `derive_start` without a `derive_end` **in the same (run_id, attempt)** reads as interrupted. A rerun is a new attempt and never closes an earlier one. Nothing is updated.
 
-## Dividends (findings 02, 16, 28, 29, 38, 39)
+## Dividends (findings 02, 16, 28, 29, 38, 39, 48, 49)
 
 **Observations.** Every full run fetches `/div/SPY.US` with `strict=True` and records one `spy_dividend_obs` row: `obs_id`, `requested_at`, `completed_at`, run, status, and the content SHA-256. Rows are stored once per content in `spy_dividend_rows`.
 
-- An error, a non-list answer or an empty list is recorded with status `failed` and its kind (SPY pays quarterly, so an empty two-year list is not a valid answer).
+- An error, a non-list answer, a non-object element or an empty list is recorded with status `failed` and its kind (SPY pays quarterly, so an empty two-year list is not a valid answer).
 - A failed observation is never selected.
 
 **Selection for session t.** The latest observation with status `ok` whose **`completed_at`** is before t's close. The close comes from `api.calendar.session_bounds`, early closes included, and the observation must be at most 7 calendar days old.
@@ -136,11 +146,18 @@ A `derive_start` without a `derive_end` **in the same (run_id, attempt)** reads 
 - a row with a declaration date on or before t
 - a row without one, only when its ex-date is on or before t
 
-**Identity.** The identity is (ex-date, payment date, period), with a missing payment date kept as null. The same (ex-date, payment date) with different periods, such as a regular and a special, are distinct payments. A set is **ambiguous** when:
-- two admitted rows share an identity with different amounts, or
-- two different identities share (ex-date, amount, period), which `normalize_dividends` would merge
+**Identity.** Identity resolution runs on the corporate-actions shape, which still carries `payment_date`. The identity is (ex-date, payment date, period), with a missing payment date kept as null; rows with different periods (a regular and a special) are distinct. There are two kinds of conflict.
 
-**What an ambiguity withholds (finding 39).** For each expiry, the owed schedule is computed under every resolution of each ambiguous set: each candidate row alone, all of them, and none of them, each through `normalize_dividends` and `schedule()`. If any two resolutions give a different owed schedule (dates or amounts) for that expiry, the expiry is a final null, "dividend record ambiguous". This catches a past regular dividend that seeds future projections. Otherwise the expiry proceeds with the common schedule.
+- **Kind 1, a revised amount.** Two admitted rows share an identity but have different amounts. Only one can be true.
+  - **Resolution:** for each expiry, compute the owed schedule once per candidate amount (each alone, through `dividend_rows`, `normalize_dividends` and `schedule()`).
+  - If any two candidates give different owed dates or amounts for that expiry, the expiry is a final null, "dividend record ambiguous". This catches a past regular dividend that seeds future projections.
+  - Otherwise the expiry proceeds with the common schedule.
+- **Kind 2, identities the library cannot represent** (finding 49). Two different identities share (ex-date, amount, period). `normalize_dividends` keys on exactly that and would merge them into one payment, though the truth may be two. No resolution is computed through the library. The affected expiries are withheld instead, conservatively:
+  - **Ex-date after the session:** every expiry whose life spans that ex-date is a final null, "dividend record cannot be represented".
+  - **Ex-date on or before the session, period regular:** it could seed projections, so every expiry of the session is a final null.
+  - **Ex-date on or before the session, period not regular:** it is neither owed nor a seed, so nothing is withheld.
+
+**Bound.** Kind 1 resolutions are the product of the candidates per conflicting set. Above 16 combinations, every expiry of the session is a final null, "dividend record too ambiguous".
 
 The rows used, the resolutions compared and the projections are stored per session.
 
@@ -203,15 +220,15 @@ Rejections are counted per reason.
 - **Choice:** the expiry nearest 30 days (tie: the later), then the delta nearest −0.25 (tie: the tighter relative spread, then the lower contract ID).
 - **Stored and shown (decision 3):** contract, expiry and days, strike, delta and vol labelled "calculated", the closing bid and ask as quoted, the spread in dollars and as % of mid, the mid, and the mid as % of spot.
 
-## Cross-check against EODHD's own IV (findings 07, 19, 33, 41)
+## Cross-check against EODHD's own IV (findings 07, 19, 33, 41, 51, 54)
 
-A vendor IV is **comparable** only if it is finite and positive and, after the unit confirmed by calibration, below 5.0 (500%). Others are counted and excluded. Each check compares only comparable contracts among the contributors of the field it governs.
+**Unit first (finding 54).** Calibration establishes EODHD's IV unit from raw matched contracts: the median ratio of vendor IV to our IV over comparable-candidate contracts must lie within [0.8, 1.25] (decimal) or [80, 125] (percent). Otherwise calibration refuses with "ambiguous vendor IV unit" and the freeze cannot proceed. The unit is frozen in `PC_V1` as `VENDOR_IV_SCALE` (1 or 100), and vendor IVs are divided by it. A vendor IV is then **comparable** only if it is finite and 0 < IV < 5.0 in decimal units (exactly 5.0 is excluded). Others are counted and excluded. Each check compares only comparable contracts among the contributors of the field it governs.
 
 | Check | Population | Minimum n [freeze] | Governs |
 | --- | --- | --- | --- |
 | Put wing, 30 days | the 30-day 25-delta put point's contributors (up to 4) | 2 | `iv_25d_put_1m` |
 | Call wing, 30 days | the 30-day 25-delta call point's contributors (up to 4) | 2 | `iv_25d_call_1m` |
-| Skew, 30 days | derived from the two wing checks | both wings checked | `skew_25d_1m_pts`: passed only if both wings passed; withheld if either is flagged; "not cross-checked" if either is below its minimum |
+| Skew, 30 days | derived from the two wing checks, with fixed precedence (finding 51) | — | `skew_25d_1m_pts`: (1) **any flagged wing withholds skew**, whatever the other wing's status, so a withheld wing can never be recovered by subtraction; (2) otherwise any wing below its minimum gives "not cross-checked"; (3) two passes give passed |
 | ATM, 30 / 91 / 182 days | that tenor's ATM contributors (up to 4) | 2 | `atm_iv_1m` = `term.1m` and the implied-vs-realized line; `term.3m`; `term.6m` |
 | The put | that contract | 1 | label only |
 
@@ -261,7 +278,7 @@ Vols are annualized percentage points throughout the `vol` block, as `units` say
 | Nothing derived, newest attempt failing or interrupted | "No reading yet: <reason>" |
 | A field null, withheld, or failing integrity | That stat alone reads "not available" with its reason |
 
-## Storage and integrity (findings 09, 34, 43)
+## Storage and integrity (findings 09, 34, 43, 52)
 
 Raw chains stay in the private archive. Public tables, all insert-only:
 
@@ -274,6 +291,7 @@ Raw chains stay in the private archive. Public tables, all insert-only:
 | `option_vol_daily` | session, method | references, the put, rejected counts, `computed_at` |
 | `option_vol_expiry` | session, method, expiry | forward and its source, pairs count, range, dividends owed, ambiguity status |
 | `option_vol_pair` | session, method, expiry, strike | leg IDs, mids, forward, sigma |
+| `option_vol_quote` | session, method, expiry, contract | every **contributing** quote, and only those: pair legs, point bracket contracts, the selected put. Holds kind, strike, bid, ask, both quote sessions, vendor IV, our IV and delta, and role(s). Usually a few dozen rows a session |
 | `option_vol_point` | session, method, tenor or expiry, point | value or null, reason, bracket expiries, contracts, strikes, deltas, vols, weights |
 | `option_vol_check` | session, method, check | contributor IDs, comparable IDs, n, median, status |
 | `option_vol_events` | run_id, attempt, seq | as above |
@@ -281,10 +299,10 @@ Raw chains stay in the private archive. Public tables, all insert-only:
 **Integrity.** For each served field, the worker verifies that field's own dependency chain under the same session and method. A field whose chain fails is withheld, "integrity check failed", and only fields depending on the broken link disappear. The chain covers:
 1. **Inputs:** the inputs row exists and its SHA-256 matches the daily row's.
 2. **Dividends:** the selected `obs_id` exists, has status `ok`, its rows hash to its content SHA, and it is the observation the selection rule picks for that session.
-3. **Forwards:** every expiry the field uses has an accepted `market` forward, and its stored pairs number at least 2 with a median equal to the forward.
-4. **Points:** the point's bracket expiries and contracts match those expiry and pair rows.
+3. **Forwards:** every expiry the field uses has an accepted `market` forward. Its stored pairs number at least 2, with a median equal to the forward, and each pair's legs exist in `option_vol_quote` with role `pair_leg`.
+4. **Points:** the point's bracket expiries exist in `option_vol_expiry`, and each bracket contract exists in `option_vol_quote` under that expiry with role `bracket` and the stored strike, delta and vol. Wings and the put usually lie outside the parity strikes; they are verified against their own quote rows, never against pair rows (finding 52).
 5. **Checks:** the governing check row's contributor IDs equal the point's bracket contracts as a set.
-6. **The put:** its expiry has an accepted forward, and its contract is stored in that expiry's quotes kept.
+6. **The put:** its expiry has an accepted forward, and its contract exists in `option_vol_quote` with role `put`, with the bid, ask and strike the daily row serves.
 7. **Realized:** exactly 22 stored closes, and recomputation equals the stored value within 1e-12.
 
 `validate_db` runs the same checks over all rows and warns, never blocks.
@@ -299,7 +317,7 @@ Raw chains stay in the private archive. Public tables, all insert-only:
 - an inputs row with spot, a fresh curve, a pre-close dividend observation, and no ambiguity on the 30-day expiries
 - at least one computable 30-day forward
 
-The gate also needs a vendor IV unit identified from comparable IVs, and at least one session where the full 30-day surface and the put are computable, for the hand-check.
+The gate also needs the vendor IV unit established from raw matched contracts (Cross-check, "Unit first") before any comparability is applied, and at least one session where the full 30-day surface and the put are computable, for the hand-check.
 
 The report covers:
 - qualifying vs non-qualifying sessions by reason
@@ -330,7 +348,7 @@ Committed test data is invented (`.claude/rules/test-data.md`).
 
 | # | Decision | Status |
 | --- | --- | --- |
-| Approval | The plan, including the two small shared-code changes | Open |
+| Approval | The plan, including the three small shared-code changes | Open |
 | 1 | Realized series | Decided: SPY, dividend-adjusted closes |
 | 3 | Publish the put's bid and ask | Decided |
 | 4 | Scope: today's readings only | Decided 2026-12-07 (supersedes decision 2) |
@@ -341,7 +359,7 @@ Committed test data is invented (`.claude/rules/test-data.md`).
 
 | Step | Effort | Gate |
 | --- | --- | --- |
-| PR 1, data and capture | 7 to 8 days | Review, workflow approval, merge |
+| PR 1, data and capture | 8 to 9 days | Review, workflow approval, merge |
 | Capture | about 2 weeks elapsed | 10 qualifying sessions |
 | Freeze PR | under a day | Owner confirms values |
 | PR 2, serving | 3 to 4 days | A1–A3, review, merge, Render deploy |
@@ -354,7 +372,7 @@ Committed test data is invented (`.claude/rules/test-data.md`).
 
 ## Review findings: where answered and how proven
 
-Tests are in `tests/test_option_vol.py` unless another file is named. **P1** marks findings 37–45, whose tests are required build acceptance tests.
+Tests are in `tests/test_option_vol.py` unless another file is named. **P1** marks findings 37–45 and 48–52, whose tests are required build acceptance tests. Each P1 fixture below is the reviewer's own counter-example, so the test fails if the defect returns.
 
 | Finding | Section | Proof |
 | --- | --- | --- |
@@ -366,21 +384,21 @@ Tests are in `tests/test_option_vol.py` unless another file is named. **P1** mar
 | 08 states | States | `tests/test_desk_v2_vol.py::test_today_only_no_older_numbers`, `::test_due_time_boundary` |
 | 10 realized label | Card numbers | `test_realized_uses_stored_closes_only` |
 | 11, 24 acceptance | Tests and acceptance A1–A4 | A1–A3 in PR 2; A4 tracked |
-| 13, 36 workflow and decoder | Capture, Card numbers | `tests/test_option_snapshots.py::test_exact_command_with_result_file`, `::test_secrets_only_in_collector_and_derive`, `::test_derive_step_continue_on_error_and_timeout`; `web/src/screens/desk/data/api.test.tsx` equality with the v1 nulls |
+| 13, 36 workflow and decoder | Capture, Card numbers | `tests/test_option_snapshots.py::test_exact_command_with_result_file`, `::test_secrets_only_in_collector_and_derive`, `::test_derive_step_continue_on_error_and_timeout`; `web/src/screens/desk/data/api.test.tsx` decoded-payload equality on both routes with the v1 nulls |
 | 14, 46 constant maturity | Method step 5 | `test_exact_tenor_without_point_uses_neighbours` |
 | 15 conventions | Method step 3 | `test_forward_delta_convention`, `test_skew_sign_richer_puts` |
 | 17 pairs | Method step 2 | `test_pair_resolve_matches_sigma_and_median`, `test_pair_range_below_at_above_limit` |
 | 25, 35 crossings | Method step 4 | `test_near_exact_hit_beside_straddle_counts_once`, `test_two_separate_crossings_ambiguous` |
-| 29 identity | Dividends | `test_same_identity_different_amounts_ambiguous`, `test_equal_amount_different_pay_date_ambiguous`, `test_regular_and_special_same_ex_and_pay_distinct` |
-| 30, 47 replay clock | Collection | `test_derive_time_does_not_change_accepted_contracts`, `test_legacy_clock_marked_and_excluded`, `tests/test_option_snapshots.py::test_manifest_records_classified_at` |
-| **37 P1** publication | Publication | `tests/test_validate_db.py::test_observation_only_run_publishes`, `::test_event_only_run_publishes`, `::test_option_tables_never_block` |
-| **38 P1** dividend source | Shared-code changes, Dividends | `test_stage_c_makes_no_provider_call` (client that raises), `test_failed_or_empty_fetch_never_selected`, `test_late_fetch_after_early_close_not_eligible`, `tests/test_desk_options_api.py::test_dividend_rows_extraction_is_identical`, `tests/test_providers.py::test_dividends_strict_raises_on_non_list` |
-| **39 P1** ambiguity reach | Dividends | `test_ambiguous_past_seed_withholds_projected_expiry`, `test_unaffected_shorter_expiry_proceeds`, `test_distinct_regular_special_pair_proceeds` |
-| **40 P1** queues, realized | Capture, Realized vol | `test_eleven_pending_sessions_all_reach_outcome`, `test_expiry_processed_without_attempt`, `test_interior_gap_with_series_ending_at_t`, `test_realized_after_daily_row` |
-| **41 P1** wing checks | Cross-check | `test_four_puts_zero_calls_skew_not_checked` (through both routes, put quote preserved), `test_non_comparable_vendor_iv_excluded`, `test_label_says_implied_vol` |
-| **42 P1** freeze gate | Calibration | `test_gate_counts_only_qualifying_sessions`, `test_legacy_sessions_only_in_quote_section`, `test_gate_needs_hand_check_case` |
-| **43 P1** integrity | Storage and integrity | `test_integrity_each_link` (each of the 7 links corrupted in turn; only dependent fields withheld) |
+| 30, 47 replay clock | Collection | `test_derive_time_does_not_change_accepted_contracts`, `test_legacy_clock_marked_and_excluded` (a 00:31 stamp under 00:23 vs 00:34 clocks), `tests/test_option_snapshots.py::test_manifest_records_classified_at` |
+| **37 P1**, 53 publication | Publication | `tests/test_validate_db.py::test_observation_only_run_publishes`, `::test_event_only_run_publishes`; `::test_option_tables_never_block`, parameterized over **every** option-owned table, including a pair-row fall from 30 to 20 |
+| **38 P1, 48 P1** dividend source and shape | Shared-code changes, Dividends | `test_wire_fixture_same_through_both_paths`: one wire row with `declarationDate`, `paymentDate` and `"value":"1.00"`, run through the Finder path (mocked client, `corporate_actions`, `_dividends`) and through the derive path. It asserts one identical normalized dividend with the declaration date kept. Also `test_stage_c_makes_no_provider_call` (a client that raises), `test_failed_or_empty_fetch_never_selected`, `test_late_fetch_after_early_close_not_eligible`, `tests/test_desk_options_api.py::test_dividend_rows_extraction_is_identical`, `tests/test_providers.py::test_dividend_from_wire_extraction_is_identical`, `::test_dividends_strict_raises_on_non_list_and_non_object_element`, `::test_dividends_default_still_lenient` |
+| **39 P1, 49 P1**, 02, 29 ambiguity | Dividends | `test_two_one_dollar_records_different_pay_dates_withheld`: a prior $1 quarterly payment plus two future $1 records with the same ex-date and period but different pay dates. Every expiry spanning that ex-date is withheld, never certified at $1. Also `test_ambiguous_past_seed_withholds_projected_expiry` ($1.00 vs $1.10 September seed, December expiry withheld), `test_unaffected_shorter_expiry_proceeds`, `test_distinct_regular_special_pair_proceeds`, `test_past_regular_collision_withholds_session`, `test_past_special_collision_withholds_nothing`, `test_two_ambiguous_sets_combined`, `test_more_than_16_combinations_withholds_session` |
+| **40 P1, 50 P1**, 27 queues | Capture | `test_eleven_pending_inputs_attempt_order`: asserts which sessions are attempted in each run, not merely that each reaches an outcome. Also `test_freeze_delayed_twelve_sessions_still_derives`: 12 sessions captured and usable, freeze lands 12 sessions later, and a daily row is written for every one. Also `test_input_deadline_only_for_unresolved_inputs`, `test_interior_gap_with_series_ending_at_t`, `test_realized_after_daily_row`, `test_three_pricing_errors_final` |
+| **41 P1, 51 P1**, 07, 19 skew status | Cross-check | `test_put_flagged_call_insufficient_withholds_skew` and `test_call_flagged_put_insufficient_withholds_skew` (both through both routes, put quote preserved); `test_four_agreeing_puts_zero_calls_not_cross_checked` vs `test_four_disagreeing_puts_zero_calls_put_withheld`; `test_label_says_implied_vol` |
+| **54** unit | Cross-check, Calibration | `test_ambiguous_vendor_unit_refuses_freeze`, `test_comparable_boundary_at_five` (4.999 in, 5.0 out, 0 and negative and infinite out) |
+| **42 P1** freeze gate | Calibration | `test_gate_counts_only_qualifying_sessions`, `test_legacy_sessions_only_in_quote_section`, `test_gate_needs_hand_check_case`, `test_unit_established_before_comparability` |
+| **43 P1, 52 P1**, 09, 34 integrity | Storage and integrity | `test_integrity_each_link`: the fixture's 25-delta wings and the selected put lie **outside** the three parity strikes. It first asserts both are served. Then it corrupts each of the 7 links in turn (including a deleted dividend observation, a swapped contributor set, and a deleted `option_vol_quote` row for a wing and for the put), asserting each time that only the dependent fields are withheld |
 | **44 P1** attempts, observed | Status events, States | `test_interrupted_first_attempt_then_rerun`, `test_probe_reports_friday_when_monday_due`, `tests/test_option_snapshots.py::test_already_stored_both_paths`, `tests/test_desk_v2_vol.py::test_no_report_for_due_session` |
-| **45 P1** open page | States | `web/src/screens/desk/technicals/TechnicalsPage.test.tsx::masks at expires_at and refetches` (fake timers, unchanged generation, failed refetch, newer reading) |
-| 09, 20, 21, 22, 26, 27, 31, 32, 34 | as 37–45 | covered by the P1 tests above |
+| **45 P1** open page | States | `web/src/screens/desk/technicals/TechnicalsPage.test.tsx` "masks at expires_at and refetches" (fake timers, unchanged generation, failed refetch, newer reading) |
+| 20, 21, 31, 32 | as above | covered by the tests above |
 | 03, 04, 12, 18, 23 | — | Out of scope (decision 4) |
