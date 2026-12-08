@@ -496,6 +496,8 @@ def test_a_record_that_cannot_be_read_whole_contributes_nothing(monkeypatch):
     (lambda r: [{**r, "cpu_s": "1"}], lambda r: [], "stage_B_bad_cpu"),
     (lambda r: [{**r, "cpu_s": float("nan")}], lambda r: [], "stage_B_bad_cpu"),
     (lambda r: [r], lambda r: [{"id": r["id"], "quantities": {}, "cpu_s": -1.0}], "stage_C_bad_cpu"),
+    (lambda r: [{**r, "cpu_s": 10 ** 400}], lambda r: [], "stage_B_bad_cpu"),          # CR14-AM9-1: was OverflowError
+    (lambda r: [r], lambda r: [{"id": r["id"], "quantities": {}, "cpu_s": 10 ** 400}], "stage_C_bad_cpu"),
 ])
 def test_an_unreadable_stage_b_or_c_line_fails_completeness(monkeypatch, fulls, refs, key):
     """CR13-AM9: a stage B or C line that is not a record with a string id, or a CPU time that is not a finite

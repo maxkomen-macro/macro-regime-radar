@@ -263,7 +263,12 @@ def _keys_why(d, want, what: str) -> list[str]:
 
 def _cpu_ok(v) -> bool:
     """A recorded CPU time is a finite, non-negative float or int (CR13-AM9: anything else is listed)."""
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < float("inf")
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return False
+    try:
+        return 0.0 <= float(v) < float("inf")          # CR14-AM9-1: an oversized int does not convert
+    except OverflowError:
+        return False
 
 
 def _ratio(a, b):
@@ -856,8 +861,8 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
     g5["pass"] = (complete["pass"] and not unexplained and not mismatch and not replay_bad and not derivation_bad
                   and not rebuild_bad and not unverified and rebuilt + refusals == g5["quantities"])
     cpu = {"stage_A": sum(r.get("cpu_s", 0.0) for r in recs) / 3600.0,
-           "stage_B": sum(x["cpu_s"] for x in fulls if _cpu_ok(x.get("cpu_s"))) / 3600.0,
-           "stage_C": sum(x["cpu_s"] for x in refs if _cpu_ok(x.get("cpu_s"))) / 3600.0}
+           "stage_B": sum(float(x["cpu_s"]) for x in fulls if _cpu_ok(x.get("cpu_s"))) / 3600.0,
+           "stage_C": sum(float(x["cpu_s"]) for x in refs if _cpu_ok(x.get("cpu_s"))) / 3600.0}
     cpu["total"] = sum(cpu.values())
     gates = {"G-1": g1, "G-2": g2, "G-3": g3, "G-4": g4, "G-5": g5}
     return {"complete": complete, "cpu_hours": cpu, **gates, "pass": complete["pass"] and all(g["pass"] for g in gates.values())}
