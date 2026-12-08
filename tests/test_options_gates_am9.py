@@ -94,7 +94,7 @@ def test_the_frozen_lattice_is_rebuilt_from_the_new_one(monkeypatch):
 def _fake_study(tol_given: float, raw: float = 0.0, G_: float = 1.0, q: dict | None = None):
     """A stand-in for references(): vega's lattice run at pass 1's tolerance `tol_given`, resolved at tolerance 1
     with Q `q` (unqualified by default); every other quantity unresolved without a lattice."""
-    f = {"R": 1.0, "u_ref": 0.01, "u_bump": 0.0, "flags": []}
+    f = {"R": 1.0, "u_ref": 0.01, "u_bump": 0.0, "flags": [], "tol": 1.0}
     q = q or {"G": None, "u_ref": None, "u_bump": None, "flags": ["Q not run"]}
 
     def refs(c, cfg, quantities=GR.QUANTITIES, smooth_divs=False, **_):
@@ -156,7 +156,7 @@ def test_the_rebuilt_reference_keeps_no_field_of_the_new_resolver(monkeypatch):
 def _pair(old_q, new_q, why=("lattice bump term above 0.03 tolerances",), new_status="unresolved", cf=True):
     cor = lambda q: {"lattice": {"qualified": q, "agrees": q, "why": [] if q else list(why)}}
     nv = {"status": new_status, "R": None, "u": None, "corroborated_by": [], "corroborators": cor(new_q)}
-    return {"id": "x", "quantities": {G.VEGA: {**nv, "tol": 1.0, "lattice": {}}},
+    return {"id": "G1-nodiv/0", "quantities": {G.VEGA: {**nv, "tol": 1.0, "lattice": {}}},
             "old": {G.VEGA: {"status": "resolved", "R": 1.0, "u": 0.1, "corroborated_by": ["lattice"],
                              "corroborators": cor(old_q)}},
             "counterfactual": {G.VEGA: dict(nv) if cf is True else cf}}
@@ -173,6 +173,8 @@ def test_g5_explains_nothing_without_recorded_inputs():
     assert len(g5(_pair(True, True))["unexplained"]) == 1
     assert len(g5(_pair(False, False))["unexplained"]) == 1
     assert len(g5(_pair(True, False, cf=None))["unexplained"]) == 1
+    got = g5(_pair(True, False))
+    assert got["pass"] is False and G.VEGA in [u["quantity"] for u in got["unverified"]]   # studied, no inputs
 
 
 def test_g5_rejects_a_mis_stated_bump(monkeypatch):
@@ -292,8 +294,8 @@ def test_a_resolver_result_without_valid_inputs_fails_g5(monkeypatch):
     assert g5["rebuilt"] == 0 and g5["pass"] is False
     assert [u["quantity"] for u in g5["unverified"] if u["quantity"] == G.VEGA] == [G.VEGA]
     rec["resolve_inputs"][G.VEGA] = {"tol": 1.0}                              # present but not a whole call
-    assert {"id": rec["id"], "quantity": G.VEGA, "why": "invalid recorded inputs"} in \
-        A.report([], [rec], [], None)["G-5"]["unverified"]
+    got = A.report([], [rec], [], None)["G-5"]["unverified"]
+    assert [u["why"] for u in got if u["quantity"] == G.VEGA][0].startswith("the recorded call has fields")
 
 
 def _refusal_record(group, idx, name, cfg):
@@ -362,3 +364,65 @@ def test_g5_checks_the_stored_stricter_reasons_and_the_whole_counterfactual(monk
     bad = json.loads(json.dumps(rec))
     bad["counterfactual"][G.VEGA]["u_L"] = 987.0
     assert A.report([], [bad], [], None)["G-5"]["rebuild_mismatch"] == [{"id": rec["id"], "quantity": G.VEGA}]
+
+
+# ── re-check 3: the dev context decides refusal or replay; records are exactly what stage B writes ──────────────
+
+def _whys(rec, q):
+    return [u["why"] for u in A.report([], [rec], [], None)["G-5"]["unverified"] if u["quantity"] == q]
+
+
+def test_a_planted_resolved_record_on_a_refused_quantity_fails(monkeypatch):
+    """RC3-1, the reviewer's probe: G0-exempt/1 owes no dividend, so its dividend must be the pre-solve refusal
+    whatever the record says; a whole, consistent studied record planted there is not rebuilt and fails G-5."""
+    src = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.0, q=Q_AGREE)))
+    rec = _refusal_record("G0-exempt", 1, G.DIVIDEND, G.GreekConfig())
+    rec["quantities"][G.DIVIDEND] = src["quantities"][G.VEGA]
+    rec["old"][G.DIVIDEND] = src["old"][G.VEGA]
+    rec["resolve_inputs"][G.DIVIDEND] = src["resolve_inputs"][G.VEGA]
+    rec["counterfactual"][G.DIVIDEND] = src["counterfactual"][G.VEGA]
+    g5 = A.report([], [rec], [], None)["G-5"]
+    assert g5["rebuilt"] == 0 and g5["refusals_verified"] == 0 and g5["pass"] is False
+    assert any("refused quantity carries" in u["why"] for u in g5["unverified"])
+
+
+def test_a_refusal_carrying_a_counterfactual_or_inputs_fails(monkeypatch):
+    """RC3-2: a genuine refusal with a stored counterfactual (or recorded inputs) beside it is not accepted."""
+    monkeypatch.setattr(A, "_W", {"old_gr": frozen.load(frozen.REFERENCE), "cfg": G.GreekConfig()})
+    rec = _refusal_record("G0-exempt", 1, G.DIVIDEND, G.GreekConfig())
+    assert A.report([], [rec], [], None)["G-5"]["refusals_verified"] == 1
+    for side in ("counterfactual", "resolve_inputs"):
+        bad = json.loads(json.dumps(rec))
+        bad[side][G.DIVIDEND] = {**{k: None for k in A.REF_KEYS}, "R": 1.0}
+        g5 = A.report([], [bad], [], None)["G-5"]
+        assert g5["refusals_verified"] == 0 and g5["pass"] is False
+    bad = json.loads(json.dumps(rec))
+    bad["resolve_inputs"]["not-a-quantity"] = {}
+    assert _whys(bad, "not-a-quantity") == ["resolve_inputs for a quantity not studied"]
+
+
+@pytest.mark.parametrize("edit,start", [
+    (lambda r: r["resolve_inputs"][G.VEGA].pop("q"), "the recorded call has fields"),          # was a KeyError
+    (lambda r: r["resolve_inputs"][G.VEGA]["f"].update(tol=999.0), "the recorded FD tol"),
+    (lambda r: r["resolve_inputs"][G.VEGA]["lattice"].pop("u_seq_frozen"), "the recorded lattice has fields"),
+    (lambda r: r["old"][G.VEGA]["lattice"].pop("u_L"), "the frozen lattice summary has fields"),  # an expected null
+    (lambda r: r["quantities"][G.VEGA].pop("lattice_tol"), "the new summary has fields"),
+    (lambda r: r["counterfactual"][G.VEGA].pop("u_L"), "the stored counterfactual has fields"),
+    (lambda r: r["resolve_inputs"][G.VEGA].update(tol="1.0"), "the recorded tol is not"),
+])
+def test_a_partial_or_contradictory_studied_record_is_listed(monkeypatch, edit, start):
+    """RC3-3: every field stage B writes, explicit nulls included, and f.tol == tol; listed, never a crash."""
+    rec = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.0, q=Q_AGREE)))
+    assert _whys(rec, G.VEGA) == []
+    edit(rec)
+    whys = _whys(rec, G.VEGA)
+    assert len(whys) == 1 and whys[0].startswith(start), whys
+
+
+def test_refusal_summaries_must_have_every_field(monkeypatch):
+    """RC3-3: refusal summaries reduced to their status alone are not accepted."""
+    rec = _refusal_record("G0-exempt", 1, G.DIVIDEND, G.GreekConfig())
+    for side in ("quantities", "old"):
+        rec[side][G.DIVIDEND] = {"status": rec[side][G.DIVIDEND]["status"]}
+    g5 = A.report([], [rec], [], None)["G-5"]
+    assert g5["refusals_verified"] == 0 and len(g5["unverified"]) == 1

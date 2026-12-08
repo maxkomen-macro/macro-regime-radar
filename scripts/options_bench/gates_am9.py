@@ -247,15 +247,69 @@ def lattice_derivation(name: str, inp: dict, old_gr) -> list[str]:
 LAT_SUMMARY = ("G", "u_seq", "u_bump", "u_bump_raw", "u_L", "E", "flags")
 
 
-def valid_inputs(inp) -> bool:
-    """Re-check RC2-1: a recorded resolve() call with every field the replay reads."""
-    if not isinstance(inp, dict) or not isinstance(inp.get("f"), dict) or not isinstance(inp.get("lattice"), dict):
-        return False
-    if not isinstance(inp.get("tol"), (int, float)) or not isinstance(inp.get("lattice_tol"), (int, float)):
-        return False
-    if not (inp.get("q") is None or isinstance(inp["q"], dict) and set(Q_KEYS) <= set(inp["q"])):
-        return False
-    return set(F_KEYS) <= set(inp["f"]) and set(L_KEYS) <= set(inp["lattice"])
+NEW_SUMMARY_KEYS = frozenset(REF_KEYS) | {"lattice", "lattice_tol", "lattice_stricter_why"}   # stage B, studied
+OLD_SUMMARY_KEYS = frozenset(REF_KEYS) | {"lattice"}           # stage B's frozen summary, and either refusal summary
+INPUT_KEYS = frozenset(("tol", "f", "lattice", "q", "lattice_tol"))
+
+
+def _keys_why(d, want, what: str) -> list[str]:
+    if not isinstance(d, dict):
+        return [f"{what} is not a record"]
+    if set(d) != set(want):
+        return [f"{what} has fields {sorted(set(d) ^ set(want))} wrong (stage B writes exactly {sorted(want)})"]
+    return []
+
+
+def inputs_why(inp) -> list[str]:
+    """Re-check RC2-1, RC3-3: a recorded resolve() call is exactly what stage B writes (_inputs): every field,
+    explicit nulls included, numbers where numbers are read, and f's own tol equal to the call's."""
+    why = _keys_why(inp, INPUT_KEYS, "the recorded call")
+    if why:
+        return why
+    why += _keys_why(inp["f"], F_KEYS, "the recorded FD side") + _keys_why(inp["lattice"], L_KEYS,
+                                                                          "the recorded lattice")
+    if inp["q"] is not None:
+        why += _keys_why(inp["q"], Q_KEYS, "the recorded Q side")
+    for k in ("tol", "lattice_tol"):
+        if type(inp[k]) is not float or not inp[k] > 0:
+            why.append(f"the recorded {k} is not a positive number")
+    if not why and inp["f"]["tol"] != inp["tol"]:
+        why.append("the recorded FD tol is not the call's tol")
+    return why
+
+
+def expected_refusal(cid: str, name: str, cfg) -> str | None:
+    """Re-check RC3-1: the status references() gives `name` in the dev context `cid` before any solve (the state
+    check, then the quantity's spec), redrawn from the dev seed and the id; None when the quantity is studied (it
+    reaches resolve(), or stops at the work cap or a read outside the grid, which no record here may claim).
+    Raises for an id that is not a dev context."""
+    group, idx = cid.rsplit("/", 1)
+    c = C.to_ctx(cases.case(DEV_SEED, group, int(idx)))
+    bad = G.state_failure(c)
+    if bad is not None or c.days == 0:
+        return f"unresolved: {bad or G.R_EXPIRY}"
+    sp = GR.spec(c, name, cfg)
+    return f"unresolved: {sp}" if isinstance(sp, str) else None
+
+
+def refusal_why(want: str, nv: dict, ov: dict) -> list[str]:
+    """A refused quantity's stored summaries: stage B's exact fields, the same both ways, every value null except
+    the status, which is the pre-solve refusal `want`."""
+    why = _keys_why(nv, OLD_SUMMARY_KEYS, "the new summary") + _keys_why(ov, OLD_SUMMARY_KEYS, "the frozen summary")
+    if why:
+        return why
+    why += _keys_why(nv["lattice"], LAT_SUMMARY, "the new lattice summary") + _keys_why(
+        ov["lattice"], LAT_SUMMARY, "the frozen lattice summary")
+    if why:
+        return why
+    if nv != ov:
+        why.append("the refusal differs between the codes")
+    if any(v is not None for k, v in nv.items() if k not in ("status", "lattice")) or any(
+            v is not None for v in nv["lattice"].values()):
+        why.append("a resolver field or lattice value on a refused quantity")
+    if nv["status"] != want:
+        why.append(f"the status is not the pre-resolver refusal {want!r}")
+    return why
 
 
 def frozen_lattice(inp: dict, old_gr) -> dict:
@@ -276,34 +330,6 @@ def _ref_summary(res: dict, lat: dict) -> dict:
 
 def _stored_summary(v: dict) -> dict:
     return {**{k: v.get(k) for k in REF_KEYS}, "lattice": {k: (v.get("lattice") or {}).get(k) for k in LAT_SUMMARY}}
-
-
-def refusal_why(cid: str, name: str, nv: dict, ov: dict, cfg) -> str | None:
-    """Re-check RC2-1: None when a quantity without recorded inputs is a verified pre-resolver refusal: the same
-    whole summary both ways, no resolver field and no lattice value, and the status that references() gives before
-    any solve (the context's state check, then the quantity's spec), recomputed here from the context, which is
-    redrawn from the dev seed and the id. A refusal after solves began (the work cap, a read outside the grid)
-    cannot be verified without the study and is not accepted."""
-    try:
-        group, idx = cid.rsplit("/", 1)
-        case = cases.case(DEV_SEED, group, int(idx)).to_json()
-    except Exception as e:                # an id that is not a dev context
-        return f"the context cannot be redrawn from the dev seed: {e}"
-    if nv != ov:
-        return "the refusal differs between the codes"
-    if any(v is not None for k, v in nv.items() if k not in ("status", "lattice")) or any(
-            v is not None for v in (nv.get("lattice") or {}).values()):
-        return "a resolver field or lattice value without recorded inputs"
-    c = C.to_ctx(cases.Case.from_json(case))
-    bad = G.state_failure(c)
-    if bad is not None or c.days == 0:
-        want = f"unresolved: {bad or G.R_EXPIRY}"
-    else:
-        sp = GR.spec(c, name, cfg)
-        if not isinstance(sp, str):
-            return "the quantity is studied: a refusal after solves began cannot be verified"
-        want = f"unresolved: {sp}"
-    return None if nv.get("status") == want else f"the status is not the pre-resolver refusal {want!r}"
 
 
 def rebuild(inp: dict, old_gr) -> tuple[dict, dict, dict]:
@@ -669,31 +695,61 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
     for x in fulls:
         if "error" in x:
             continue
+        # RC3-2: recorded inputs and counterfactuals belong to quantities only, and to studied ones (checked below)
+        for side in ("resolve_inputs", "counterfactual"):
+            if not isinstance(x.get(side), dict):
+                unverified.append({"id": x["id"], "quantity": None, "why": f"no {side} record"})
+            else:
+                for q in sorted(set(x[side]) - set(x.get("quantities") or {})):
+                    unverified.append({"id": x["id"], "quantity": q, "why": f"{side} for a quantity not studied"})
         for q in sorted(x.get("quantities") or {}):
             nv, ov = x["quantities"][q], (x.get("old") or {}).get(q) or {}
-            inp = (x.get("resolve_inputs") or {}).get(q)
+            ri, cfs = x.get("resolve_inputs"), x.get("counterfactual")
+            ri, cfs = (ri if isinstance(ri, dict) else {}), (cfs if isinstance(cfs, dict) else {})
+            inp = ri.get(q)
             stored_new, stored_old = {k: nv.get(k) for k in CMP_KEYS}, {k: ov.get(k) for k in CMP_KEYS}
-            cf = None
-            if not valid_inputs(inp):
-                why_not = refusal_why(x["id"], q, nv, ov, cfg)
-                if inp is not None or why_not:
-                    unverified.append({"id": x["id"], "quantity": q,
-                                       "why": "invalid recorded inputs" if inp is not None else why_not})
+            cf, lo, ln = None, {}, {}
+            a_, b_ = stored_new, stored_old
+            # re-check RC3-1: the dev context decides first whether the quantity is refused before any solve or
+            # studied; RC3-2: only a studied quantity may carry recorded inputs and a counterfactual
+            try:
+                want = expected_refusal(x["id"], q, cfg)
+            except Exception as e:
+                unverified.append({"id": x["id"], "quantity": q, "why": f"not a dev context: {e}"})
+                continue
+            if want is not None:
+                why_not = refusal_why(want, nv, ov)
+                if q in ri or q in cfs:
+                    why_not.append("a refused quantity carries recorded inputs or a counterfactual")
+                if why_not:
+                    unverified.append({"id": x["id"], "quantity": q, "why": "; ".join(why_not)})
                 else:
                     refusals += 1
-                a_, b_, lo, ln = stored_new, stored_old, {}, {}
             else:
-                bad = lattice_derivation(q, inp, old_gr)
+                why_not = (inputs_why(inp) + _keys_why(cfs.get(q), REF_KEYS, "the stored counterfactual")
+                           + _keys_why(nv, NEW_SUMMARY_KEYS, "the new summary")
+                           + _keys_why(ov, OLD_SUMMARY_KEYS, "the frozen summary"))
+                if not why_not:
+                    why_not = (_keys_why(nv["lattice"], LAT_SUMMARY, "the new lattice summary")
+                               + _keys_why(ov["lattice"], LAT_SUMMARY, "the frozen lattice summary"))
+                if not why_not:
+                    try:
+                        bad = lattice_derivation(q, inp, old_gr)
+                        got_new, got_old, got_cf = rebuild(inp, old_gr)
+                    except Exception as e:          # RC3-3: a malformed call is listed, never a crash
+                        why_not = [f"the recorded call does not replay: {type(e).__name__}: {e}"]
+                if why_not:
+                    unverified.append({"id": x["id"], "quantity": q, "why": "; ".join(why_not)})
+            if want is None and not why_not:
                 if bad:
                     derivation_bad.append({"id": x["id"], "quantity": q, "fields": bad})
-                got_new, got_old, got_cf = rebuild(inp, old_gr)
                 rebuilt += 1
                 a_, b_ = {k: got_new.get(k) for k in CMP_KEYS}, {k: got_old.get(k) for k in CMP_KEYS}
                 if (_ref_summary(got_new, inp["lattice"]) != _stored_summary(nv)
                         or nv.get("lattice_tol") != inp.get("lattice_tol")
                         or nv.get("lattice_stricter_why") != got_new.get("lattice_stricter_why")):   # CR10-AM9-1
                     replay_bad.append({"id": x["id"], "quantity": q})
-                stored_cf = (x.get("counterfactual") or {}).get(q) or {}
+                stored_cf = cfs[q]
                 if (_ref_summary(got_old, frozen_lattice(inp, old_gr)) != _stored_summary(ov)
                         or {k: got_cf.get(k) for k in REF_KEYS} != {k: stored_cf.get(k) for k in REF_KEYS}):  # CR10-AM9-2
                     rebuild_bad.append({"id": x["id"], "quantity": q})
@@ -711,7 +767,7 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
             # frozen resolver given that bump and the frozen u_seq, all rebuilt here (OR-4, CR6-AM9-1, RC-3)
             flip = (bool(lo.get("qualified")) and not ln.get("qualified") and why == [GR.LATTICE_BUMP_WHY]
                     and cf is not None and cf == a_)
-            lat = (inp or {}).get("lattice") or {}
+            lat = inp["lattice"] if want is None and not why_not else {}
             d = {"id": x["id"], "quantity": q, "old": b_, "new": a_, "new_lattice_why": why,
                  "raw_over_tol": (lat.get("u_bump_raw") / nv["tol"]) if lat.get("u_bump_raw") is not None and nv.get("tol") else None,
                  "lattice_tol_over_tol": (nv.get("lattice_tol") / nv["tol"]) if nv.get("lattice_tol") and nv.get("tol") else None,
