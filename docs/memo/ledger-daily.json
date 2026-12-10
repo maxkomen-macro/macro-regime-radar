@@ -484,12 +484,12 @@
         "validated_at": "2026-12-10T14:39:57Z",
         "validation_sha256": "3b144eb3b3536a4d811cec9de7c2e7720ffc8940e512836777182d298d734bf1"
       },
-      "state": "attempt",
+      "state": "sending",
       "tries": 1,
-      "updated_at": "2026-12-10T14:42:54Z"
+      "updated_at": "2026-12-10T14:43:14Z"
     }
   },
   "kind": "daily",
-  "published": "2026-12-08",
+  "published": "2026-12-09",
   "version": 1
 }
