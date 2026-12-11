@@ -509,12 +509,12 @@
         "validated_at": "2026-12-11T04:29:58Z",
         "validation_sha256": "83e07b9b5c6a389bc3d77ec2f1c9bb431d2833bf77aebb7d50b3e40ee0b17275"
       },
-      "state": "attempt",
+      "state": "sending",
       "tries": 1,
-      "updated_at": "2026-12-11T04:33:04Z"
+      "updated_at": "2026-12-11T04:33:23Z"
     }
   },
   "kind": "daily",
-  "published": "2026-12-09",
+  "published": "2026-12-10",
   "version": 1
 }
