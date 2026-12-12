@@ -35,7 +35,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type
 import { useLocation, useNavigate } from "react-router-dom";
 import { Card, SectionHeader, Segmented } from "../../components";
 import { ApiError } from "../../api/client";
-import { useCreditOas, useFreshness, useMarketDaily, usePriced, useSurprises, useSymbolProfile } from "../../api/queries";
+import { useCreditOas, useFreshness, useMarketDaily, usePriced, useSectorMoves, useSurprises, useSymbolProfile } from "../../api/queries";
 import type { CandleRange, DailyBar, SearchHit } from "../../api/types";
 import { LIVE_WINDOW_MS, streamWord, useQuotes, useStreamStatus, type LiveQuote, type StreamStatus } from "../../live/quotes";
 import { fmtBps, fmtDate, fmtPct, fmtSignedPct, tidyProse } from "../../lib/format";
@@ -54,12 +54,13 @@ import type { FreshnessTag } from "../shared/DeskRead";
 import { useShellActions } from "../shell/shell-actions";
 import { degradedReason } from "../shell/shell-status";
 import { CHART_PANEL_ID } from "./chart-panel-id";
-import { DAILY_FETCH, DB_SYMBOLS, MACRO_TAPE, SECTORS, SINGLE_NAMES, feedWord, nyseSessionOpen } from "./tape";
+import { DAILY_FETCH, DB_SYMBOLS, MACRO_TAPE, SINGLE_NAMES, feedWord, nyseSessionOpen } from "./tape";
 import { MARKETS_GLOW, marketsHero, type SectorRead } from "./hero-copy";
 import WeekBars, { type WeekBarRow } from "./WeekBars";
 import MacroTape from "./MacroTape";
 import Movers, { moversSummary, useMoversRead } from "./Movers";
 import SectorHeatmap from "./SectorHeatmap";
+import { SECTOR_STATE_ID, sectorBoard } from "./sector-board";
 import TopSurprises, { surpriseAsOf } from "./TopSurprises";
 import WhatsPriced from "./WhatsPriced";
 import SingleName, { RANGES } from "./SingleName";
@@ -174,6 +175,8 @@ export default function MarketsScreen() {
   const quotes = useQuotes();
   const status = useStreamStatus();
   const daily = useMarketDaily(DAILY_FETCH, 60);
+  // The eleven sector ETFs (asset_prices); an API without the route falls back to the tape's four.
+  const sectorMoves = useSectorMoves();
   const snapshot = useSnapshotMode();
   // CP4: the stored-close request failed with nothing on hand.
   const storedError = daily.isError && !daily.data;
@@ -481,10 +484,19 @@ export default function MarketsScreen() {
   // fix/freshness 4: the pricing block's observation months, never its run date.
   const pricedMonth = priced.data?.length ? pricedMonths(priced.data) : null;
 
-  const sectorReads: SectorRead[] = SECTORS.map(({ symbol, name }) => {
-    const bars = barsBySymbol.get(symbol);
-    return { symbol, name, ret: bars?.length ? bars[bars.length - 1].ret_1d : null };
-  });
+  // One board for the heatmap, the hero word and pill, and the summary's
+  // leads/lags row (Max, 2026-12-07: all eleven everywhere when served).
+  // Review F5: a failed refetch keeps React Query's last data; the screen
+  // drops to the four rather than show a board it could not refresh.
+  const sectorData = sectorMoves.isError ? undefined : sectorMoves.data;
+  const board = useMemo(
+    () => sectorBoard(sectorData, barsBySymbol, marketDailyDate),
+    [sectorData, barsBySymbol, marketDailyDate],
+  );
+  // Review F4: every sector value is stamped with the board's own session.
+  const boardStamp =
+    board.set === "eleven" ? freshReport.series(SECTOR_STATE_ID, board.freshness) : freshReport.series("market_daily");
+  const sectorReads: SectorRead[] = board.tiles.map(({ symbol, name, ret }) => ({ symbol, name, ret }));
   const sectorRets = sectorReads.filter((x): x is SectorRead & { ret: number } => x.ret != null);
   const lead = sectorRets.length ? sectorRets.reduce((a, b) => (b.ret > a.ret ? b : a)) : null;
   const lag = sectorRets.length ? sectorRets.reduce((a, b) => (b.ret < a.ret ? b : a)) : null;
@@ -579,6 +591,11 @@ export default function MarketsScreen() {
             {lag.name} {fmtSignedPct(lag.ret)}
           </span>
           {" lags"}
+          {board.date ? (
+            <span style={{ color: "var(--text-3)" }} title={`One-day moves at the ${fmtDate(board.date)} close`}>
+              {` · ${fmtDate(board.date).slice(0, 6)} close`}
+            </span>
+          ) : null}
         </>
       ) : (
         dailyNote
@@ -716,7 +733,7 @@ export default function MarketsScreen() {
   const strip = streamStrip(status, quotes, liveByFeed, openFreshness);
 
   /* ── hero ────────────────────────────────────────────────────────────── */
-  const copy = marketsHero(sectorReads, marketDailyDate);
+  const copy = marketsHero(sectorReads, board.date, board.set);
   const heroActions: TabHeroAction[] = [
     { label: "Open a chart", onClick: openSpyChart, primary: true },
     { label: "See what's priced", to: "/app/markets#whats-priced-full" },
@@ -739,7 +756,9 @@ export default function MarketsScreen() {
         live={usLive}
         headline={copy.headline}
         pill={
-          <span title={`One-day moves of XLF, XLE, XLI, XLK at the ${marketDailyDate ? fmtDate(marketDailyDate) : "latest stored"} close`}>
+          <span
+            title={`One-day moves of ${board.tiles.map((t) => t.symbol).join(", ")} at the ${board.date ? fmtDate(board.date) : "latest stored"} close`}
+          >
             {copy.pill}
           </span>
         }
@@ -751,7 +770,7 @@ export default function MarketsScreen() {
         actionsAfter={heroSearch}
         style={HERO_STYLE}
         freshness={chips}
-        stamp={<Stamp source={SRC.closes} label={freshReport.series("market_daily")} />}
+        stamp={<Stamp source={SRC.closes} label={boardStamp} />}
         note={copy.basis}
         chart={weekRows.length ? <WeekBars rows={weekRows} /> : undefined}
         placeholder
@@ -791,7 +810,16 @@ export default function MarketsScreen() {
         id="markets-hero"
         eyebrow="Market read"
         live={usLive}
-        headline={<span style={stateHeadline}>{daily.data ? "No sector closes on file yet." : "Reading the tape…"}</span>}
+        headline={
+          <span style={stateHeadline}>
+            {board.set === "eleven"
+              ? // Review F1: weekly moves are served but no one-day move is.
+                `No one-day sector move can be read at the ${board.date ? fmtDate(board.date) : "latest stored"} close.`
+              : daily.data
+                ? "No sector closes on file yet."
+                : "Reading the tape…"}
+          </span>
+        }
         glow={MARKETS_GLOW.gray}
         subhead={conclusion}
         lede={why}
@@ -799,7 +827,7 @@ export default function MarketsScreen() {
         actionsAfter={heroSearch}
         style={HERO_STYLE}
         freshness={chips}
-        stamp={<Stamp source={SRC.closes} label={freshReport.series("market_daily")} />}
+        stamp={<Stamp source={SRC.closes} label={boardStamp} />}
         placeholder
       />
     );
@@ -822,6 +850,8 @@ export default function MarketsScreen() {
               <Stamp source={SRC.closes} label={freshReport.series("market_daily")} />
               <Stamp source={SRC.eodhd} label={freshReport.series("live_quotes")} />
               <Stamp source={SRC.fred} label={freshReport.series("DGS10", credit.data?.freshness)} />
+              {/* Review F4: the Sectors · 1d row reads the eleven's own session. */}
+              {board.set === "eleven" ? <Stamp source="Sector ETF closes" label={boardStamp} /> : null}
             </span>
           }
         />
@@ -907,9 +937,16 @@ export default function MarketsScreen() {
           </Card>
 
           <SectorHeatmap
-            barsBySymbol={barsBySymbol}
-            marketDailyDate={marketDailyDate}
-            status={storedError ? "error" : daily.data ? "ready" : "loading"}
+            board={board}
+            status={
+              board.set === "eleven"
+                ? "ready"
+                : sectorMoves.isLoading || (!daily.data && !storedError)
+                  ? "loading"
+                  : storedError
+                    ? "error"
+                    : "ready"
+            }
           />
 
           <Movers read={movers} onOpen={openName} />

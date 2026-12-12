@@ -383,6 +383,14 @@ def _desk_options_inputs(ctx: dict) -> dict:
     return desk_options_inputs(ctx)
 
 
+def _sector_moves(ctx: dict) -> dict:
+    """The Markets sector heatmap: the eleven sector ETFs' newest one-day and one-week moves from
+    asset_prices, on one XNYS session (api/sector_moves.py). It reads no other item."""
+    from api.sector_moves import sector_moves
+
+    return sector_moves(ctx)
+
+
 ITEMS = [
     ("credit", _credit),
     ("recession", _recession),
@@ -417,6 +425,8 @@ ITEMS = [
     ("desk_options_inputs", _desk_options_inputs),
     # Desk P4: the positioning disclosures, appended after it so no other item's order changes
     ("desk_positioning", _desk_positioning),
+    # the Markets sector heatmap (eleven sector ETFs), appended last so no other item's order changes
+    ("sector_moves", _sector_moves),
 ]
 
 
@@ -462,6 +472,10 @@ def get_lbo_defaults() -> dict:
 
 def get_cached_allocation() -> dict:
     return _result("allocation")
+
+
+def get_sector_moves() -> dict:
+    return _result("sector_moves")
 
 
 def run_scenario_cached_inputs(
