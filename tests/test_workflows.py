@@ -608,8 +608,11 @@ def test_the_import_walk_reaches_httpx_through_the_pin_step():
 # off the validator's row-loss and regression checks. The artifact actions at @v4 ran on
 # Node 20 and warned on every run.
 
+import hashlib  # noqa: E402
 import json  # noqa: E402
+import shutil  # noqa: E402
 import subprocess  # noqa: E402
+import time  # noqa: E402
 
 DATA_WORKFLOWS = ("refresh-data.yml", "intraday-refresh.yml", "daily-memo.yml", "weekly-memo.yml")
 RETRY = ROOT / "scripts" / "gh_retry.sh"
@@ -620,11 +623,12 @@ LOWERED = re.compile(r"^GH_RETRY_ATTEMPTS=(\d+)\b")
 # The time budget a bounded step must leave for its release calls (independent review, P3:
 # counting only the waits left about 25 s for everything else in a one-minute step). Waits
 # between attempts are 5, 10, 20 s; each attempt of a view or download is allowed 15 s, each
-# upload attempt 25 s (the upload plus the release read that confirms it), and the step's own
-# work (its Python script, hashing) 10 s. An allowance, not a guarantee: a step cut off by its
+# upload attempt 35 s (since 2026-12-07: the upload under a temporary name, the read that checks
+# it, two renames each followed by a read, and the cleanup), and the step's own work (its Python
+# script, hashing) 10 s. An allowance, not a guarantee: a step cut off by its
 # timeout only loses best-effort metadata (every bounded step here is continue-on-error).
 WAITS = (5, 10, 20)
-CALL_S, UPLOAD_S, STEP_S = 15, 25, 10
+CALL_S, UPLOAD_S, STEP_S = 15, 35, 10
 
 
 def _budget_s(calls: list[str], attempts: int) -> int:
@@ -784,68 +788,313 @@ def test_an_empty_download_also_stops_the_run(tmp_path, name):
     assert not (tmp_path / "data" / "previous.db").exists()
 
 
-# A fake `gh` over a directory standing in for the release (independent review of PR 77).
-# Each `release upload` takes the next behaviour from plan.txt (the last one repeats):
-#   ok           the asset is replaced and gh succeeds
-#   accept-fail  GitHub keeps the new asset but gh reports a failure (a lost response)
-#   delete-fail  --clobber deletes the asset, then the upload fails
-#   fail         nothing changes and gh fails (GitHub refused before deleting)
-# Without --clobber an upload fails whenever an asset of that name exists, as gh's does.
-# `api repos/.../releases/tags/...` answers "<state> <digest>" for the asset, nothing when it
-# is absent, and fails while api-down exists (once, when the file is not empty). nodigest
-# makes it answer a null digest, starter a partial upload's state; appear.bin is copied in as the asset right after a read
-# that found none (another copy arriving between the read and the retry).
-FAKE_GH = r"""#!/usr/bin/env bash
-T="$FAKE_ROOT"; mkdir -p "$T/remote"
-sum() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi; }
-if [ "$1 $2" = "release upload" ]; then
-  n=$(( $(cat "$T/uploads" 2>/dev/null || echo 0) + 1 )); echo $n > "$T/uploads"
-  echo "$*" >> "$T/upload-args"
-  name=$(basename "$4")
-  case " $* " in *" --clobber "*) clob=1 ;; *) clob=0 ;; esac
-  if [ $clob = 0 ] && [ -f "$T/remote/$name" ]; then echo "asset under the same name already exists" >&2; exit 1; fi
-  how=$(sed -n "${n}p" "$T/plan.txt"); [ -n "$how" ] || how=$(tail -n 1 "$T/plan.txt")
-  case "$how" in
-    ok) cp "$4" "$T/remote/$name"; exit 0 ;;
-    accept-fail) cp "$4" "$T/remote/$name"; echo "HTTP 502: connection reset" >&2; exit 1 ;;
-    delete-fail) [ $clob = 1 ] && rm -f "$T/remote/$name"; echo "HTTP 502" >&2; exit 1 ;;
-    *) echo "HTTP 502" >&2; exit 1 ;;
-  esac
-fi
-if [ "$1" = "api" ]; then
-  echo x >> "$T/reads"
-  if [ -e "$T/api-down" ]; then [ -s "$T/api-down" ] && rm "$T/api-down"; echo "HTTP 503" >&2; exit 1; fi
-  name=$(printf '%s' "$4" | sed -n 's/.*\.name == "\([^"]*\)".*/\1/p')
-  if [ -f "$T/remote/$name" ]; then
-    state=uploaded; [ -e "$T/starter" ] && state=starter
-    if [ -e "$T/nodigest" ]; then echo "$state null"; else echo "$state sha256:$(sum "$T/remote/$name" | cut -d' ' -f1)"; fi
-  elif [ -f "$T/appear.bin" ]; then
-    mv "$T/appear.bin" "$T/remote/$name"
-  fi
-  exit 0
-fi
-if [ "$1 $2" = "release download" ]; then
-  shift 3; pat=; dir=.
-  while [ $# -gt 0 ]; do case "$1" in -p|--pattern) pat=$2; shift 2 ;; -D|--dir) dir=$2; shift 2 ;; *) shift ;; esac; done
-  [ -f "$T/remote/$pat" ] || { echo "no asset matching $pat" >&2; exit 1; }
-  mkdir -p "$dir" && cp "$T/remote/$pat" "$dir/$pat"; exit 0
-fi
-exit 0
+# A fake `gh` over a JSON file standing in for the release (independent review of PR 77; the
+# temporary-name swap and its review, PR 90). Assets have an id, a name, a state and bytes;
+# two cannot share a name (an upload or a rename onto a taken name is refused, as GitHub
+# refuses an upload: the rename refusal is assumed). Each kind of call takes its next
+# behaviour from its own plan file (the last line repeats; no file means ok):
+#   plan-upload  ok | accept-fail (GitHub keeps the asset, gh reports a failure) | fail (nothing
+#                changes) | partial (an unfinished "starter" asset is left, gh fails) |
+#                delete-fail (--clobber deletes the old asset, then the upload fails)
+#   plan-rename  ok | accept-fail | fail
+#   plan-delete  ok | fail
+# `api repos/R/releases/tags/T --jq EXPR` answers the release as JSON through the real jq when
+# there is one (else the helper's documented line format); it fails while api-down exists
+# (once, when the file is not empty). nodigest lists every digest as null, nodigest-renamed
+# only those of renamed assets. contradict-reads (read numbers) reports every *.upload-*
+# asset as an unfinished upload with no digest on those reads. stale-after-rename N makes
+# every read after the Nth rename answer the release as it was just before that rename (a
+# listing that lags). hooks.json acts right after the Nth read, as another publisher would:
+# {"after_read": N, "add": name, "data": ...} uploads an asset (refused if the name is taken),
+# {"after_read": N, "swap": name, "data": ..., "aside": other} moves the asset under name to
+# other and puts a new one under name, {"after_read": N, "drop": substring} deletes the assets
+# whose name contains it, {"after_read": N, "rename": glob, "to": name, "then_add": data} renames the
+# first asset matching glob (and puts an asset holding data under the name it left). Each call
+# advances the clock file by FAKE_CALL_S seconds (a fake `date +%s` reads it); each asset records
+# the clock when it was added as its updated_at (a rename keeps it: the harder case for pruning).
+# hang-reads (read numbers) and the plan word "hang" make the call sleep FAKE_HANG_S real seconds
+# first (default 30). Every change appends the release after it, and the clock, to timeline.jsonl.
+FAKE_GH = f"#!{sys.executable}\n" + r'''
+import fnmatch, hashlib, json, os, shutil, subprocess, sys, time
+from datetime import datetime, timezone
+from pathlib import Path
+
+T = Path(os.environ["FAKE_ROOT"])
+STATE = T / "state.json"
+args = sys.argv[1:]
+clock = T / "clock"
+clock.write_text(str(int(clock.read_text() if clock.exists() else "1000000") + int(os.environ.get("FAKE_CALL_S", "0"))))
+
+
+def load():
+    return json.loads(STATE.read_text())
+
+
+def sha(aid):
+    return hashlib.sha256((T / "blobs" / str(aid)).read_bytes()).hexdigest()
+
+
+def save(st, call, before=None):
+    if before is not None:
+        (T / "before-last-rename.json").write_text(json.dumps(before))
+    STATE.write_text(json.dumps(st))
+    with open(T / "timeline.jsonl", "a") as f:
+        f.write(json.dumps({"call": call, "clock": int(clock.read_text()),
+                            "assets": [[a["name"], a["state"], sha(a["id"])] for a in st["assets"]]}) + "\n")
+
+
+def how(kind):
+    p = T / f"plan-{kind}"
+    if not p.exists():
+        return "ok"
+    lines = p.read_text().split()
+    c = T / f"count-{kind}"
+    n = int(c.read_text()) + 1 if c.exists() else 1
+    c.write_text(str(n))
+    return lines[min(n, len(lines)) - 1]
+
+
+def find(st, name):
+    return next((a for a in st["assets"] if a["name"] == name), None)
+
+
+def add(st, name, data, state="uploaded"):
+    st["next_id"] += 1
+    (T / "blobs").mkdir(exist_ok=True)
+    (T / "blobs" / str(st["next_id"])).write_bytes(data)
+    st["assets"].append({"id": st["next_id"], "name": name, "state": state, "renamed": False,
+                         "updated": int(clock.read_text())})
+
+
+def hang():
+    time.sleep(float(os.environ.get("FAKE_HANG_S", "30")))
+
+
+def log(kind):
+    with open(T / f"{kind}-args", "a") as f:
+        f.write(" ".join(args) + "\n")
+
+
+if args[:2] == ["release", "upload"]:
+    log("upload")
+    path = Path(args[3])
+    st = load()
+    clob = "--clobber" in args
+    old = find(st, path.name)
+    if old and not clob:
+        print("HTTP 422: asset under the same name already exists", file=sys.stderr)
+        sys.exit(1)
+    h = how("upload")
+    if h == "hang":
+        hang()
+    if h == "fail":
+        print("HTTP 502", file=sys.stderr)
+        sys.exit(1)
+    if old:
+        st["assets"].remove(old)
+    if h == "delete-fail":
+        save(st, "upload")
+        print("HTTP 502", file=sys.stderr)
+        sys.exit(1)
+    add(st, path.name, path.read_bytes(), "starter" if h == "partial" else "uploaded")
+    save(st, "upload")
+    if h in ("accept-fail", "partial"):
+        print("HTTP 502: connection reset", file=sys.stderr)
+        sys.exit(1)
+    sys.exit(0)
+
+if args and args[0] == "api":
+    method = args[args.index("-X") + 1] if "-X" in args else "GET"
+    path = next(a for a in args[1:] if a.startswith("repos/"))
+    if method == "GET":
+        reads = (int((T / "reads").read_text()) if (T / "reads").exists() else 0) + 1
+        (T / "reads").write_text(str(reads))
+        if (T / "hang-reads").exists() and str(reads) in (T / "hang-reads").read_text().split():
+            hang()
+        down = T / "api-down"
+        if down.exists():
+            if down.read_text():
+                down.unlink()
+            print("HTTP 503", file=sys.stderr)
+            sys.exit(1)
+        st = load()
+        stale = T / "stale-after-rename"
+        renames = int((T / "renames-done").read_text()) if (T / "renames-done").exists() else 0
+        if stale.exists() and renames >= int(stale.read_text()) and (T / "before-stale.json").exists():
+            st = json.loads((T / "before-stale.json").read_text())
+        contradict = (T / "contradict-reads").exists() and str(reads) in (T / "contradict-reads").read_text().split()
+        assets = []
+        for a in st["assets"]:
+            nodigest = (T / "nodigest").exists() or (a["renamed"] and (T / "nodigest-renamed").exists())
+            state = a["state"]
+            if contradict and ".upload-" in a["name"]:
+                state, nodigest = "starter", True
+            assets.append({"id": a["id"], "name": a["name"], "state": state,
+                           "digest": None if nodigest else "sha256:" + sha(a["id"]),
+                           "updated_at": datetime.fromtimestamp(a.get("updated", 1000000), timezone.utc)
+                           .strftime("%Y-%m-%dT%H:%M:%SZ")})
+        expr = args[args.index("--jq") + 1]
+        jq = shutil.which("jq")
+        if jq:
+            out = subprocess.run([jq, "-r", expr], input=json.dumps({"assets": assets}), capture_output=True,
+                                 text=True, check=True).stdout
+        else:
+            out = "".join(f"{a['id']}\t{a['name']}\t{a['state']}\t{a['digest'] or 'none'}"
+                          f"\t{int(datetime.strptime(a['updated_at'], '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc).timestamp())}\n"
+                          for a in assets)
+        sys.stdout.write(out)
+        hooks = json.loads((T / "hooks.json").read_text()) if (T / "hooks.json").exists() else []
+        for hk in hooks:
+            if hk["after_read"] != reads:
+                continue
+            st = load()
+            if "add" in hk and not find(st, hk["add"]):
+                add(st, hk["add"], hk["data"].encode())
+            elif "swap" in hk:
+                cur = find(st, hk["swap"])
+                if cur:
+                    cur["name"] = hk["aside"]
+                add(st, hk["swap"], hk["data"].encode())
+            elif "drop" in hk:
+                st["assets"] = [a for a in st["assets"] if hk["drop"] not in a["name"]]
+            elif "rename" in hk:
+                cur = next((a for a in st["assets"] if fnmatch.fnmatchcase(a["name"], hk["rename"])), None)
+                if cur and not find(st, hk["to"]):
+                    left, cur["name"] = cur["name"], hk["to"]
+                    if "then_add" in hk:
+                        add(st, left, hk["then_add"].encode())
+            save(st, "other-publisher")
+        sys.exit(0)
+    aid = int(path.rsplit("/", 1)[1])
+    st = load()
+    a = next((x for x in st["assets"] if x["id"] == aid), None)
+    if method == "PATCH":
+        log("rename")
+        with open(T / "rename-after-read", "a") as f:
+            f.write(((T / "reads").read_text() if (T / "reads").exists() else "0") + "\n")
+        new = args[args.index("-f") + 1].split("=", 1)[1]
+        h = how("rename")
+        if h == "hang":
+            hang()
+        if a is None or h == "fail":
+            print("HTTP 502" if a else "HTTP 404", file=sys.stderr)
+            sys.exit(1)
+        if find(st, new) and find(st, new) is not a:
+            print("HTTP 422: already_exists", file=sys.stderr)
+            sys.exit(1)
+        before = json.loads(json.dumps(st))
+        a["name"], a["renamed"] = new, True
+        n = (int((T / "renames-done").read_text()) if (T / "renames-done").exists() else 0) + 1
+        (T / "renames-done").write_text(str(n))
+        stale = T / "stale-after-rename"
+        if stale.exists() and n == int(stale.read_text()):
+            (T / "before-stale.json").write_text(json.dumps(before))
+        save(st, "rename")
+        sys.exit(1 if h == "accept-fail" else 0)
+    if method == "DELETE":
+        log("delete")
+        if a is None or how("delete") == "fail":
+            print("HTTP 502" if a else "HTTP 404", file=sys.stderr)
+            sys.exit(1)
+        st["assets"].remove(a)
+        save(st, "delete")
+        sys.exit(0)
+
+if args[:2] == ["release", "download"]:
+    rest, pat, out = args[3:], None, "."
+    i = 0
+    while i < len(rest):
+        if rest[i] in ("-p", "--pattern"):
+            pat = rest[i + 1]; i += 2
+        elif rest[i] in ("-D", "--dir"):
+            out = rest[i + 1]; i += 2
+        else:
+            i += 1
+    st = load()
+    a = find(st, pat)  # a pattern without wildcards matches its own name only, as in gh
+    if a is None:
+        print(f"no asset matching {pat}", file=sys.stderr)
+        sys.exit(1)
+    Path(out).mkdir(parents=True, exist_ok=True)
+    (Path(out) / pat).write_bytes((T / "blobs" / str(a["id"])).read_bytes())
+    sys.exit(0)
+sys.exit(0)
+'''
+
+FAKE_DATE = """#!/bin/sh
+if [ "$1" = "+%s" ] && [ -f "$FAKE_ROOT/clock" ]; then cat "$FAKE_ROOT/clock"; else exec /bin/date "$@"; fi
 """
 
 
-def _fake_release(tmp_path: Path, plan: list[str], remote: dict | None = None) -> dict:
+def _fake_release(tmp_path: Path, plan: list[str] | None = None, remote: dict | None = None, **plans) -> dict:
     root = tmp_path / "fake"
-    (root / "remote").mkdir(parents=True)
-    for name, data in (remote or {}).items():
-        (root / "remote" / name).write_bytes(data)
-    (root / "plan.txt").write_text("\n".join(plan) + "\n")
+    root.mkdir(parents=True)
+    (root / "state.json").write_text(json.dumps({"next_id": 100, "assets": []}))
+    (root / "clock").write_text("1000000")
+    if plan:
+        plans["upload"] = plan
+    for kind, lines in plans.items():
+        (root / f"plan-{kind}").write_text("\n".join(lines) + "\n")
     bindir = tmp_path / "bin"
     bindir.mkdir()
     (bindir / "gh").write_text(FAKE_GH)
     (bindir / "gh").chmod(0o755)
-    return {"PATH": f"{bindir}:/usr/bin:/bin", "FAKE_ROOT": str(root), "DATA_RELEASE_REPO": "o/r",
-            "GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "t", "GH_RETRY_DELAY": "0"}
+    (bindir / "date").write_text(FAKE_DATE)
+    (bindir / "date").chmod(0o755)
+    env = {"PATH": f"{bindir}:/usr/bin:/bin", "FAKE_ROOT": str(root), "DATA_RELEASE_REPO": "o/r",
+           "GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "t", "GH_RETRY_DELAY": "0"}
+    for name, data in (remote or {}).items():
+        _seed(env, name, data)
+    return env
+
+
+def _seed(env: dict, name: str, data: bytes, state: str = "uploaded", age: int = 0) -> None:
+    """Puts an asset on the fake release, last changed `age` seconds before the fake clock's start."""
+    root = Path(env["FAKE_ROOT"])
+    st = json.loads((root / "state.json").read_text())
+    st["next_id"] += 1
+    (root / "blobs").mkdir(exist_ok=True)
+    (root / "blobs" / str(st["next_id"])).write_bytes(data)
+    st["assets"].append({"id": st["next_id"], "name": name, "state": state, "renamed": False,
+                         "updated": 1000000 - age})
+    (root / "state.json").write_text(json.dumps(st))
+
+
+def _remote(tmp_path: Path) -> dict:
+    """name -> (state, bytes) of every asset on the fake release."""
+    root = tmp_path / "fake"
+    st = json.loads((root / "state.json").read_text())
+    return {a["name"]: (a["state"], (root / "blobs" / str(a["id"])).read_bytes()) for a in st["assets"]}
+
+
+def _count(tmp_path: Path, kind: str) -> int:
+    p = tmp_path / "fake" / f"{kind}-args"
+    return len(p.read_text().splitlines()) if p.exists() else 0
+
+
+def _timeline(tmp_path: Path) -> list[dict]:
+    p = tmp_path / "fake" / "timeline.jsonl"
+    return [json.loads(ln) for ln in p.read_text().splitlines()] if p.exists() else []
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _assert_never_missing(tmp_path: Path, old: bytes, new: bytes, name: str = "macro_radar.db") -> None:
+    """After every change to the release, `name` is a finished asset holding exactly the old or the
+    new bytes, except right after the rename that moved the old one aside; the very next change
+    then puts the new bytes, finished, under the name."""
+    events = _timeline(tmp_path)
+    ok = {_sha(old), _sha(new)}
+    for i, ev in enumerate(events):
+        held = [(state, digest) for n, state, digest in ev["assets"] if n == name]
+        if held:
+            assert len(held) == 1 and held[0][0] == "uploaded" and held[0][1] in ok, (i, events)
+            continue
+        assert ev["call"] == "rename", (i, events)
+        nxt = events[i + 1] if i + 1 < len(events) else None
+        assert nxt is not None and nxt["call"] == "rename" and [name, "uploaded", _sha(new)] in nxt["assets"], (i, events)
 
 
 def _step(name: str, title: str) -> str:
@@ -855,7 +1104,7 @@ def _step(name: str, title: str) -> str:
 def _run_in(workdir: Path, script: str, env: dict) -> subprocess.CompletedProcess:
     (workdir / "scripts").mkdir(parents=True, exist_ok=True)
     (workdir / "scripts" / "gh_retry.sh").write_text(RETRY.read_text())
-    return subprocess.run(["bash", "-e", "-c", script], cwd=workdir, env=env, capture_output=True, text=True, timeout=30)
+    return subprocess.run(["bash", "-e", "-c", script], cwd=workdir, env=env, capture_output=True, text=True, timeout=60)
 
 
 WRITERS = [("refresh-data.yml", "Publish validated DB snapshot to data-latest release"),
@@ -873,78 +1122,8 @@ def _publish_then_fetch(tmp_path: Path, name: str, title: str, env: dict):
     return done, fetched, nxt
 
 
-@pytest.mark.parametrize("name, title", WRITERS)
-def test_an_upload_github_accepted_is_never_deleted_by_a_retry(tmp_path, name, title):
-    # First review: GitHub saves the new database but gh reports a failure. A retry with
-    # --clobber would delete that copy, and a failing replacement would leave no database, so the
-    # next refresh's fetch would stop. The helper reads the release first and finds the copy.
-    env = _fake_release(tmp_path, ["accept-fail", "delete-fail"], remote={"macro_radar.db": b"old db"})
-    done, fetched, nxt = _publish_then_fetch(tmp_path, name, title, env)
-    assert done.returncode == 0, done.stderr
-    assert (tmp_path / "fake" / "remote" / "macro_radar.db").read_bytes() == b"new validated db"
-    assert _read(tmp_path / "fake" / "uploads") == ["1"], "no second upload after the copy was found"
-    assert "on the release with this file's digest" in done.stderr
-    assert fetched.returncode == 0, fetched.stdout + fetched.stderr
-    assert (nxt / "data" / "previous.db").read_bytes() == b"new validated db"
-
-
-@pytest.mark.parametrize("name, title", WRITERS)
-@pytest.mark.parametrize("case", ["other-digest", "no-digest"])
-def test_a_copy_that_is_not_this_file_is_left_in_place(tmp_path, name, title, case):
-    # Re-review P2: after a failed upload the release holds a database that is not this file
-    # (GitHub refused before deleting, or reports no digest). Uploading again with --clobber
-    # deleted it, and a failing replacement left none. Now the step fails and the copy stays.
-    env = _fake_release(tmp_path, ["fail", "delete-fail"], remote={"macro_radar.db": b"old db"})
-    if case == "no-digest":
-        (tmp_path / "fake" / "nodigest").write_text("")
-    done, fetched, nxt = _publish_then_fetch(tmp_path, name, title, env)
-    assert done.returncode != 0
-    assert "leaving it in place" in done.stderr
-    assert _read(tmp_path / "fake" / "uploads") == ["1"]
-    assert (tmp_path / "fake" / "remote" / "macro_radar.db").read_bytes() == b"old db"
-    assert fetched.returncode == 0, fetched.stdout + fetched.stderr
-    assert (nxt / "data" / "previous.db").read_bytes() == b"old db"
-
-
-@pytest.mark.parametrize("name, title", WRITERS)
-def test_a_copy_that_appears_before_the_retry_is_not_deleted(tmp_path, name, title):
-    # Re-review P2: the release showed no database, then one appeared before the retry. The
-    # retry has no --clobber, so it fails on the existing name instead of deleting it.
-    env = _fake_release(tmp_path, ["delete-fail", "ok"], remote={"macro_radar.db": b"old db"})
-    (tmp_path / "fake" / "appear.bin").write_bytes(b"another copy")
-    done, fetched, nxt = _publish_then_fetch(tmp_path, name, title, env)
-    assert done.returncode != 0 and "leaving it in place" in done.stderr
-    assert (tmp_path / "fake" / "remote" / "macro_radar.db").read_bytes() == b"another copy"
-    args = (tmp_path / "fake" / "upload-args").read_text().splitlines()
-    assert len(args) == 2 and "--clobber" in args[0].split() and "--clobber" not in args[1].split()
-    assert fetched.returncode == 0 and (nxt / "data" / "previous.db").read_bytes() == b"another copy"
-
-
-@pytest.mark.parametrize("name, title", WRITERS)
-def test_a_partial_upload_of_this_file_is_not_taken_for_success(tmp_path, name, title):
-    # Codex round 6: an asset whose upload did not finish (state "starter") carries this file's
-    # name and may carry its digest, but is not a published database. The helper does not call
-    # it success and does not upload over it: the step fails and the asset is left to GitHub.
-    env = _fake_release(tmp_path, ["accept-fail", "ok"], remote={"macro_radar.db": b"old db"})
-    (tmp_path / "fake" / "starter").write_text("")
-    pub = tmp_path / "publish"
-    (pub / "data").mkdir(parents=True)
-    (pub / "data" / "macro_radar.db").write_bytes(b"new validated db")
-    done = _run_in(pub, _step(name, title), env)
-    assert done.returncode != 0
-    assert "leaving it in place" in done.stderr and "starter sha256:" in done.stderr
-    assert _read(tmp_path / "fake" / "uploads") == ["1"]
-
-
-def test_a_blind_retry_would_have_deleted_the_accepted_upload(tmp_path):
-    # The hazard the helper avoids, shown with gh_retry around the same upload (PR 77 at afd8781).
-    env = _fake_release(tmp_path, ["accept-fail", "delete-fail"], remote={"macro_radar.db": b"old db"})
-    (tmp_path / "data").mkdir()
-    (tmp_path / "data" / "macro_radar.db").write_bytes(b"new validated db")
-    done = _run_in(tmp_path, '. scripts/gh_retry.sh\n'
-                   'gh_retry gh release upload data-latest data/macro_radar.db --clobber --repo "$DATA_RELEASE_REPO"', env)
-    assert done.returncode == 1
-    assert not (tmp_path / "fake" / "remote" / "macro_radar.db").exists()
+def _leftovers(tmp_path: Path) -> list[str]:
+    return sorted(n for n in _remote(tmp_path) if ".upload-" in n or ".replaced-" in n)
 
 
 def _upload(tmp_path: Path, env: dict, data: bytes = b"new") -> subprocess.CompletedProcess:
@@ -955,53 +1134,510 @@ def _upload(tmp_path: Path, env: dict, data: bytes = b"new") -> subprocess.Compl
                    'echo after', env)
 
 
+@pytest.mark.parametrize("name, title", WRITERS)
+def test_the_publish_replaces_the_database_without_ever_leaving_the_name_empty(tmp_path, name, title):
+    # The follow-up to PR 77: gh's --clobber deleted the database before sending the new one, so a
+    # failed or cut-off first upload left the release without it. Now the file goes up under a
+    # temporary name, is checked by digest, and only then takes the name. The previous database
+    # stays beside it under its moved-aside name (the next rollback copy).
+    env = _fake_release(tmp_path, ["ok"], remote={"macro_radar.db": b"old db"})
+    done, fetched, nxt = _publish_then_fetch(tmp_path, name, title, env)
+    assert done.returncode == 0, done.stderr
+    remote = _remote(tmp_path)
+    assert remote["macro_radar.db"] == ("uploaded", b"new validated db")
+    [aside] = _leftovers(tmp_path)
+    assert aside.startswith("macro_radar.replaced-") and remote[aside] == ("uploaded", b"old db")
+    assert "replaced on the release and checked by its digest" in done.stderr
+    assert _count(tmp_path, "upload") == 1 and _count(tmp_path, "rename") == 2 and _count(tmp_path, "delete") == 0
+    uploaded = (tmp_path / "fake" / "upload-args").read_text().split()
+    assert "--clobber" not in uploaded
+    # review R9: the temporary name keeps the extension, so gh sends the same media type
+    staged = Path(uploaded[3]).name
+    assert staged.startswith("macro_radar.upload-") and staged.endswith(".db"), staged
+    _assert_never_missing(tmp_path, b"old db", b"new validated db")
+    assert fetched.returncode == 0, fetched.stdout + fetched.stderr
+    assert (nxt / "data" / "previous.db").read_bytes() == b"new validated db"
+
+
+@pytest.mark.parametrize("name, title", WRITERS)
+@pytest.mark.parametrize("plan", [["fail"], ["delete-fail"], ["partial"]])
+def test_an_upload_that_never_lands_leaves_the_old_database_in_place(tmp_path, name, title, plan):
+    # Every upload fails (refused, or cut off part way): the old database is never touched, the step
+    # fails, and the next refresh still reads its previous database. Before, the first upload's
+    # --clobber had already deleted it.
+    env = _fake_release(tmp_path, plan, remote={"macro_radar.db": b"old db"})
+    done, fetched, nxt = _publish_then_fetch(tmp_path, name, title, env)
+    assert done.returncode != 0 and "giving up (nothing under the name was changed)" in done.stderr
+    assert _remote(tmp_path)["macro_radar.db"] == ("uploaded", b"old db")
+    assert _count(tmp_path, "rename") == 0 and _count(tmp_path, "delete") == 0
+    assert _count(tmp_path, "upload") == 4
+    _assert_never_missing(tmp_path, b"old db", b"new validated db")
+    assert fetched.returncode == 0, fetched.stdout + fetched.stderr
+    assert (nxt / "data" / "previous.db").read_bytes() == b"old db"
+
+
+@pytest.mark.parametrize("name, title", WRITERS)
+def test_an_upload_github_accepted_is_used_and_never_sent_twice(tmp_path, name, title):
+    # First review of PR 77: GitHub keeps the upload but gh reports a failure. The helper reads the
+    # release, finds the upload with this file's digest and swaps it in; nothing is sent again.
+    env = _fake_release(tmp_path, ["accept-fail", "fail"], remote={"macro_radar.db": b"old db"})
+    done, fetched, nxt = _publish_then_fetch(tmp_path, name, title, env)
+    assert done.returncode == 0, done.stderr
+    assert _remote(tmp_path)["macro_radar.db"] == ("uploaded", b"new validated db")
+    assert _count(tmp_path, "upload") == 1
+    _assert_never_missing(tmp_path, b"old db", b"new validated db")
+    assert fetched.returncode == 0 and (nxt / "data" / "previous.db").read_bytes() == b"new validated db"
+
+
+@pytest.mark.parametrize("name, title", WRITERS)
+@pytest.mark.parametrize("case", ["partial", "no-digest"])
+def test_an_upload_not_shown_complete_as_this_file_never_takes_the_name(tmp_path, name, title, case):
+    # Codex round 6 of PR 77: an unfinished upload ("starter") may carry the digest but is not a
+    # published file; an upload listed without a digest cannot be checked. Neither is ever renamed
+    # to the real name: a partial one is sent again under a new temporary name, and an
+    # unverifiable one leaves the old database in place.
+    plan = ["partial", "ok"] if case == "partial" else ["ok"]
+    env = _fake_release(tmp_path, plan, remote={"macro_radar.db": b"old db"})
+    if case == "no-digest":
+        (tmp_path / "fake" / "nodigest").write_text("")
+    done, fetched, nxt = _publish_then_fetch(tmp_path, name, title, env)
+    if case == "partial":
+        assert done.returncode == 0, done.stderr
+        assert "did not finish as this file (starter sha256:" in done.stderr
+        assert _count(tmp_path, "upload") == 2
+        assert _remote(tmp_path)["macro_radar.db"] == ("uploaded", b"new validated db")
+    else:
+        assert done.returncode != 0
+        assert _count(tmp_path, "rename") == 0 and _count(tmp_path, "delete") == 0
+        assert _remote(tmp_path)["macro_radar.db"] == ("uploaded", b"old db")
+    _assert_never_missing(tmp_path, b"old db", b"new validated db")
+    assert fetched.returncode == 0, fetched.stdout + fetched.stderr
+
+
+def test_the_first_publish_onto_an_empty_release_needs_no_rename_aside(tmp_path):
+    env = _fake_release(tmp_path, ["ok"])
+    done = _upload(tmp_path, env)
+    assert done.returncode == 0, done.stderr
+    assert _remote(tmp_path) == {"macro_radar.db": ("uploaded", b"new")}
+    assert _count(tmp_path, "rename") == 1 and _count(tmp_path, "delete") == 0
+
+
+def test_a_file_already_published_is_success_without_an_upload(tmp_path):
+    # review R5: the name already holds this file, fully uploaded: nothing to send, nothing deleted
+    env = _fake_release(tmp_path, ["fail"], remote={"macro_radar.db": b"new", "macro_radar.upload-x-1.db": b"other"})
+    done = _upload(tmp_path, env)
+    assert done.returncode == 0, done.stderr
+    assert _count(tmp_path, "upload") == 0 and _count(tmp_path, "rename") == 0 and _count(tmp_path, "delete") == 0
+
+
+@pytest.mark.parametrize("renames", [["accept-fail"], ["ok", "accept-fail"], ["fail", "ok"], ["ok", "fail", "ok"],
+                                     ["ok", "fail", "accept-fail"]])
+def test_a_rename_github_applied_but_reported_failed_is_seen_and_not_repeated(tmp_path, renames):
+    # Each step is taken from a fresh read, never from gh's exit code: a rename that landed is found
+    # and the swap carries on; one that did not is tried again once, after a wait. Re-review R5: a
+    # second rename in that GitHub applied but reported failed is confirmed by the read after it.
+    env = _fake_release(tmp_path, ["ok"], remote={"macro_radar.db": b"old"}, rename=renames)
+    done = _upload(tmp_path, env)
+    assert done.returncode == 0, done.stderr
+    assert _remote(tmp_path)["macro_radar.db"] == ("uploaded", b"new")
+    assert _count(tmp_path, "rename") == 2 + renames.count("fail")
+    _assert_never_missing(tmp_path, b"old", b"new")
+
+
+def test_a_swap_that_cannot_finish_puts_the_old_database_back(tmp_path):
+    # The old database was moved aside and both renames of the checked upload failed: from the
+    # fourth read the old one goes back under its name by its id, and the read after shows it there.
+    env = _fake_release(tmp_path, ["ok"], remote={"macro_radar.db": b"old"}, rename=["ok", "fail", "fail", "ok"])
+    done = _upload(tmp_path, env)
+    assert done.returncode == 1 and "after" not in done.stdout
+    assert "the previous macro_radar.db stays under the name" in done.stderr
+    assert _remote(tmp_path)["macro_radar.db"] == ("uploaded", b"old")
+    assert _count(tmp_path, "rename") == 4 and _count(tmp_path, "delete") == 0
+
+
+def test_a_lost_answer_on_the_last_upload_is_still_used(tmp_path):
+    # review R5: the last allowed upload landed but gh reported a failure; one last read without a
+    # wait finds it checked and the swap goes ahead
+    env = _fake_release(tmp_path, ["fail", "accept-fail"], remote={"macro_radar.db": b"old"})
+    done = _upload(tmp_path, {**env, "GH_RETRY_ATTEMPTS": "2"})
+    assert done.returncode == 0, done.stderr
+    assert _remote(tmp_path)["macro_radar.db"] == ("uploaded", b"new")
+    assert _count(tmp_path, "upload") == 2
+
+
+def test_when_the_checked_upload_is_gone_the_old_database_is_renamed_back(tmp_path):
+    # The old database was moved aside, the rename in failed, then the checked upload vanished
+    # (another hand deleted it): the old one goes back under its name.
+    env = _fake_release(tmp_path, ["ok"], remote={"macro_radar.db": b"old"}, rename=["ok", "fail", "ok"])
+    (tmp_path / "fake" / "hooks.json").write_text(json.dumps([{"after_read": 3, "drop": ".upload-"}]))
+    done = _upload(tmp_path, env)
+    assert done.returncode == 1 and "after" not in done.stdout
+    assert "the previous macro_radar.db stays under the name" in done.stderr
+    assert _remote(tmp_path) == {"macro_radar.db": ("uploaded", b"old")}
+    assert _count(tmp_path, "delete") == 0
+
+
+def test_a_moved_aside_copy_that_is_not_finished_is_never_restored_and_nothing_is_deleted(tmp_path):
+    # review R4: the name held an unfinished upload; it was moved aside and every rename after that
+    # fails. The unfinished copy is not renamed back, and the checked upload is kept for a person.
+    env = _fake_release(tmp_path, ["ok"], rename=["ok", "fail"])
+    _seed(env, "macro_radar.db", b"", state="starter")
+    done = _upload(tmp_path, env)
+    assert done.returncode == 1
+    remote = _remote(tmp_path)
+    assert "macro_radar.db" not in remote and _count(tmp_path, "delete") == 0
+    assert "nothing was deleted" in done.stderr
+    assert sorted(remote.values()) == [("starter", b""), ("uploaded", b"new")]
+    assert _count(tmp_path, "rename") == 3, "aside, then two tries in"
+    renames = (tmp_path / "fake" / "rename-args").read_text().splitlines()
+    assert not [r for r in renames if "assets/101 " in r and r.endswith("name=macro_radar.db --silent")], \
+        "the unfinished copy (id 101) is never renamed back"
+
+
+def test_if_nothing_can_take_the_name_back_nothing_good_is_deleted(tmp_path):
+    # Every rename after the first fails, the restore included: the name stays empty (the step fails
+    # loudly), and both the old database and the checked upload stay on the release.
+    env = _fake_release(tmp_path, ["ok"], remote={"macro_radar.db": b"old"}, rename=["ok", "fail"])
+    done = _upload(tmp_path, env)
+    assert done.returncode == 1 and "nothing was deleted" in done.stderr
+    remote = _remote(tmp_path)
+    assert "macro_radar.db" not in remote and _count(tmp_path, "delete") == 0
+    assert sorted(data for _, data in remote.values()) == [b"new", b"old"]
+    assert _count(tmp_path, "rename") == 4, "aside, two tries in, one try back"
+
+
+def test_a_rename_in_that_landed_behind_a_lagging_listing_is_never_deleted(tmp_path):
+    # review R1: the rename in landed but gh reported a failure, and every later read lags, still
+    # showing the upload under its temporary name. Nothing is deleted on a failure, so the name
+    # keeps it; the restore that follows is refused because the name is taken.
+    env = _fake_release(tmp_path, ["ok"], remote={"macro_radar.db": b"old"}, rename=["ok", "accept-fail", "fail"])
+    (tmp_path / "fake" / "stale-after-rename").write_text("2")
+    done = _upload(tmp_path, env)
+    assert done.returncode == 1
+    assert _count(tmp_path, "delete") == 0
+    assert _remote(tmp_path)["macro_radar.db"] == ("uploaded", b"new")
+    _assert_never_missing(tmp_path, b"old", b"new")
+
+
+def test_a_listing_that_lags_the_move_aside_is_waited_out_and_never_hammered(tmp_path):
+    # Re-review N1: the move aside landed, but every later read still shows the old database under
+    # the name. Before, each such read sent the same rename again with no wait (17 renames) and the
+    # step ended with both copies under other names. Now it waits, then renames the old one back by
+    # its id (a restore here; a no-op had the move not landed), and the name holds it.
+    env = _fake_release(tmp_path, ["ok"], remote={"macro_radar.db": b"old"})
+    (tmp_path / "fake" / "stale-after-rename").write_text("1")
+    done = _run_in(tmp_path, '. scripts/gh_retry.sh\nsleep() { echo "$1" >> slept; }\n'
+                   'mkdir -p data && printf new > data/macro_radar.db\n'
+                   'gh_upload_retry gh release upload data-latest data/macro_radar.db --clobber --repo "$DATA_RELEASE_REPO"',
+                   {**env, "GH_RETRY_ATTEMPTS": "2", "GH_RETRY_DELAY": "5"})
+    assert done.returncode == 1 and "the previous macro_radar.db stays under the name" in done.stderr
+    assert _count(tmp_path, "rename") == 2, "the move aside, then one rename back"
+    assert _read(tmp_path / "slept") == ["2", "2"]
+    assert _remote(tmp_path)["macro_radar.db"] == ("uploaded", b"old")
+
+
+def test_another_publishers_assets_are_never_deleted(tmp_path):
+    # review R2: another publisher's upload and moved-aside copy are on the release (or an earlier
+    # run's leftovers, both recent), and that publisher swaps its own file in right after this
+    # one's success read. Nothing recent is deleted, so every copy stays.
+    env = _fake_release(tmp_path, ["ok"], remote={"macro_radar.db": b"old",
+                                                   "macro_radar.upload-B-1.db": b"b staged",
+                                                   "macro_radar.replaced-B.db": b"b older"})
+    (tmp_path / "fake" / "hooks.json").write_text(json.dumps(
+        [{"after_read": 4, "swap": "macro_radar.db", "data": "b new", "aside": "macro_radar.replaced-B2.db"}]))
+    done = _upload(tmp_path, env)
+    assert done.returncode == 0, done.stderr
+    remote = _remote(tmp_path)
+    assert remote["macro_radar.db"] == ("uploaded", b"b new")
+    assert remote["macro_radar.upload-B-1.db"] == ("uploaded", b"b staged")
+    assert remote["macro_radar.replaced-B.db"] == ("uploaded", b"b older")
+    assert remote["macro_radar.replaced-B2.db"] == ("uploaded", b"new"), "this call's upload, moved aside by the other"
+    assert _count(tmp_path, "delete") == 0 and b"old" in [d for _, d in remote.values()]
+
+
+def test_a_rollback_right_after_the_success_read_keeps_the_original(tmp_path):
+    # Re-review R2: right after this call's success read, a rollback moves the new database aside and
+    # renames the original back under the name. Before, the call then deleted the original by its id
+    # from its saved listing and returned 0 with no database. The original, even when it was last
+    # changed hours ago, is this call's and is never deleted.
+    env = _fake_release(tmp_path, ["ok"])
+    _seed(env, "macro_radar.db", b"old", age=86400)
+    (tmp_path / "fake" / "hooks.json").write_text(json.dumps(
+        [{"after_read": 4, "rename": "macro_radar.db", "to": "macro_radar.rolled-back.db"},
+         {"after_read": 4, "rename": "macro_radar.replaced-*.db", "to": "macro_radar.db"}]))
+    done = _upload(tmp_path, env)
+    assert done.returncode == 0, done.stderr
+    assert _count(tmp_path, "delete") == 0
+    assert _remote(tmp_path)["macro_radar.db"] == ("uploaded", b"old")
+
+
+def test_old_leftovers_of_this_asset_are_pruned_after_a_success_only(tmp_path):
+    # A release holds at most 1,000 assets and every publish leaves its moved-aside copy, so after a
+    # success the call deletes, by id, this asset's temporary and moved-aside copies untouched for
+    # two hours. Recent ones, this call's own, other assets' and other names stay.
+    keep_old = {"earnings-cache-ledger-000000001.bin": b"l", "snapshot-latest.replaced-A.json": b"s",
+                "macro_radar.replaced-A.json": b"j", "macro_radar.older.db": b"o"}
+    old = {"macro_radar.replaced-A.db": b"a", "macro_radar.upload-A-1.db": b"u"}
+    recent = {"macro_radar.replaced-B.db": b"b", "macro_radar.upload-B-2.db": b"v"}
+    for fail in (True, False):
+        root = tmp_path / str(fail)
+        env = _fake_release(root, ["fail"] if fail else ["ok"])
+        _seed(env, "macro_radar.db", b"old", age=86400)
+        for n, d in {**keep_old, **old}.items():
+            _seed(env, n, d, age=7300)
+        for n, d in recent.items():
+            _seed(env, n, d, age=7000)
+        done = _upload(root, env)
+        remote = _remote(root)
+        if fail:
+            assert done.returncode == 1 and _count(root, "delete") == 0
+            continue
+        assert done.returncode == 0, done.stderr
+        assert _count(root, "delete") == 2
+        assert not set(old) & set(remote)
+        assert set(keep_old) | set(recent) <= set(remote)
+        assert b"old" in [d for _, d in remote.values()], "this call's moved-aside original stays"
+
+
+def test_a_call_never_prunes_its_own_uploads_however_old(tmp_path):
+    # this call's unfinished first upload is hours old by the time it succeeds (each call takes
+    # 4,000 s on the fake clock): it is this call's own and stays
+    env = _fake_release(tmp_path, ["partial", "ok"], remote={"macro_radar.db": b"old"})
+    done = _upload(tmp_path, {**env, "FAKE_CALL_S": "4000"})
+    assert done.returncode == 0, done.stderr
+    assert _count(tmp_path, "delete") == 0
+    assert ("starter", b"new") in _remote(tmp_path).values()
+
+
+def test_pruning_deletes_at_most_twenty_leftovers_a_call(tmp_path):
+    env = _fake_release(tmp_path, ["ok"], remote={"macro_radar.db": b"old"})
+    for i in range(25):
+        _seed(env, f"macro_radar.replaced-{i}.db", b"x", age=8000)
+    done = _upload(tmp_path, env)
+    assert done.returncode == 0, done.stderr
+    assert _count(tmp_path, "delete") == 20
+
+
+def test_a_copy_that_takes_a_free_name_first_is_left_alone(tmp_path):
+    # review R3: the name was free on the first read; another publisher took it before this one's
+    # rename in. The helper does not mistake it for the original: it stops and touches nothing.
+    env = _fake_release(tmp_path, ["ok"])
+    (tmp_path / "fake" / "hooks.json").write_text(json.dumps([{"after_read": 1, "add": "macro_radar.db", "data": "x"}]))
+    done = _upload(tmp_path, env)
+    assert done.returncode == 1 and "changed hands since this call's first read" in done.stderr
+    assert _remote(tmp_path)["macro_radar.db"] == ("uploaded", b"x")
+    assert _count(tmp_path, "rename") == 0 and _count(tmp_path, "delete") == 0
+
+
+def test_a_conflict_ends_the_call_and_it_never_fills_another_publishers_gap(tmp_path):
+    # Re-review R3: the original was moved aside by another publisher (its swap's gap) before this
+    # call touched the name. Before, the call logged the conflict, kept going, and its last read
+    # filled that gap with its own upload. Now the conflict ends the call at once: no rename, no
+    # further read.
+    env = _fake_release(tmp_path, ["ok"], remote={"macro_radar.db": b"old"})
+    (tmp_path / "fake" / "hooks.json").write_text(json.dumps(
+        [{"after_read": 1, "rename": "macro_radar.db", "to": "macro_radar.replaced-other.db"}]))
+    done = _upload(tmp_path, env)
+    assert done.returncode == 1 and "changed hands since this call's first read" in done.stderr
+    assert _count(tmp_path, "rename") == 0 and _count(tmp_path, "delete") == 0
+    assert int((tmp_path / "fake" / "reads").read_text()) == 2
+    assert "macro_radar.db" not in _remote(tmp_path)
+
+
+def test_a_copy_that_takes_the_name_during_the_swap_is_left_alone(tmp_path):
+    # Re-review P2 of PR 77, for the swap: the old database was moved aside and another copy took
+    # the name before the checked upload could. The helper stops and deletes nothing.
+    env = _fake_release(tmp_path, ["ok"], remote={"macro_radar.db": b"old"})
+    (tmp_path / "fake" / "hooks.json").write_text(json.dumps([{"after_read": 3, "add": "macro_radar.db", "data": "x"}]))
+    done = _upload(tmp_path, env)
+    assert done.returncode == 1 and "leaving it in place" in done.stderr
+    remote = _remote(tmp_path)
+    assert remote["macro_radar.db"] == ("uploaded", b"x")
+    assert sorted(d for _, d in remote.values()) == [b"new", b"old", b"x"]
+    assert _count(tmp_path, "delete") == 0 and _count(tmp_path, "rename") == 2
+
+
+def test_the_old_copy_is_restored_only_by_its_own_id(tmp_path):
+    # Re-review N2: after the move aside, someone moves the original to another name, puts a
+    # different finished asset under its moved-aside name, and the checked upload vanishes. The
+    # restore needs the recorded id under the moved-aside name, so the stranger never takes the name.
+    env = _fake_release(tmp_path, ["ok"], remote={"macro_radar.db": b"old"})
+    (tmp_path / "fake" / "hooks.json").write_text(json.dumps(
+        [{"after_read": 2, "drop": ".upload-"},
+         {"after_read": 3, "rename": "macro_radar.replaced-*.db", "to": "macro_radar.elsewhere.db", "then_add": "stranger"}]))
+    done = _upload(tmp_path, env)
+    assert done.returncode == 1 and "nothing was deleted" in done.stderr
+    remote = _remote(tmp_path)
+    assert "macro_radar.db" not in remote
+    assert remote["macro_radar.elsewhere.db"] == ("uploaded", b"old")
+    assert b"stranger" in [d for _, d in remote.values()]
+    renames = (tmp_path / "fake" / "rename-args").read_text().splitlines()
+    assert len(renames) == 1, ("only the move aside", renames)
+
+
+def test_a_read_that_contradicts_the_check_authorizes_no_rename(tmp_path):
+    # review R6: after the old copy moved aside, one read shows the upload unfinished with no digest.
+    # No rename follows that read; the next read shows it checked again and the swap finishes.
+    env = _fake_release(tmp_path, ["ok"], remote={"macro_radar.db": b"old"})
+    (tmp_path / "fake" / "contradict-reads").write_text("3")
+    done = _upload(tmp_path, env)
+    assert done.returncode == 0, done.stderr
+    assert _read(tmp_path / "fake" / "rename-after-read") == ["2", "4"], "aside after read 2; in after read 4, not 3"
+    _assert_never_missing(tmp_path, b"old", b"new")
+
+
+@pytest.mark.parametrize("start, call_s, swapped", [(0, 5, True), (0, 20, False), (10, 20, False)])
+def test_no_swap_starts_unless_the_whole_swap_fits_before_the_deadline(tmp_path, start, call_s, swapped):
+    # review R7: each call takes call_s seconds of a step that must end 100 s after its start, which
+    # may already have spent `start` seconds (the started-status step downloads first). The old copy
+    # is moved aside only while the whole swap phase fits (9 calls of at most 6 s and 8 s of waits),
+    # so every change lands before the deadline; re-review: 10 s then 20 s calls swapped at 70 s.
+    env = _fake_release(tmp_path, ["ok"], remote={"macro_radar.db": b"old"})
+    (tmp_path / "fake" / "clock").write_text(str(1000000 + start))
+    env = {**env, "FAKE_CALL_S": str(call_s), "GH_RETRY_DEADLINE": str(1000000 + 100)}
+    done = _upload(tmp_path, env)
+    if swapped:
+        assert done.returncode == 0, done.stderr
+        assert _remote(tmp_path)["macro_radar.db"] == ("uploaded", b"new")
+    else:
+        assert done.returncode == 1 and "too little time left" in done.stderr
+        assert _count(tmp_path, "rename") == 0
+        assert _remote(tmp_path)["macro_radar.db"] == ("uploaded", b"old")
+    assert all(ev["clock"] <= 1000000 + 100 for ev in _timeline(tmp_path)), _timeline(tmp_path)
+    _assert_never_missing(tmp_path, b"old", b"new")
+
+
+def test_a_call_that_hangs_is_cut_off_at_its_limit(tmp_path):
+    # review R7: with a deadline every gh call is cut off (`timeout`): a read that hangs costs the
+    # call limit, not the step, and the next read carries on.
+    env = _fake_release(tmp_path, ["ok"], remote={"macro_radar.db": b"old"})
+    (tmp_path / "fake" / "hang-reads").write_text("2")
+    env = {**env, "GH_RETRY_CALL_TIMEOUT": "1", "GH_RETRY_DEADLINE": str(1000000 + 100), "FAKE_HANG_S": "30"}
+    began = time.monotonic()
+    done = _upload(tmp_path, env)
+    assert time.monotonic() - began < 15
+    assert done.returncode == 0, done.stderr
+    assert _remote(tmp_path)["macro_radar.db"] == ("uploaded", b"new")
+
+
+def test_a_wait_never_runs_past_the_deadline(tmp_path):
+    env = _fake_release(tmp_path, ["fail"], remote={"macro_radar.db": b"old"})
+    env = {**env, "GH_RETRY_DELAY": "40", "GH_RETRY_DEADLINE": str(1000000 + 60)}
+    done = _run_in(tmp_path, '. scripts/gh_retry.sh\nsleep() { echo "$1" >> slept; }\n'
+                   'mkdir -p data && printf new > data/macro_radar.db\n'
+                   'gh_upload_retry gh release upload data-latest data/macro_radar.db --clobber --repo "$DATA_RELEASE_REPO"', env)
+    assert done.returncode == 1
+    assert _read(tmp_path / "slept") == ["40"], "the next wait (80 s) would end past the deadline"
+    assert _count(tmp_path, "upload") == 2
+
+
+def test_every_bounded_upload_step_sets_a_deadline_inside_its_timeout():
+    for name in DATA_WORKFLOWS:
+        for step in _all_steps(name):
+            run = step.get("run") or ""
+            if "gh_upload_retry" not in run or not step.get("timeout-minutes"):
+                continue
+            m = re.search(r"^\s*GH_RETRY_DEADLINE=\$\(\( \$\(date \+%s\) \+ (\d+) \)\)", run, re.M)
+            assert m, (name, step["name"])
+            assert int(m.group(1)) + 20 <= int(step["timeout-minutes"]) * 60, (name, step["name"])
+            assert run.index("GH_RETRY_DEADLINE=") < run.index("gh_upload_retry gh release"), (name, step["name"])
+
+
+def test_a_failed_prune_does_not_fail_the_publish(tmp_path):
+    env = _fake_release(tmp_path, ["ok"], remote={"macro_radar.db": b"old"}, delete=["fail"])
+    _seed(env, "macro_radar.replaced-A.db", b"a", age=8000)
+    done = _upload(tmp_path, env)
+    assert done.returncode == 0 and done.stdout.split() == ["after"], done.stderr
+    assert _remote(tmp_path)["macro_radar.db"] == ("uploaded", b"new")
+    assert "harmless: no reader uses that name" in done.stderr
+
+
+def test_readers_never_take_a_temporary_or_moved_aside_asset(tmp_path):
+    # During a swap the release can hold *.upload-* and *.replaced-* beside the name; the workflows
+    # read by exact name (a pattern without wildcards), so they get the name or nothing.
+    env = _fake_release(tmp_path, ["ok"], remote={"macro_radar.upload-1-1-1-1-1.db": b"temp",
+                                                   "macro_radar.replaced-1-1-1-1.db": b"aside"})
+    done = _run_in(tmp_path / "w", _step("refresh-data.yml", "Fetch current DB snapshot from data-latest release"), env)
+    assert done.returncode != 0 and not (tmp_path / "w" / "data" / "previous.db").exists()
+    _seed(env, "macro_radar.db", b"real")
+    done = _run_in(tmp_path / "w2", _step("refresh-data.yml", "Fetch current DB snapshot from data-latest release"), env)
+    assert done.returncode == 0 and (tmp_path / "w2" / "data" / "previous.db").read_bytes() == b"real"
+    # the API and the web build pick their asset by exact name too
+    assert 'a["name"] == _DB_ASSET_NAME' in (ROOT / "api" / "bootstrap.py").read_text()
+    assert "(a) => a.name === ASSET" in (ROOT / "web" / "scripts" / "fetch-snapshot.mjs").read_text()
+
+
+@pytest.mark.skipif(not shutil.which("jq"), reason="jq is not installed")
+def test_the_release_listing_expression_gives_one_tab_separated_line_per_asset(tmp_path):
+    body = {"assets": [{"id": 7, "name": "macro_radar.db", "state": "uploaded", "digest": "sha256:ab",
+                        "updated_at": "2026-12-08T00:36:06Z"},
+                       {"id": 8, "name": "x.json", "state": "starter", "digest": None}]}
+    expr = re.search(r"--jq '([^']+)'", RETRY.read_text()).group(1)
+    out = subprocess.run(["jq", "-r", expr], input=json.dumps(body), capture_output=True, text=True, check=True).stdout
+    assert out.splitlines() == ["7\tmacro_radar.db\tuploaded\tsha256:ab\t1796690166", "8\tx.json\tstarter\tnone\tnone"]
+
+
+def test_a_blind_retry_would_have_deleted_the_accepted_upload(tmp_path):
+    # The hazard PR 77 removed, shown with gh_retry around gh's own --clobber upload (PR 77 at afd8781).
+    env = _fake_release(tmp_path, ["accept-fail", "delete-fail"], remote={"macro_radar.db": b"old db"})
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "macro_radar.db").write_bytes(b"new validated db")
+    done = _run_in(tmp_path, '. scripts/gh_retry.sh\n'
+                   'gh_retry gh release upload data-latest data/macro_radar.db --clobber --repo "$DATA_RELEASE_REPO"', env)
+    assert done.returncode == 1
+    assert "macro_radar.db" not in _remote(tmp_path)
+
+
 @pytest.mark.parametrize("plan, uploads", [
     (["ok"], 1),
     (["accept-fail"], 1),                             # landed: found by its digest
-    (["delete-fail", "ok"], 2),                       # confirmed gone: upload again
-    (["delete-fail", "delete-fail", "ok"], 3),
+    (["fail", "ok"], 2),                              # did not land: sent again
+    (["fail", "fail", "ok"], 3),
+    (["delete-fail", "fail", "fail", "ok"], 4),
 ])
-def test_gh_upload_retry_uploads_again_only_into_a_confirmed_gap_and_never_with_clobber(tmp_path, plan, uploads):
+def test_gh_upload_retry_never_passes_clobber_and_sends_again_only_what_did_not_land(tmp_path, plan, uploads):
     env = _fake_release(tmp_path, plan, remote={"macro_radar.db": b"old"})
     done = _upload(tmp_path, env)
     assert done.returncode == 0 and done.stdout.split() == ["after"], done.stderr
-    assert (tmp_path / "fake" / "remote" / "macro_radar.db").read_bytes() == b"new"
-    assert _read(tmp_path / "fake" / "uploads") == [str(uploads)]
-    args = [ln.split() for ln in (tmp_path / "fake" / "upload-args").read_text().splitlines()]
-    assert "--clobber" in args[0] and all("--clobber" not in a for a in args[1:])
+    assert _remote(tmp_path)["macro_radar.db"] == ("uploaded", b"new")
+    assert _count(tmp_path, "upload") == uploads
+    assert all("--clobber" not in ln.split() for ln in (tmp_path / "fake" / "upload-args").read_text().splitlines())
+    _assert_never_missing(tmp_path, b"old", b"new")
 
 
 def test_gh_upload_retry_does_not_upload_while_it_cannot_read_the_release(tmp_path):
-    # the upload landed but its answer was lost and the first read fails too: wait and read again
-    env = _fake_release(tmp_path, ["accept-fail", "delete-fail"], remote={"macro_radar.db": b"old"})
+    # the first read fails: nothing is sent until the release can be read; then one upload
+    env = _fake_release(tmp_path, ["accept-fail", "fail"], remote={"macro_radar.db": b"old"})
     (tmp_path / "fake" / "api-down").write_text("once")
     done = _upload(tmp_path, env)
     assert done.returncode == 0, done.stderr
-    assert _read(tmp_path / "fake" / "uploads") == ["1"] and len(_read(tmp_path / "fake" / "reads")) == 2
-    assert (tmp_path / "fake" / "remote" / "macro_radar.db").read_bytes() == b"new"
+    assert _count(tmp_path, "upload") == 1
+    assert _remote(tmp_path)["macro_radar.db"] == ("uploaded", b"new")
 
 
 def test_gh_upload_retry_gives_up_counting_real_uploads_and_stops_a_bash_e_step(tmp_path):
-    # the asset stays gone and every upload fails: four uploads, four reads
-    env = _fake_release(tmp_path, ["delete-fail"], remote={"macro_radar.db": b"old"})
+    # nothing ever lands: four uploads, five reads (one before the first upload, one last), old copy kept
+    env = _fake_release(tmp_path, ["fail"], remote={"macro_radar.db": b"old"})
     done = _upload(tmp_path, env)
     assert done.returncode == 1 and "after" not in done.stdout
-    assert _read(tmp_path / "fake" / "uploads") == ["4"]
-    assert "not confirmed after 4 upload(s) and 4 read(s)" in done.stderr and "o/r" not in done.stderr
-    # re-review P3: a release that stays unreadable gets one upload, and the message says one
-    env2 = _fake_release(tmp_path / "b", ["fail"], remote={"macro_radar.db": b"old"})
+    assert _count(tmp_path, "upload") == 4
+    assert "not replaced after 4 upload(s) and 5 read(s)" in done.stderr and "o/r" not in done.stderr
+    assert _remote(tmp_path) == {"macro_radar.db": ("uploaded", b"old")}
+    # re-review P3 of PR 77: a release that stays unreadable gets no upload and no change at all
+    env2 = _fake_release(tmp_path / "b", ["accept-fail"], remote={"macro_radar.db": b"old"})
     (tmp_path / "b" / "fake" / "api-down").write_text("")
     done = _upload(tmp_path / "b", {**env2, "GH_RETRY_ATTEMPTS": "2"})
-    assert done.returncode == 1 and _read(tmp_path / "b" / "fake" / "uploads") == ["1"]
-    assert "not confirmed after 1 upload(s) and 2 read(s)" in done.stderr
-    assert (tmp_path / "b" / "fake" / "remote" / "macro_radar.db").read_bytes() == b"old"
+    assert done.returncode == 1 and _count(tmp_path / "b", "upload") == 0
+    assert "not replaced after 0 upload(s) and 3 read(s)" in done.stderr
+    assert _count(tmp_path / "b", "rename") == 0 and _count(tmp_path / "b", "delete") == 0
+    assert _remote(tmp_path / "b")["macro_radar.db"] == ("uploaded", b"old")
 
 
 def test_gh_upload_retry_refuses_any_other_form(tmp_path):
     env = _fake_release(tmp_path, ["ok"])
     done = _run_in(tmp_path, '. scripts/gh_retry.sh\ngh_upload_retry gh release upload data-latest x --repo o/r', env)
     assert done.returncode == 2 and "expects" in done.stderr
-    assert not (tmp_path / "fake" / "uploads").exists()
+    assert _count(tmp_path, "upload") == 0
 
 
 @pytest.mark.parametrize("name", DATA_WORKFLOWS)

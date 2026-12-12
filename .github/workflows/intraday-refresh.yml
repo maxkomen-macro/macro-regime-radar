@@ -125,6 +125,7 @@ jobs:
           [ "$DATA_RELEASE_REPO" = "$GITHUB_REPOSITORY" ] || export GH_TOKEN="${DATA_RELEASE_TOKEN:?DATA_RELEASE_REPO names another repo but the DATA_RELEASE_TOKEN secret is not set}"
           . scripts/gh_retry.sh
           GH_RETRY_ATTEMPTS=2  # best effort, bounded: two attempts fit the step's timeout (tests/test_workflows.py)
+          GH_RETRY_DEADLINE=$(( $(date +%s) + 100 ))  # the 2-minute timeout less 20 s: no upload swap starts too late to finish
           python scripts/validation_asset.py validation.json data/macro_radar.db publish/validation.json
           gh_upload_retry gh release upload data-latest publish/validation.json --clobber --repo "$DATA_RELEASE_REPO"
 
