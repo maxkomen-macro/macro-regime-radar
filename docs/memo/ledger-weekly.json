@@ -85,12 +85,12 @@
         "validated_at": "2026-12-14T02:33:25Z",
         "validation_sha256": "06407f3bf7e7c42dc842ab3735931aa9370ba49c5509d1148095ecaae1f171a1"
       },
-      "state": "attempt",
+      "state": "sending",
       "tries": 1,
-      "updated_at": "2026-12-14T02:36:39Z"
+      "updated_at": "2026-12-14T02:36:59Z"
     }
   },
   "kind": "weekly",
-  "published": "2026-W50",
+  "published": "2026-W51",
   "version": 1
 }
