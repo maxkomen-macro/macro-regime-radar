@@ -559,12 +559,12 @@
         "validated_at": "2026-12-15T08:47:07Z",
         "validation_sha256": "81aad8449524de802bbed0318449334ec39be6f9fd2ba63d2e2e63646f6ec7b0"
       },
-      "state": "attempt",
+      "state": "sending",
       "tries": 1,
-      "updated_at": "2026-12-15T08:50:21Z"
+      "updated_at": "2026-12-15T08:50:37Z"
     }
   },
   "kind": "daily",
-  "published": "2026-12-11",
+  "published": "2026-12-14",
   "version": 1
 }
