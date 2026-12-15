@@ -540,7 +540,7 @@
     },
     "2026-12-14": {
       "memo_run_id": 49501023655,
-      "note": "",
+      "note": "2.0.0 OK  1797324641 6a1803df08f44-92426a576bdsm6160206d6.35 - gsmtp",
       "output_artifact": "memo-outcome-daily-2026-12-14-49501023655-1",
       "overrides": [],
       "paid_generation": {
@@ -559,9 +559,9 @@
         "validated_at": "2026-12-15T08:47:07Z",
         "validation_sha256": "81aad8449524de802bbed0318449334ec39be6f9fd2ba63d2e2e63646f6ec7b0"
       },
-      "state": "sending",
+      "state": "sent",
       "tries": 1,
-      "updated_at": "2026-12-15T08:50:37Z"
+      "updated_at": "2026-12-15T08:50:42Z"
     }
   },
   "kind": "daily",
