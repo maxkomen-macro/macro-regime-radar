@@ -659,12 +659,12 @@
         "validated_at": "2026-12-19T05:34:28Z",
         "validation_sha256": "2f306a9254695a5930e88287bc98d47b8ceeda704243a6f82328b8b2db1cc78b"
       },
-      "state": "attempt",
+      "state": "sending",
       "tries": 1,
-      "updated_at": "2026-12-19T05:37:32Z"
+      "updated_at": "2026-12-19T05:37:47Z"
     }
   },
   "kind": "daily",
-  "published": "2026-12-17",
+  "published": "2026-12-18",
   "version": 1
 }
