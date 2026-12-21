@@ -88,6 +88,27 @@
       "state": "sent",
       "tries": 1,
       "updated_at": "2026-12-14T02:37:05Z"
+    },
+    "2026-W52": {
+      "memo_run_id": 50890505857,
+      "note": "",
+      "output_artifact": "memo-outcome-weekly-2026-W52-50890505857-1",
+      "overrides": [],
+      "paid_generation": null,
+      "run_attempt": 1,
+      "source": {
+        "db_sha256": "291c88e45ef03d16f3f3983d59015f0102ae3d34c40a3a59de64d093f8756819",
+        "origin_attempt": 1,
+        "origin_run_id": 50889658878,
+        "pin_session": "2026-12-18",
+        "reason": null,
+        "state": "source",
+        "validated_at": "2026-12-21T20:19:48Z",
+        "validation_sha256": "3c277da2f5887d20cabafd7b892451f42cb2be8c7e0cc812a186c97e9280cd75"
+      },
+      "state": "attempt",
+      "tries": 1,
+      "updated_at": "2026-12-21T20:23:04Z"
     }
   },
   "kind": "weekly",
