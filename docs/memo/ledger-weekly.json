@@ -106,12 +106,12 @@
         "validated_at": "2026-12-21T20:19:48Z",
         "validation_sha256": "3c277da2f5887d20cabafd7b892451f42cb2be8c7e0cc812a186c97e9280cd75"
       },
-      "state": "attempt",
+      "state": "sending",
       "tries": 1,
-      "updated_at": "2026-12-21T20:23:04Z"
+      "updated_at": "2026-12-21T20:23:25Z"
     }
   },
   "kind": "weekly",
-  "published": "2026-W51",
+  "published": "2026-W52",
   "version": 1
 }
