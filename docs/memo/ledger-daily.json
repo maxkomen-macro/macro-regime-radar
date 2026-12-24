@@ -730,12 +730,12 @@
         "validated_at": "2026-12-24T17:50:28Z",
         "validation_sha256": "987ab2edcd142f5257aa5a933c460baa745a40787edadb26fa80d94e9d87228a"
       },
-      "state": "attempt",
+      "state": "sending",
       "tries": 1,
-      "updated_at": "2026-12-24T17:53:17Z"
+      "updated_at": "2026-12-24T17:53:31Z"
     }
   },
   "kind": "daily",
-  "published": "2026-12-22",
+  "published": "2026-12-23",
   "version": 1
 }
