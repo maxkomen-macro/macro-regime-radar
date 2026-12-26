@@ -1,24 +1,25 @@
 /**
- * Sector heatmap panel (redesign Phase 5, checklist 05 B.5): four stored
- * sector ETFs as tiles, one-day move from the newest stored close with the
- * served one-week figure under it. The tint rule is the app's three-step rule
- * (plain below 1%, one rung from 1%, two from 2%) on the new hues; the label
- * wrapper's innerText stays "XLF · Financials" (label parity, C.3). No hooks:
- * the screen passes its bars and the stored-close date.
+ * Sector heatmap panel (redesign Phase 5, checklist 05 B.5; eleven sectors
+ * since the sector_moves item). With /api/sectors served it shows the eleven
+ * SPDR sector ETFs ranked best to worst by the one-day move on one stored
+ * session, each tile titled with the two stored closes it reads; on an API
+ * that predates that route it shows the four sector ETFs the daily tape stores,
+ * as before (sector-board.ts decides). The tint rule is the app's three-step
+ * rule (plain below 1%, one rung from 1%, two from 2%) on the new hues; the
+ * label wrapper's innerText stays "XLF · Financials" (label parity, C.3). No
+ * hooks but the freshness report: the screen passes the board.
  */
 
 import type { CSSProperties } from "react";
 import { Card, SectionHeader } from "../../components";
-import type { DailyBar } from "../../api/types";
-import { fmtSignedPct } from "../../lib/format";
+import { fmtDate, fmtSignedPct } from "../../lib/format";
 import { Caption, MISSING, StateNote, monoNoteStyle } from "../shared/screen-ui";
 import { MetaWithStamp, SRC, Stamp } from "../shared/Stamp";
 import { useFreshReport } from "../shared/useFreshReport";
-import { SECTORS } from "./tape";
+import { SECTOR_STATE_ID, type SectorBoard } from "./sector-board";
 
 interface Props {
-  barsBySymbol: ReadonlyMap<string, DailyBar[]>;
-  marketDailyDate: string | null;
+  board: SectorBoard;
   /** The stored-close request's state (CP4): with no sector close on hand
    * the panel says whether the closes failed to load or none are stored. */
   status?: "ready" | "loading" | "error";
@@ -38,29 +39,45 @@ function tint(ret: number | null): CSSProperties | undefined {
     : { background: `linear-gradient(180deg, rgba(${base},.10), rgba(${base},.055))`, borderColor: `rgba(${base},.22)` };
 }
 
-// `marketDailyDate` stays on Props for callers; the header's as-of is the
-// stamp's market_daily state (A1), not the newest stored row date.
-export default function SectorHeatmap({ barsBySymbol, status = "ready" }: Props) {
-  const anyClose = SECTORS.some(({ symbol }) => (barsBySymbol.get(symbol)?.length ?? 0) > 0);
+// The header's as-of is the stamp's state for the session the board reads
+// (A1; review F4): for the eleven, the state /api/sectors judges on its own
+// as_of (never the asset_prices table's newest row); market_daily for the four.
+export default function SectorHeatmap({ board, status = "ready" }: Props) {
+  const eleven = board.set === "eleven";
+  const anyClose = board.tiles.some((t) => t.ret != null || t.week != null);
+  const anyDay = board.tiles.some((t) => t.ret != null);
   const report = useFreshReport();
+  const stamp = eleven ? report.series(SECTOR_STATE_ID, board.freshness) : report.series("market_daily");
   return (
     <Card as="section" variant="panel" id="sector-heatmap" style={{ minWidth: 0 }}>
       <SectionHeader
         layout="panel"
         title="Sector heatmap"
         description="One-day moves from stored closes"
-        right={<MetaWithStamp meta="daily closes" stamp={<Stamp source={SRC.closes} label={report.series("market_daily")} />} />}
+        right={<MetaWithStamp meta="daily closes" stamp={<Stamp source={SRC.closes} label={stamp} />} />}
       />
-      {/* Four homogeneous tiles: auto-fit reflows them (2-up at 375) with no
-          width conditional at all. */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(120px,1fr))", gap: "var(--gap-tile)" }}>
-        {SECTORS.map(({ symbol, name }) => {
-          const bars = barsBySymbol.get(symbol);
-          const last = bars?.length ? bars[bars.length - 1] : undefined;
-          const ret = last?.ret_1d ?? null;
-          const week = last?.ret_1w ?? null;
+      {/* Homogeneous tiles: auto-fit reflows them (2-up at 375) with no width
+          conditional at all. */}
+      <div
+        style={{
+          display: "grid",
+          // The eleven: at most six across (six and five, never nine and two).
+          gridTemplateColumns: eleven
+            ? "repeat(auto-fit,minmax(max(132px,calc((100% - 5 * var(--gap-tile)) / 6)),1fr))"
+            : "repeat(auto-fit,minmax(120px,1fr))",
+          gap: "var(--gap-tile)",
+        }}
+      >
+        {board.tiles.map(({ symbol, name, ret, week, trace, reason, weekReason }) => {
           return (
-            <Card key={symbol} variant="tile" padding="14px 16px" style={{ minWidth: 0, ...tint(ret) }}>
+            <Card
+              key={symbol}
+              variant="tile"
+              padding={eleven ? "12px 14px" : "14px 16px"}
+              style={{ minWidth: 0, ...tint(ret) }}
+              title={trace ?? reason ?? undefined}
+              data-symbol={symbol}
+            >
               {/* One uppercase-styled line (the harvester keys on the transform);
                   the parts read in their own case. Inline children keep the
                   wrapper's innerText at "XLF · Financials". */}
@@ -72,7 +89,9 @@ export default function SectorHeatmap({ barsBySymbol, status = "ready" }: Props)
               </div>
               <div
                 style={{
-                  font: "500 26px var(--font-ui)",
+                  fontFamily: "var(--font-ui)",
+                  fontWeight: 500,
+                  fontSize: eleven ? 22 : 26,
                   fontVariantNumeric: "tabular-nums",
                   letterSpacing: "-.01em",
                   lineHeight: 1.1,
@@ -83,6 +102,13 @@ export default function SectorHeatmap({ barsBySymbol, status = "ready" }: Props)
                 {ret == null ? "—" : fmtSignedPct(ret)}
               </div>
               {week != null ? <div style={{ ...monoNoteStyle, marginTop: 2 }}>1W {fmtSignedPct(week, 1)}</div> : null}
+              {ret == null && reason ? (
+                <div style={{ ...monoNoteStyle, marginTop: 2, whiteSpace: "normal" }}>{reason}</div>
+              ) : null}
+              {/* Review F2: the week's own reason, when it differs from the day's. */}
+              {week == null && weekReason && weekReason !== (ret == null ? reason : null) ? (
+                <div style={{ ...monoNoteStyle, marginTop: 2, whiteSpace: "normal" }}>1W: {weekReason}</div>
+              ) : null}
             </Card>
           );
         })}
@@ -92,10 +118,20 @@ export default function SectorHeatmap({ barsBySymbol, status = "ready" }: Props)
           {status === "error" ? <StateNote error missing={MISSING.closes} /> : <StateNote>No stored sector closes on file yet.</StateNote>}
         </div>
       ) : null}
-      <Caption>
-        One-day sector moves from stored closes; tint steps at ±1% and ±2%. Sector ETFs are not on the live stream; this
-        block moves once a day.
-      </Caption>
+      {eleven ? (
+        <Caption>
+          The eleven SPDR sector ETFs,{" "}
+          {anyDay ? "best to worst by the one-day move" : "in ticker order (no one-day move can be read)"} at the{" "}
+          {board.date ? fmtDate(board.date) : "latest stored"} close, from stored adjusted closes; tint steps at ±1% and
+          ±2%. Hover a tile for the two closes each move reads. Sector ETFs are not on the live stream; this block moves
+          once a day.
+        </Caption>
+      ) : (
+        <Caption>
+          One-day sector moves from stored closes; tint steps at ±1% and ±2%. Sector ETFs are not on the live stream; this
+          block moves once a day.
+        </Caption>
+      )}
     </Card>
   );
 }
