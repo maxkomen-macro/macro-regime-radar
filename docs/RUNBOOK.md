@@ -64,13 +64,46 @@ The memo commits go through `scripts/publish_artifacts.sh`, which builds each co
 
 The Release asset is overwritten only after validation, so the usual rollback is "do nothing — the bad snapshot never uploaded". If a bad snapshot did get through (a documented `allow_stale_reason`, or a defect):
 
+Run it only while no Refresh Data or Intraday Refresh run is in progress or queued: the workflows serialize their own publishes (the `data-write` group), and a hand publish is outside that group. Run it from a checkout of this repository, as one script, so any failed command stops it.
+
 ```bash
-# download the previous validated DB from the last good Refresh Data run's artifact
-gh run list --workflow "Refresh Data" --limit 10
-gh run download <run-id> --name validated-db --dir /tmp/validated
+gh run list --workflow "Refresh Data" --limit 10    # pick the last good run's id
+RUN_ID=<run-id> bash -euo pipefail <<'ROLLBACK'
+# The repository whose data-latest release the workflows write: the DATA_RELEASE_REPO Actions
+# variable if it is set (the private storage cutover), else this repository. The variables list
+# fails on any error (no access, no permission, network) and stops the script; only a list that
+# succeeds without the variable means it is unset.
+REPO=$(gh api "repos/maxkomen-macro/macro-regime-radar/actions/variables?per_page=30" --jq \
+  'if .total_count > 30 then error("more than 30 variables: read DATA_RELEASE_REPO in the repository settings")
+   else ([.variables[] | select(.name == "DATA_RELEASE_REPO") | .value] | first // "") end')
+REPO=${REPO:-maxkomen-macro/macro-regime-radar}
+echo "data release repository: $REPO"
+# the previous validated DB, from that run's artifact
+gh run download "$RUN_ID" --name validated-db --dir /tmp/validated
 python scripts/validate_db.py /tmp/validated/macro_radar.db --mode verify-only --allow-stale "rollback"
-gh release upload data-latest /tmp/validated/macro_radar.db --clobber
+# replace the asset the way the workflows do: upload under a temporary name, check its digest,
+# then rename it into place, so the release is never left without a database (scripts/gh_retry.sh)
+. scripts/gh_retry.sh
+gh_upload_retry gh release upload data-latest /tmp/validated/macro_radar.db --clobber --repo "$REPO"
+ROLLBACK
 ```
+
+If a publish stopped between its two renames (a cancelled run, a lost runner), the release lists `macro_radar.replaced-<run>-<attempt>-<pid>-<n>.db` and no `macro_radar.db`, and the next refresh's fetch step stops with "Could not read data-latest". The helper never deletes its own copies, so the previous database (`*.replaced-*`) and the checked new one (`*.upload-*`, from the same run) are both there. With `REPO` set as above and no data workflow running:
+
+1. List the copies: `gh api "repos/$REPO/releases/tags/data-latest" --jq '.assets[] | "\(.id) \(.name) \(.state) \(.digest) \(.updated_at)"'`.
+2. Pick a candidate: that run's `*.upload-*` copy (the run validated the file before uploading it), else its `*.replaced-*` copy (the database that was serving). It must be `uploaded`.
+3. Check it: download it by id and compare its hash with the digest the listing shows (the bytes are whole), then validate it:
+
+   ```bash
+   gh api -H "Accept: application/octet-stream" "repos/$REPO/releases/assets/<id>" > /tmp/candidate.db
+   shasum -a 256 /tmp/candidate.db        # equals the listed digest after "sha256:"
+   python scripts/validate_db.py /tmp/candidate.db --mode verify-only --allow-stale "recovery"
+   ```
+
+   A full Refresh Data run that got as far as "Record the validated run for downstream memos" also recorded the hash of the database it validated: `db_sha256=` in its `validated-meta-<attempt>` artifact (`gh run download <run> --name validated-meta-<attempt>`), which the new copy's digest should equal. An intraday run, or a full run stopped before that step, records none; then the validation above is the check.
+4. Rename it: `gh api -X PATCH "repos/$REPO/releases/assets/<id>" -f name=macro_radar.db`.
+
+The same applies to `snapshot-latest.json`, `validation.json` and `refresh-status.json`, though those are filled again by their next publish without help. Leftover `*.upload-*` and `*.replaced-*` assets beside a present name are harmless (no reader asks for those names). A release holds at most 1,000 assets, so each successful publish deletes, by id, the leftovers of its own asset that nothing has changed for two hours (at most 20 a publish), never the copies it made or moved itself; a failed publish deletes nothing.
 
 The API swaps it in at its next bootstrap check (`BOOTSTRAP_DB_REFRESH_MIN`) or restart: the upload gives the asset a new id, and a new asset identity is what makes the API download (fix/prelaunch-1). It builds the new generation in the background and switches every screen to it at once; no restart is needed for consistency.
 
