@@ -309,6 +309,16 @@
       "state": "source",
       "validated_at": "2026-12-25T06:34:23Z",
       "validation_sha256": "e12dfa751bcc1941252cc9e34b0be4a19564250fa4728f16719e3ce6dd772210"
+    },
+    "2026-12-28": {
+      "db_sha256": "a80838780cc915fac18e5a0300030e970ca1c05b0b45a6990320404f8671d84d",
+      "origin_attempt": 1,
+      "origin_run_id": 52389853357,
+      "pin_session": "2026-12-28",
+      "reason": null,
+      "state": "source",
+      "validated_at": "2026-12-28T21:35:10Z",
+      "validation_sha256": "5ac437f93bc35e7754616b91d20ff7cafee4240ad6c4b423a0779269c59c1488"
     }
   },
   "version": 2,
@@ -369,6 +379,16 @@
       "state": "source",
       "validated_at": "2026-12-21T20:19:48Z",
       "validation_sha256": "3c277da2f5887d20cabafd7b892451f42cb2be8c7e0cc812a186c97e9280cd75"
+    },
+    "2026-W53": {
+      "db_sha256": "a80838780cc915fac18e5a0300030e970ca1c05b0b45a6990320404f8671d84d",
+      "origin_attempt": 1,
+      "origin_run_id": 52389853357,
+      "pin_session": "2026-12-28",
+      "reason": null,
+      "state": "source",
+      "validated_at": "2026-12-28T21:35:10Z",
+      "validation_sha256": "5ac437f93bc35e7754616b91d20ff7cafee4240ad6c4b423a0779269c59c1488"
     }
   }
 }
