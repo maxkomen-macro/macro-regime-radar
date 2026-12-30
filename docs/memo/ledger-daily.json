@@ -789,7 +789,11 @@
       "note": "",
       "output_artifact": "memo-outcome-daily-2026-12-29-52698948725-1",
       "overrides": [],
-      "paid_generation": null,
+      "paid_generation": {
+        "at": "2026-12-30T07:00:23Z",
+        "run": 52698948725,
+        "run_attempt": 1
+      },
       "run_attempt": 1,
       "source": {
         "db_sha256": "78b899fc08313c79d8ec14c3081d6818addde23b9635f6f805611f1ada507767",
