@@ -135,8 +135,12 @@ def test_stage_b_rebuilds_the_frozen_reference_and_g5_explains_the_flip(monkeypa
     # stage C: the frozen code run whole must give the rebuilt reference; any difference fails G-5
     same = {"id": rec["id"], "quantities": rec["old"], "work": dict(WORK), "cpu_s": 0.1}   # as refjob writes it
     assert A.report([], [rec], [same], None)["G-5"]["reconstruction_mismatch"] == []
-    other = {"id": rec["id"], "quantities": {**rec["old"], G.VEGA: {**rec["old"][G.VEGA], "R": 1.5}}}
-    assert len(A.report([], [rec], [other], None)["G-5"]["reconstruction_mismatch"]) == 1
+    other = json.loads(json.dumps(same))              # CR17-AM9-3: the valid run with only vega's R changed
+    other["quantities"][G.VEGA]["R"] = 1.5
+    assert A.stage_c_why(other) == []                  # still writer-shaped: the difference is a comparison
+    got = A.report([], [rec], [other], None)["G-5"]["reconstruction_mismatch"]
+    assert got == [{"id": rec["id"], "quantity": G.VEGA, "frozen_run": other["quantities"][G.VEGA],
+                    "stage_B": rec["old"][G.VEGA]}]
 
 
 def test_the_rebuilt_reference_keeps_no_field_of_the_new_resolver(monkeypatch):
@@ -304,24 +308,88 @@ def test_a_resolver_result_without_valid_inputs_fails_g5(monkeypatch):
                 "(stage B writes exactly ['f', 'lattice', 'lattice_tol', 'q', 'tol'])"}]
 
 
-def _refusal_record(group, idx, name, cfg):
-    c = cases.case(A.DEV_SEED, group, idx)
-    sp = GR.spec(C.to_ctx(c), name, cfg)
+def _whole_study(cid: str, q: dict):
+    """A stand-in for references() that studies a dev context whole, as the real one does: every quantity the context
+    refuses before a solve carries that refusal (expected_refusal), every other one is resolved at tolerance 1 with a
+    lattice run and Q `q` (CR17-AM9-1, -2)."""
+    f = {"R": 1.0, "u_ref": 0.01, "u_bump": 0.0, "flags": [], "tol": 1.0}
+
+    def refs(c, cfg, quantities=GR.QUANTITIES, smooth_divs=False, **_):
+        out = {}
+        for n in quantities:
+            want = A.expected_refusal(cid, n, cfg)
+            if want is not None:
+                out[n] = {"status": want}
+            else:
+                lat = GR.lattice_seq(None, c, SimpleNamespace(name=n), 1.0)
+                out[n] = {**GR.resolve(1.0, f, lat, q), "lattice": lat}
+        out["_work"] = dict(WORK)
+        return out
+    return refs
+
+
+def _whole_record(monkeypatch, group: str, idx: int, q: dict | None = None) -> dict:
+    """Stage B's record of one dev context studied whole by _whole_study, through fulljob (writer-shaped)."""
+    if "regions" not in A._W:                    # the frozen configuration, as the gate runs use it
+        monkeypatch.setattr(A, "_W", {})
+        A.init(json.loads(A.FREEZE_PATH.read_text()))
+    cid = f"{group}/{idx}"
+    monkeypatch.setattr(GR, "references", _whole_study(cid, q or Q_AGREE))
+    monkeypatch.setattr(GR, "lattice_seq", lambda r, c, sp, tol: _new_lattice(tol, name=sp.name))
+    rec = A.fulljob(cases.case(A.DEV_SEED, group, idx).to_json())
+    assert "error" not in rec, rec.get("traceback")
+    return json.loads(json.dumps(rec))
+
+
+def _passing_run(monkeypatch, group: str = "G0-exempt", idx: int = 31):
+    """A complete run G-5 passes (CR17-AM9-2): the dev set, re-measure set and stage C sample narrowed to one dev
+    context (G0-exempt/31: a 0.1 s stage A, every quantity but the dividend studied), its real stage A record, its
+    whole stage B record and its stage C run as refjob writes it. Returns (stage A, stage B, stage C) records."""
+    case = cases.case(A.DEV_SEED, group, idx)
+    monkeypatch.setattr(A, "_W", {})
+    A.init(json.loads(A.FREEZE_PATH.read_text()))
+    monkeypatch.setattr(A, "dev_set", lambda: [case])
+    monkeypatch.setattr(A, "remeasure_ids", lambda: set())
+    monkeypatch.setattr(A, "sample_ids", lambda: [case.id])
+    stage_a = A.job(case.to_json())
+    assert "error" not in stage_a and A.stage_b(stage_a)
+    rec = _whole_record(monkeypatch, group, idx)
+    run = {"id": rec["id"], "quantities": json.loads(json.dumps(rec["old"])), "work": dict(WORK), "cpu_s": 0.1}
+    return stage_a, rec, run
+
+
+def _g5_of(run3) -> tuple[dict, dict]:
+    out = A.report([run3[0]], [run3[1]], [run3[2]], None)
+    return out["complete"], out["G-5"]
+
+
+def test_the_passing_baseline_passes_g5(monkeypatch):
+    """CR17-AM9-2: the baseline the damage tests start from is a complete run on which G-5 passes, every quantity
+    credited (five rebuilt, the dividend a verified refusal)."""
+    run3 = _passing_run(monkeypatch)
+    assert A.stage_b_why(run3[1]) == [] and A.stage_c_why(run3[2]) == []
+    complete, g5 = _g5_of(run3)
+    assert complete["pass"] is True and g5["pass"] is True and _sound(g5)
+    assert (g5["rebuilt"], g5["refusals_verified"], g5["quantities"]) == (5, 1, 6)
+
+
+def _refusal_record(group, idx, name, cfg, monkeypatch):
+    """A whole stage B record of a dev context that refuses `name` before any solve (CR17-AM9-1: a record earns
+    credit only with every quantity of the reference study)."""
+    sp = GR.spec(C.to_ctx(cases.case(A.DEV_SEED, group, idx)), name, cfg)
     assert isinstance(sp, str)
-    summ = {**{k: None for k in A.REF_KEYS}, "status": f"unresolved: {sp}",
-            "lattice": {k: None for k in A.LAT_SUMMARY}}
-    rec = {"id": c.id, "quantities": {name: summ}, "old": {name: json.loads(json.dumps(summ))},
-           "counterfactual": {}, "resolve_inputs": {}, "cpu_s": 0.5,     # stage B writes cpu_s on every record
-           "work": dict(WORK)}
+    rec = _whole_record(monkeypatch, group, idx)
+    assert rec["quantities"][name]["status"] == f"unresolved: {sp}" and name not in rec["resolve_inputs"]
     return rec
 
 
 def test_a_pre_resolver_refusal_is_re_verified_from_its_context(monkeypatch):
     cfg = G.GreekConfig()
     monkeypatch.setattr(A, "_W", {"old_gr": frozen.load(frozen.REFERENCE), "cfg": cfg})
-    rec = _refusal_record("G0-exempt", 0, G.DIVIDEND, cfg)            # no dividend owed
+    rec = _refusal_record("G0-exempt", 0, G.DIVIDEND, cfg, monkeypatch)            # no dividend owed
     g5 = A.report([], [rec], [], None)["G-5"]
-    assert g5["refusals_verified"] == 1 and g5["unverified"] == [] and g5["quantities"] == 1
+    # CR17-AM9-1: the record is whole, so the other five quantities are rebuilt beside the verified refusal
+    assert g5["refusals_verified"] == 1 and g5["unverified"] == [] and (g5["rebuilt"], g5["quantities"]) == (5, 6)
     for edit in (lambda r: r["quantities"][G.DIVIDEND].update(status="unresolved: something else"),
                  lambda r: r["quantities"][G.DIVIDEND].update(R=1.0),
                  lambda r: r["quantities"][G.DIVIDEND]["lattice"].update(G=1.0),
@@ -331,7 +399,10 @@ def test_a_pre_resolver_refusal_is_re_verified_from_its_context(monkeypatch):
         got = A.report([], [bad], [], None)["G-5"]
         assert got["refusals_verified"] == 0 and len(got["unverified"]) == 1
     other = {**json.loads(json.dumps(rec)), "id": "not-a-dev/0"}
-    assert len(A.report([], [other], [], None)["G-5"]["unverified"]) == 1    # no dev context to verify it against
+    got = A.report([], [other], [], None)["G-5"]                            # no dev context to verify it against
+    assert sorted(u["quantity"] for u in got["unverified"]) == sorted(GR.QUANTITIES)
+    assert all(u["why"].startswith("not a dev context") for u in got["unverified"])
+    assert got["refusals_verified"] == 0 and got["rebuilt"] == 0
 
 
 def test_g5_compares_the_whole_stored_summaries(monkeypatch):
@@ -383,20 +454,22 @@ def test_a_planted_resolved_record_on_a_refused_quantity_fails(monkeypatch):
     """RC3-1, the reviewer's probe: G0-exempt/1 owes no dividend, so its dividend must be the pre-solve refusal
     whatever the record says; a whole, consistent studied record planted there is not rebuilt and fails G-5."""
     src = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.0, q=Q_AGREE)))
-    rec = _refusal_record("G0-exempt", 1, G.DIVIDEND, G.GreekConfig())
+    rec = _refusal_record("G0-exempt", 1, G.DIVIDEND, G.GreekConfig(), monkeypatch)
     rec["quantities"][G.DIVIDEND] = src["quantities"][G.VEGA]
     rec["old"][G.DIVIDEND] = src["old"][G.VEGA]
     rec["resolve_inputs"][G.DIVIDEND] = src["resolve_inputs"][G.VEGA]
     rec["counterfactual"][G.DIVIDEND] = src["counterfactual"][G.VEGA]
     g5 = A.report([], [rec], [], None)["G-5"]
-    assert g5["rebuilt"] == 0 and g5["refusals_verified"] == 0 and g5["pass"] is False
+    # the record is whole (CR17-AM9-1): its five genuine quantities are rebuilt, the planted dividend earns nothing
+    assert g5["rebuilt"] == 5 and g5["refusals_verified"] == 0 and g5["pass"] is False
+    assert [u["quantity"] for u in g5["unverified"]] == [G.DIVIDEND]
     assert any("refused quantity carries" in u["why"] for u in g5["unverified"])
 
 
 def test_a_refusal_carrying_a_counterfactual_or_inputs_fails(monkeypatch):
     """RC3-2: a genuine refusal with a stored counterfactual (or recorded inputs) beside it is not accepted."""
     monkeypatch.setattr(A, "_W", {"old_gr": frozen.load(frozen.REFERENCE), "cfg": G.GreekConfig()})
-    rec = _refusal_record("G0-exempt", 1, G.DIVIDEND, G.GreekConfig())
+    rec = _refusal_record("G0-exempt", 1, G.DIVIDEND, G.GreekConfig(), monkeypatch)
     assert A.report([], [rec], [], None)["G-5"]["refusals_verified"] == 1
     for side in ("counterfactual", "resolve_inputs"):
         bad = json.loads(json.dumps(rec))
@@ -521,12 +594,12 @@ def test_an_unreadable_stage_b_or_c_line_fails_completeness(monkeypatch, fulls, 
 def test_a_record_with_a_bad_cpu_time_counts_nothing(monkeypatch, studied):
     """CR15-AM9-1: a stage B record that completeness rejects adds neither a rebuild nor a verified refusal."""
     if studied:
-        rec = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.0, q=Q_AGREE)))
+        rec = _whole_record(monkeypatch, "G1-nodiv", 0)
     else:
-        monkeypatch.setattr(A, "_W", {"old_gr": frozen.load(frozen.REFERENCE), "cfg": G.GreekConfig()})
-        rec = _refusal_record("G0-exempt", 1, G.DIVIDEND, G.GreekConfig())
+        rec = _refusal_record("G0-exempt", 1, G.DIVIDEND, G.GreekConfig(), monkeypatch)
     g5 = A.report([], [rec], [], None)["G-5"]
-    assert g5["rebuilt"] + g5["refusals_verified"] == 1
+    # CR17-AM9-1: credit needs a whole record, so every quantity of it is credited before the CPU time is damaged
+    assert g5["rebuilt"] + g5["refusals_verified"] == g5["quantities"] == 6 and g5["unverified"] == []
     rec["cpu_s"] = 10 ** 400
     g5 = A.report([], [rec], [], None)["G-5"]
     assert g5["rebuilt"] == 0 and g5["refusals_verified"] == 0 and g5["pass"] is False
@@ -568,23 +641,26 @@ def _sound(g5) -> bool:
     (("quantities", G.VEGA, "status"), ""),
     (("quantities", G.VEGA, "corroborated_by"), "lattice"),
     (("quantities", G.VEGA, "lattice", "flags"), None),
-    (("quantities", G.VEGA, "lattice_stricter_why"), []),
+    (("quantities", G.VEGA, "lattice_stricter_why"), []),                 # resolve() never writes an empty one
+    (("quantities", G.VEGA, "lattice_stricter_why"), [""]),
+    (("quantities", G.VEGA, "corroborated_by"), []),
+    (("old", G.VEGA, "corroborated_by"), ["FD"]),
+    (("counterfactual", G.VEGA, "corroborated_by"), ["lattice", "lattice"]),
     (("old", G.VEGA, "lattice", "u_L"), 0.05),
     (("counterfactual", G.VEGA, "tol"), float("nan")),
 ])
 def test_a_damaged_quantity_loses_its_credit_from_a_sound_baseline(monkeypatch, path, value):
-    """RC4-1, RC4-2, RC4-3: from a record G-5 credits in full, one damaged value (of another type, sign or range,
-    or one == cannot tell apart) takes the quantity's credit away and G-5 no longer holds."""
-    rec = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.0, q=Q_AGREE)))
-    assert A.stage_b_why(rec) == []                                  # the fixture is writer-shaped
-    g5 = A.report([], [rec], [], None)["G-5"]
-    assert g5["rebuilt"] == 1 and not [u for u in g5["unverified"] if u["quantity"] in (G.VEGA, None)]
-    assert not g5["replay_mismatch"] and not g5["rebuild_mismatch"] and not g5["derivation_mismatch"]
-    _set(path, value)(rec)
-    g5 = A.report([], [rec], [], None)["G-5"]
-    assert g5["rebuilt"] == 0 and g5["pass"] is False and not _sound(g5)
-    assert any(u["quantity"] == G.VEGA for u in g5["unverified"]) or g5["replay_mismatch"] or g5["rebuild_mismatch"]
-    assert A.stage_b_why(rec) or g5["replay_mismatch"] or g5["rebuild_mismatch"]
+    """RC4-1, RC4-2, RC4-3 (CR17-AM9-2): from a complete run on which G-5 passes, one damaged value of vega (of
+    another type, sign or range, or one == cannot tell apart) takes vega's credit away and G-5 fails."""
+    run3 = _passing_run(monkeypatch)
+    complete, g5 = _g5_of(run3)
+    assert complete["pass"] and g5["pass"] and (g5["rebuilt"], g5["refusals_verified"]) == (5, 1)
+    _set(path, value)(run3[1])
+    complete, g5 = _g5_of(run3)
+    assert g5["pass"] is False and not _sound(g5)
+    assert (g5["rebuilt"], g5["refusals_verified"]) == (4, 1)           # vega alone lost its credit
+    assert [u["quantity"] for u in g5["unverified"]] == [G.VEGA]             # listed by the schema
+    assert complete["stage_B_malformed"] == [run3[1]["id"]] and complete["pass"] is False
 
 
 @pytest.mark.parametrize("path,value", [
@@ -592,36 +668,61 @@ def test_a_damaged_quantity_loses_its_credit_from_a_sound_baseline(monkeypatch, 
     ((G.VEGA, "corroborators", "Q", "agrees"), 1), ((G.VEGA, "tol"), "1.0"), ((GR.PRICE, "status"), ""),
 ])
 def test_a_damaged_stage_c_value_is_a_mismatch(monkeypatch, path, value):
-    """RC4-1 for stage C: a frozen-run value of another type is a mismatch, though == calls it equal."""
-    rec = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.0, q=Q_AGREE)))
-    run = {"id": rec["id"], "quantities": json.loads(json.dumps(rec["old"])), "work": dict(WORK), "cpu_s": 0.1}
-    assert A.stage_c_why(run) == [] and A.report([], [rec], [run], None)["G-5"]["reconstruction_mismatch"] == []
-    _set(("quantities",) + path, value)(run)
-    out = A.report([], [rec], [run], None)
-    assert out["G-5"]["reconstruction_mismatch"] and out["G-5"]["pass"] is False
-    assert out["complete"]["stage_C_malformed"] == [rec["id"]] or out["G-5"]["reconstruction_mismatch"]
+    """RC4-1 for stage C (CR17-AM9-2): from a complete run G-5 passes, a frozen-run value of another type, though
+    == calls it equal, is a mismatch and G-5 fails."""
+    run3 = _passing_run(monkeypatch)
+    assert _g5_of(run3)[1]["pass"] is True
+    _set(("quantities",) + path, value)(run3[2])
+    complete, g5 = _g5_of(run3)
+    assert g5["pass"] is False and g5["reconstruction_mismatch"]
+    assert complete["stage_C_malformed"] == [run3[2]["id"]]
 
 
 def test_work_is_mandatory_and_a_duplicate_earns_no_credit(monkeypatch):
     """RC4-5: work is metadata stage B always writes, so a record without it is malformed and earns no credit;
-    a duplicate of a context earns none for either copy."""
-    rec = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.0, q=Q_AGREE)))
-    assert A.report([], [rec], [], None)["G-5"]["rebuilt"] == 1
+    a duplicate of a context earns none for either copy. From a complete run G-5 passes (CR17-AM9-2)."""
+    run3 = _passing_run(monkeypatch)
+    rec = run3[1]
+    assert _g5_of(run3)[1]["pass"] is True
     bare = {k: v for k, v in rec.items() if k != "work"}
-    out = A.report([], [bare], [], None)
-    assert out["G-5"]["rebuilt"] == 0 and out["complete"]["stage_B_malformed"] == [rec["id"]]
+    complete, g5 = _g5_of((run3[0], bare, run3[2]))
+    assert (g5["rebuilt"], g5["refusals_verified"]) == (0, 0) and g5["pass"] is False
+    assert complete["stage_B_malformed"] == [rec["id"]]
     bad = json.loads(json.dumps(rec))
     bad["work"]["fd_solves"] = 1.5
-    assert A.report([], [bad], [], None)["complete"]["stage_B_malformed"] == [rec["id"]]
-    out = A.report([], [rec, json.loads(json.dumps(rec))], [], None)
-    assert out["G-5"]["rebuilt"] == 0 and out["complete"]["stage_B_duplicates"] == [rec["id"]]
+    complete, g5 = _g5_of((run3[0], bad, run3[2]))
+    assert complete["stage_B_malformed"] == [rec["id"]] and (g5["rebuilt"], g5["refusals_verified"]) == (0, 0)
+    out = A.report([run3[0]], [rec, json.loads(json.dumps(rec))], [run3[2]], None)
+    assert (out["G-5"]["rebuilt"], out["G-5"]["refusals_verified"]) == (0, 0) and out["G-5"]["pass"] is False
+    assert out["complete"]["stage_B_duplicates"] == [rec["id"]]
     assert [u["why"] for u in out["G-5"]["unverified"] if u["quantity"] is None].count(
         "a duplicate record of this context") == 2
 
 
+@pytest.mark.parametrize("edit", [
+    lambda r: r["old"].pop(GR.PRICE),                                        # Codex's probe: a frozen summary gone
+    lambda r: r["quantities"].pop(GR.PRICE),
+    lambda r: r["quantities"].update(extra=dict(r["quantities"][G.DIVIDEND])),
+    lambda r: r["old"].update(extra=dict(r["old"][G.DIVIDEND])),
+    # a partial refusal record: the dividend's refusal alone
+    lambda r: [r[k].pop(q) for k in ("quantities", "old") for q in GR.QUANTITIES if q != G.DIVIDEND]
+    and [r[k].clear() for k in ("resolve_inputs", "counterfactual")],
+])
+def test_a_record_without_every_quantity_earns_no_credit(monkeypatch, edit):
+    """CR17-AM9-1: a stage B record without exactly the reference study's quantities, both ways, earns no credit
+    for any of them, rebuilt or refused, and G-5 fails."""
+    run3 = _passing_run(monkeypatch)
+    assert _g5_of(run3)[1]["pass"] is True
+    edit(run3[1])
+    complete, g5 = _g5_of(run3)
+    assert (g5["rebuilt"], g5["refusals_verified"]) == (0, 0) and g5["pass"] is False
+    assert [u["why"] for u in g5["unverified"] if u["quantity"] is None]          # the record itself is listed
+    assert complete["stage_B_malformed"] == [run3[1]["id"]] and complete["pass"] is False
+
+
 def test_refusal_summaries_must_have_every_field(monkeypatch):
     """RC3-3: refusal summaries reduced to their status alone are not accepted."""
-    rec = _refusal_record("G0-exempt", 1, G.DIVIDEND, G.GreekConfig())
+    rec = _refusal_record("G0-exempt", 1, G.DIVIDEND, G.GreekConfig(), monkeypatch)
     for side in ("quantities", "old"):
         rec[side][G.DIVIDEND] = {"status": rec[side][G.DIVIDEND]["status"]}
     g5 = A.report([], [rec], [], None)["G-5"]

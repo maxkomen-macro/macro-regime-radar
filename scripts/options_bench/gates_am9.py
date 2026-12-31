@@ -278,17 +278,22 @@ COUNT = _P("an int >= 0", lambda v: type(v) is int and v >= 0)
 NUM = _P("a finite number >= 0", lambda v: (type(v) is int and v >= 0) or NONNEG.ok(v))
 STR = _P("a non-empty string", lambda v: type(v) is str and v != "")
 STRS = _P("a list of strings", lambda v: type(v) is list and all(type(x) is str for x in v))
+REASONS = _P("a non-empty list of non-empty strings",            # resolve() sets lattice_stricter_why only when
+             lambda v: type(v) is list and v != [] and all(STR.ok(x) for x in v))   # it has one (CR17)
+CORR_BY = _P("a non-empty list of distinct corroborator names",  # resolve() sets corroborated_by only when resolved
+             lambda v: type(v) is list and v != [] and len(set(map(str, v))) == len(v)
+             and all(x in ("Q", "lattice") for x in v))
 BOOL = _P("a boolean", lambda v: type(v) is bool)
 NULL = _P("null", lambda v: v is None)
 
 _CORR = {"qualified": BOOL, "agrees": BOOL, "why": STRS}
 REF_SPEC = {"status": STR, "R": _opt(FIN), "u": _opt(NONNEG), "tol": POS, "R_FD": FIN, "u_FD": NONNEG,
-            "G_L": _opt(FIN), "u_L": _opt(NONNEG), "diff": _opt(NONNEG), "corroborated_by": _opt(STRS),
+            "G_L": _opt(FIN), "u_L": _opt(NONNEG), "diff": _opt(NONNEG), "corroborated_by": _opt(CORR_BY),
             "corroborators": (None, {"Q": _CORR, "lattice": _CORR})}          # (None, spec): null or that record
 LAT_NEW_SPEC = {"G": _opt(FIN), "u_seq": _opt(NONNEG), "u_bump": _opt(NONNEG), "u_bump_raw": _opt(NONNEG),
                 "u_L": _opt(NONNEG), "E": _opt(NONNEG), "flags": STRS}
 LAT_OLD_SPEC = {**LAT_NEW_SPEC, "u_bump_raw": NULL, "u_L": NULL}               # _old_lattice drops both
-NEW_SPEC = {**REF_SPEC, "lattice": LAT_NEW_SPEC, "lattice_tol": POS, "lattice_stricter_why": _opt(STRS)}
+NEW_SPEC = {**REF_SPEC, "lattice": LAT_NEW_SPEC, "lattice_tol": POS, "lattice_stricter_why": _opt(REASONS)}
 OLD_SPEC = {**REF_SPEC, "lattice": LAT_OLD_SPEC}
 REFUSAL_SPEC = {**{k: NULL for k in REF_KEYS}, "status": STR, "lattice": {k: NULL for k in LAT_SUMMARY}}
 INPUT_SPEC = {"tol": POS, "lattice_tol": POS,
@@ -374,15 +379,24 @@ def stage_b_quantity_why(x, q) -> list[str]:
     return _schema_why(nv, REFUSAL_SPEC, f"{q} new summary") + _schema_why(ov, REFUSAL_SPEC, f"{q} frozen summary")
 
 
-def stage_b_why(x) -> list[str]:
-    """The whole stage B record against the schema: its own fields, exactly the reference study's quantities both
-    ways, and every quantity (completeness lists any record that fails)."""
+def stage_b_record_why(x) -> list[str]:
+    """A stage B record as a whole, before any quantity: its own fields (stage_b_top_why) and exactly the reference
+    study's quantities both ways. A record that fails earns no credit for any quantity (CR17-AM9-1)."""
     why = stage_b_top_why(x)
     if why:
         return why
     if set(x["quantities"]) != set(GR.QUANTITIES) or set(x["old"]) != set(GR.QUANTITIES):
         why.append("the quantities are not exactly the reference study's")
-    return why + [w for q in sorted(set(x["quantities"]) | set(x["old"])) for w in stage_b_quantity_why(x, q)]
+    return why
+
+
+def stage_b_why(x) -> list[str]:
+    """The whole stage B record against the schema: its own fields, exactly the reference study's quantities both
+    ways, and every quantity (completeness lists any record that fails)."""
+    top = stage_b_top_why(x)
+    if top:
+        return top
+    return stage_b_record_why(x) + [w for q in sorted(set(x["quantities"]) | set(x["old"])) for w in stage_b_quantity_why(x, q)]
 
 
 def stage_c_why(x) -> list[str]:
@@ -899,7 +913,7 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
             # RC4-1, RC4-2, RC4-5: the strict schema decides credit before anything is counted. A record whose own
             # fields are unsound, or a duplicate of another record's context, earns no credit at all; a quantity
             # whose summaries, recorded call or counterfactual depart from it in any field or type earns none either
-            top = stage_b_top_why(x)
+            own, top = stage_b_top_why(x), stage_b_record_why(x)   # CR17-AM9-1: the whole quantity set too
             credit_rec = not top and x["id"] not in dup_b
             if x["id"] in dup_b:
                 unverified.append({"id": x["id"], "quantity": None, "why": "a duplicate record of this context"})
@@ -939,7 +953,7 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
                 except Exception as e:
                     unverified.append({"id": x["id"], "quantity": q, "why": f"not a dev context: {e}"})
                     continue
-                qwhy = [] if top else stage_b_quantity_why(x, q)
+                qwhy = [] if own else stage_b_quantity_why(x, q)
                 if want is not None:
                     why_not = refusal_why(want, nv, ov)
                     if q in ri or q in cfs:
