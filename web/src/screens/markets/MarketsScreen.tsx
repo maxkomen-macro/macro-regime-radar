@@ -60,7 +60,7 @@ import WeekBars, { type WeekBarRow } from "./WeekBars";
 import MacroTape from "./MacroTape";
 import Movers, { moversSummary, useMoversRead } from "./Movers";
 import SectorHeatmap from "./SectorHeatmap";
-import { SECTOR_STATE_ID, sectorBoard } from "./sector-board";
+import { boardStamp as sectorStamp, sectorBoard, sharedDate } from "./sector-board";
 import TopSurprises, { surpriseAsOf } from "./TopSurprises";
 import WhatsPriced from "./WhatsPriced";
 import SingleName, { RANGES } from "./SingleName";
@@ -493,13 +493,17 @@ export default function MarketsScreen() {
     () => sectorBoard(sectorData, barsBySymbol, marketDailyDate),
     [sectorData, barsBySymbol, marketDailyDate],
   );
-  // Review F4: every sector value is stamped with the board's own session.
-  const boardStamp =
-    board.set === "eleven" ? freshReport.series(SECTOR_STATE_ID, board.freshness) : freshReport.series("market_daily");
+  // Review F4, re-check F4b: every sector value is stamped by the board itself
+  // (the eleven's own answer wins over the global report; the four, the tape).
+  const boardStamp = sectorStamp(board, freshReport);
   const sectorReads: SectorRead[] = board.tiles.map(({ symbol, name, ret }) => ({ symbol, name, ret }));
-  const sectorRets = sectorReads.filter((x): x is SectorRead & { ret: number } => x.ret != null);
+  const sectorRets = board.tiles.filter((x): x is typeof x & { ret: number } => x.ret != null);
   const lead = sectorRets.length ? sectorRets.reduce((a, b) => (b.ret > a.ret ? b : a)) : null;
   const lag = sectorRets.length ? sectorRets.reduce((a, b) => (b.ret < a.ret ? b : a)) : null;
+  // Re-check N1: the leads/lags line names the closes its two moves read, one
+  // shared date when they agree, else each beside its move.
+  const pairDate = lead && lag ? sharedDate([lead, lag]) : null;
+  const ownClose = (d: string | null) => (pairDate || !d ? "" : ` (${fmtDate(d).slice(0, 6)})`);
 
   const spyBar = barsBySymbol.get("SPY")?.slice(-1)[0];
   const qqqBar = barsBySymbol.get("QQQ")?.slice(-1)[0];
@@ -586,17 +590,22 @@ export default function MarketsScreen() {
           <span style={{ color: dirColor(lead.ret) }}>
             {lead.name} {fmtSignedPct(lead.ret)}
           </span>
+          {ownClose(lead.date)}
           {" leads · "}
           <span style={{ color: dirColor(lag.ret) }}>
             {lag.name} {fmtSignedPct(lag.ret)}
           </span>
+          {ownClose(lag.date)}
           {" lags"}
-          {board.date ? (
-            <span style={{ color: "var(--text-3)" }} title={`One-day moves at the ${fmtDate(board.date)} close`}>
-              {` · ${fmtDate(board.date).slice(0, 6)} close`}
+          {pairDate ? (
+            <span style={{ color: "var(--text-3)" }} title={`One-day moves at the ${fmtDate(pairDate)} close`}>
+              {` · ${fmtDate(pairDate).slice(0, 6)} close`}
             </span>
           ) : null}
         </>
+      ) : board.set === "eleven" ? (
+        // Re-check F1a: the eleven are served with no one-day move; the tape's state does not explain that.
+        <StateNote>{`No one-day sector move can be read at the ${board.date ? fmtDate(board.date) : "latest stored"} close.`}</StateNote>
       ) : (
         dailyNote
       ),
@@ -776,9 +785,10 @@ export default function MarketsScreen() {
         placeholder
       />
     );
-  } else if (daily.isError && !daily.data) {
+  } else if (board.set === "four" && daily.isError && !daily.data) {
     // Only when there is nothing to read: with snapshot data on screen the
-    // shell's status word already says the service is asleep.
+    // shell's status word already says the service is asleep. Re-check F1a:
+    // never over a served eleven, which the tape's failure does not touch.
     hero = (
       <TabHero
         id="markets-hero"

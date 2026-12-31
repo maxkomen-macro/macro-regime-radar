@@ -23,7 +23,11 @@ that is never filled). Rules:
   its own reason (`reason_1d`, `reason_1w`), one per horizon (review F2).
 - A stored series with no valid close (none of its rows a finite, positive
   close on an XNYS session) says so for both horizons, whether or not any
-  other sector sets the session.
+  other sector sets the session. That includes a symbol whose stored rows
+  the engine's reader sets aside before alignment (a value that is not a
+  number, a malformed date: `load_level` then answers NotStored), counted
+  here from the table itself (re-check F2a); "not stored in this database"
+  only when the table holds no row of it.
 
 Stdlib at import; the store pulls numpy, pandas and the engine at the point of
 use. The connection is closed in a `finally`.
@@ -49,6 +53,16 @@ def _move(store: Any, key: str, t: int, back: int) -> dict:
     return out
 
 
+def _stored_rows(conn: Any, symbols: list[str]) -> dict[str, int]:
+    """The daily rows `asset_prices` holds for each symbol, whatever their
+    values (re-check F2a); empty without the table or without symbols."""
+    if not symbols or not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'asset_prices'").fetchone():
+        return {}
+    marks = ",".join("?" * len(symbols))
+    return dict(conn.execute(f"SELECT symbol, COUNT(*) FROM asset_prices WHERE interval = '1d' AND symbol IN ({marks}) "
+                             "GROUP BY symbol", symbols).fetchall())
+
+
 def sector_moves(ctx: dict | None = None) -> dict:
     """The sector_moves item: each of the eleven sector ETFs' newest one-day and
     one-week moves on one session, in the registry's order."""
@@ -61,6 +75,7 @@ def sector_moves(ctx: dict | None = None) -> dict:
     conn = _connect()
     try:
         store = Store(conn, list(SECTOR_KEYS), cutoff)
+        stored_rows = _stored_rows(conn, [registry.get(k).series_id for k in store.missing])
     finally:
         conn.close()
     newest = [i for k in SECTOR_KEYS if (i := store.newest(k)) is not None]
@@ -72,7 +87,11 @@ def sector_moves(ctx: dict | None = None) -> dict:
                                "providers": [], "ret_1d": None, "prev_date": None, "prev_close": None,
                                "ret_1w": None, "week_date": None, "week_close": None,
                                "reason_1d": None, "reason_1w": None}
-        if not store.has(key):
+        if not store.has(key) and stored_rows.get(tick, 0):
+            n = stored_rows[tick]
+            row["reason_1d"] = row["reason_1w"] = (
+                f"no valid close among its {n} stored {'row' if n == 1 else 'rows'} (each must be a finite, positive close on an XNYS session)")
+        elif not store.has(key):
             row["reason_1d"] = row["reason_1w"] = "not stored in this database"
         elif store.newest(key) is None or t is None:
             row["reason_1d"] = row["reason_1w"] = no_valid_close(store, key)

@@ -15,11 +15,20 @@
  * the last refetch failed (review F5: the caller passes undefined), or
  * nothing on it has a move): the four sector ETFs the daily tape stores in
  * market_daily (XLF, XLE, XLI, XLK), in their fixed order, exactly as before.
+ *
+ * One source per set (re-check F1a, F4b, N1): everything the screen says
+ * about the sectors (hero word, pill and basis, the summary's Sectors · 1d
+ * row, the heatmap, and their stamps) reads this board and nothing else. The
+ * eleven are dated and stamped by /api/sectors' own answer (`boardStamp`),
+ * never by the tape's state or the global freshness report; each tile carries
+ * the date of the close its one-day move reads (`date`), so a line that names
+ * two tiles names their own closes.
  */
 
 import type { DailyBar, SectorMove, SectorMoves } from "../../api/types";
 import { fmtDate } from "../../lib/format";
-import type { FreshnessBlock } from "../shared/useFreshReport";
+import { freshLabel, monDD, stampLabel, type FreshLabel } from "../shared/fresh-state";
+import { awaitingLabel, isAwaitingBlock, type FreshnessBlock, type FreshReport } from "../shared/useFreshReport";
 import { SECTORS } from "./tape";
 
 export interface SectorTile {
@@ -36,6 +45,9 @@ export interface SectorTile {
   reason: string | null;
   /** Why the one-week move is null (eleven only). */
   weekReason: string | null;
+  /** The close the one-day move is read on (the eleven: the board's session;
+   * the four: that ETF's newest stored bar); null without a move. */
+  date: string | null;
 }
 
 export interface SectorBoard {
@@ -92,6 +104,7 @@ export function sectorBoard(
       trace: sectorTrace(s),
       reason: s.ret_1d == null ? s.reason_1d : null,
       weekReason: s.ret_1w == null ? s.reason_1w : null,
+      date: s.ret_1d != null ? s.date : null,
     }));
     tiles.sort((a, b) => {
       if (a.ret == null || b.ret == null) return a.ret == null && b.ret == null ? a.symbol.localeCompare(b.symbol) : a.ret == null ? 1 : -1;
@@ -102,7 +115,30 @@ export function sectorBoard(
   const tiles = SECTORS.map(({ symbol, name }) => {
     const bars = barsBySymbol.get(symbol);
     const last = bars?.length ? bars[bars.length - 1] : undefined;
-    return { symbol, name, ret: last?.ret_1d ?? null, week: last?.ret_1w ?? null, trace: null, reason: null, weekReason: null };
+    const ret = last?.ret_1d ?? null;
+    return { symbol, name, ret, week: last?.ret_1w ?? null, trace: null, reason: null, weekReason: null, date: ret != null ? (last?.date ?? null) : null };
   });
   return { set: "four", tiles, date: marketDailyDate, freshness: null };
+}
+
+/** The stamp every sector value prints (re-check F4b). The eleven: the
+ * answer's own state, which wins over the global report (a seeded snapshot
+ * or a failed /api/freshness never dates a live board); an awaiting block
+ * says the state could not be judged; no state served names the board's
+ * close and says it was not judged. The four: the tape's market_daily state. */
+export function boardStamp(board: SectorBoard, report: FreshReport): FreshLabel {
+  if (board.set === "four") return report.series("market_daily");
+  const block = board.freshness;
+  if (isAwaitingBlock(block)) return awaitingLabel(block);
+  const own = block?.[SECTOR_STATE_ID];
+  if (own) return freshLabel(own);
+  const day = monDD(board.date);
+  return stampLabel(day ? `Close · ${day}` : null, "The sector moves are read on this stored close; the server did not judge its freshness.");
+}
+
+/** The close a line naming these tiles reads (re-check N1): their shared
+ * date, or null when they were read on different closes. */
+export function sharedDate(tiles: readonly Pick<SectorTile, "date">[]): string | null {
+  const d = tiles[0]?.date ?? null;
+  return d && tiles.every((t) => t.date === d) ? d : null;
 }

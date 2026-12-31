@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DailyBar, SectorMove, SectorMoves } from "../../api/types";
-import { sectorBoard } from "./sector-board";
+import { freshReport } from "../shared/useFreshReport";
+import { boardStamp, sectorBoard, sharedDate } from "./sector-board";
 
 /** Invented closes: no real market data. */
 const move = (symbol: string, name: string, ret_1d: number | null, over: Partial<SectorMove> = {}): SectorMove => ({
@@ -92,5 +93,33 @@ describe("sectorBoard", () => {
       expect(b.tiles.map((t) => [t.symbol, t.ret])).toEqual([["XLF", -1], ["XLE", 0], ["XLI", 1], ["XLK", 2]]);
       expect(b.tiles.every((t) => t.trace == null && t.reason == null && t.weekReason == null && t.week === 0.3)).toBe(true);
     }
+  });
+
+  it("re-check N1: each tile carries the close its one-day move reads; a shared date only when the tiles agree", () => {
+    const eleven = sectorBoard(MOVES, BARS, null);
+    expect(eleven.tiles.map((t) => t.date)).toEqual(["2026-09-18", "2026-09-18", "2026-09-18", "2026-09-18", null]);
+    const older = new Map(BARS);
+    older.set("XLE", [{ ...bar("XLE", 0), date: "2026-09-17" }]);
+    const four = sectorBoard(undefined, older, "2026-09-18");
+    expect(four.tiles.map((t) => [t.symbol, t.date])).toEqual([["XLF", "2026-09-18"], ["XLE", "2026-09-17"], ["XLI", "2026-09-18"], ["XLK", "2026-09-18"]]);
+    expect(sharedDate([four.tiles[0], four.tiles[3]])).toBe("2026-09-18");
+    expect(sharedDate([four.tiles[0], four.tiles[1]])).toBeNull();
+  });
+
+  it("re-check F4b: the eleven's own state wins over a seeded or missing global report; awaiting and unjudged say so", () => {
+    const seeded = freshReport(undefined, true, { generated_at: "2026-09-25T06:00:00Z" } as never);
+    const none = freshReport(undefined, false, null);
+    for (const report of [seeded, none]) {
+      const l = boardStamp(sectorBoard(MOVES, BARS, null), report);
+      expect(l.word).not.toMatch(/Snapshot|unknown/);
+      expect(l.reason).toBe(FRESH.sector_moves.reason);
+    }
+    const awaiting = boardStamp(sectorBoard({ ...MOVES, freshness: { status: "awaiting", reason: "could not be judged" } }, BARS, null), seeded);
+    expect(awaiting).toMatchObject({ word: "\u2014", reason: "could not be judged" });
+    const unjudged = boardStamp(sectorBoard({ ...MOVES, freshness: {} }, BARS, null), seeded);
+    expect(unjudged.word).toBe("Close · Sep 18");
+    expect(unjudged.reason).toMatch(/did not judge its freshness/);
+    // The four keep the tape's market_daily state (a seeded report reads as the snapshot).
+    expect(boardStamp(sectorBoard(undefined, BARS, null), seeded).word).toMatch(/^Snapshot · as of Sep 25/);
   });
 });

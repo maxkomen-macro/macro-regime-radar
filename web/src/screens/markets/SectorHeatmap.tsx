@@ -16,7 +16,7 @@ import { fmtDate, fmtSignedPct } from "../../lib/format";
 import { Caption, MISSING, StateNote, monoNoteStyle } from "../shared/screen-ui";
 import { MetaWithStamp, SRC, Stamp } from "../shared/Stamp";
 import { useFreshReport } from "../shared/useFreshReport";
-import { SECTOR_STATE_ID, type SectorBoard } from "./sector-board";
+import { boardStamp, type SectorBoard } from "./sector-board";
 
 interface Props {
   board: SectorBoard;
@@ -47,7 +47,7 @@ export default function SectorHeatmap({ board, status = "ready" }: Props) {
   const anyClose = board.tiles.some((t) => t.ret != null || t.week != null);
   const anyDay = board.tiles.some((t) => t.ret != null);
   const report = useFreshReport();
-  const stamp = eleven ? report.series(SECTOR_STATE_ID, board.freshness) : report.series("market_daily");
+  const stamp = boardStamp(board, report);
   return (
     <Card as="section" variant="panel" id="sector-heatmap" style={{ minWidth: 0 }}>
       <SectionHeader

@@ -1292,15 +1292,17 @@ def _sector_freshness(as_of: str | None) -> dict[str, Any]:
     (api/freshness.assess: the last completed session, the 06:00 UTC grace),
     computed per response because it depends on now, with the board's as_of
     in the table date's place."""
+    # Re-check F4a: the reads go straight to api/db, never through _guarded, so a
+    # database error here (db.DBUnavailable included) can only make the state
+    # awaiting: the moves come from the worker's result and still serve. A
+    # failed worker lookup is the route's own error, raised before this runs.
     try:
-        base = dict(_guarded(db.freshness))
+        base = dict(db.freshness())
         base["asset_prices_date"] = as_of
-        rep = freshness_mod.assess(db_fresh=base, series_latest=_guarded(db.latest_series_all), relay=stream.hub.debug(),
-                                   bootstrap=None, watermarks=_guarded(db.watermarks), attempts=bootstrap.refresh_attempts())
+        rep = freshness_mod.assess(db_fresh=base, series_latest=db.latest_series_all(), relay=stream.hub.debug(),
+                                   bootstrap=None, watermarks=db.watermarks(), attempts=bootstrap.refresh_attempts())
     except provenance.SchemaCheckFailed as exc:
         return {"status": "awaiting", "reason": f"The freshness of these numbers could not be judged this time: {exc}"}
-    except HTTPException:
-        raise
     except Exception as exc:  # the moves still serve; the stamp says their state could not be judged, and the log says why
         log.warning("sector freshness not judged: %s", type(exc).__name__)
         return {"status": "awaiting", "reason": "The freshness of these numbers could not be judged this time."}

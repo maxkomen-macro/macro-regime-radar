@@ -1324,6 +1324,42 @@ describe("MarketsScreen, eleven sectors served by /api/sectors", () => {
     expect(hero().querySelector(".mrr-pill")).toBeNull();
   });
 
+  it("re-check F1a: a failed daily tape never overrides a weekly-only eleven in the hero or the summary", async () => {
+    const weekOnly: SectorMoves = { ...SECTOR_MOVES, sectors: SECTOR_MOVES.sectors.map((s) => ({ ...s, ret_1d: null, prev_close: null, reason_1d: "no close stored for 2026-09-17" })) };
+    stubFetch(routes({ "/api/sectors": () => weekOnly, "/api/market/daily": () => ({ status: 503, body: { detail: "down" } }) }));
+    renderMarkets();
+    const heat = await awaitSection("sector-heatmap");
+    await waitFor(() => expect(tiles(heat)).toHaveLength(11));
+    await waitFor(() => expect(text(hero())).toContain("No one-day sector move can be read at the Sep 18, 2026 close."));
+    expect(text(hero())).not.toContain("Unavailable");
+    expect(hero().querySelector(".mrr-pill")).toBeNull();
+    const reason = "sector_moves" in (SECTOR_MOVES.freshness ?? {}) ? (SECTOR_MOVES.freshness as Record<string, { reason: string }>).sector_moves.reason : "";
+    expect([...hero().querySelectorAll("[title]")].some((n) => (n.getAttribute("title") ?? "").includes(reason))).toBe(true);
+    await waitFor(() => expect(text(ddFor("Sectors · 1d"))).toBe("No one-day sector move can be read at the Sep 18, 2026 close."));
+  });
+
+  it("re-check F4b: a seeded global report never re-dates the live eleven's stamps", async () => {
+    stubFetch(routes({ "/api/sectors": () => SECTOR_MOVES, "/api/freshness": () => ({ ...FRESHNESS, seeded: true, generated_at: "2026-09-25T06:00:00Z" }) }));
+    renderMarkets();
+    await awaitHero("Risk-on");
+    const heat = await awaitSection("sector-heatmap");
+    await waitFor(() => expect(tiles(heat)).toHaveLength(11));
+    const reason = (SECTOR_MOVES.freshness as Record<string, { reason: string }>).sector_moves.reason;
+    const own = (el: Element) => [...el.querySelectorAll<HTMLElement>("[title]")].filter((n) => (n.getAttribute("title") ?? "").includes(reason));
+    await waitFor(() => expect(text(document.body)).toContain("Snapshot · as of Sep 25")); // the seeded report is on screen ...
+    for (const el of [heat, hero(), document.getElementById("markets-summary")!]) {
+      expect(own(el).length).toBeGreaterThan(0); // ... and every sector stamp still reads the board's own state
+      expect(own(el).every((n) => !text(n).includes("Snapshot"))).toBe(true);
+    }
+  });
+
+  it("re-check N1: the fallback's leads/lags line names each move's own close when the two differ", async () => {
+    stubFetch(routes({ "/api/market/daily": () => dailyBars({ XLE: { date: "2026-09-17" } }) }));
+    renderMarkets();
+    await awaitHero();
+    await waitFor(() => expect(text(ddFor("Sectors · 1d"))).toBe("Technology +1.23% (Sep 18) leads · Energy -2.14% (Sep 17) lags"));
+  });
+
   it("review F6: a flat sector prints 0.00% with no sign, untinted, and counts as not up", async () => {
     const flat: SectorMoves = { ...SECTOR_MOVES, sectors: SECTOR_MOVES.sectors.map((s) => (s.symbol === "XLI" ? { ...s, ret_1d: 0, ret_1w: 0 } : s)) };
     stubFetch(routes({ "/api/sectors": () => flat }));

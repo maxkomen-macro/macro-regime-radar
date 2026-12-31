@@ -117,6 +117,24 @@ def test_a_series_without_a_valid_close_says_so_with_or_without_a_session(tmp_pa
         assert (d["as_of"] is None) == (only is not None), name
 
 
+def test_rows_the_reader_sets_aside_before_alignment_are_stored_rows_without_a_valid_close(tmp_path, monkeypatch):
+    """Re-check F2a: XLK's closes all text (load_level reads none of them and
+    answers NotStored) is a series with no valid close among its stored rows,
+    never "not stored in this database"; a ticker with no row at all still is."""
+    path = _db(tmp_path, only=("XLK", "XLV"))
+    conn = sqlite3.connect(path)
+    (n,) = conn.execute("SELECT COUNT(*) FROM asset_prices WHERE symbol = 'XLK' AND interval = '1d'").fetchone()
+    conn.execute("UPDATE asset_prices SET close = 'n/a' WHERE symbol = 'XLK'")
+    conn.commit()
+    conn.close()
+    rows = {r["symbol"]: r for r in _item(monkeypatch, path)["sectors"]}
+    want = f"no valid close among its {n} stored rows (each must be a finite, positive close on an XNYS session)"
+    assert n > 0 and rows["XLK"]["reason_1d"] == rows["XLK"]["reason_1w"] == want
+    assert rows["XLK"]["ret_1d"] is None and rows["XLK"]["close"] is None and rows["XLK"]["providers"] == []
+    assert rows["XLE"]["reason_1d"] == rows["XLE"]["reason_1w"] == "not stored in this database"
+    assert rows["XLV"]["ret_1d"] is not None
+
+
 def _with_freshness_tables(path: Path) -> Path:
     """api/db.freshness and latest_series_all read these tables (the Desk v2 gotcha); the real store has them."""
     conn = sqlite3.connect(path)
@@ -152,6 +170,24 @@ def test_a_freshness_that_cannot_be_judged_never_takes_the_moves_down(tmp_path, 
     from api import security
 
     assert not "/api/sectors".startswith(security.PROVIDER_PREFIX)  # a stored read, never a provider call
+
+
+@pytest.mark.parametrize("read", ["freshness", "latest_series_all", "watermarks"])
+def test_a_database_error_in_the_freshness_read_never_takes_the_moves_down(tmp_path, install_worker, monkeypatch, read):
+    """Re-check F4a: db.DBUnavailable (which _guarded turns into a 503) raised
+    by any freshness-side read leaves the served moves at 200, the state awaiting."""
+    path = _with_freshness_tables(_db(tmp_path))
+    _serve(install_worker, monkeypatch, path, items=ITEMS)
+
+    def broken(*_a, **_k):
+        raise db.DBUnavailable("the database file could not be opened")
+
+    monkeypatch.setattr(db, read, broken)
+    r = TestClient(app).get("/api/sectors")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["freshness"]["status"] == "awaiting" and body["as_of"] is not None
+    assert sum(s["ret_1d"] is not None for s in body["sectors"]) == 11
 
 
 @pytest.mark.skipif(not REAL_DB.exists(), reason="the data-latest database is not downloaded")

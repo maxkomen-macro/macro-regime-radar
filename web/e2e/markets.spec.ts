@@ -211,6 +211,16 @@ test.describe("markets (checklist 05 E.3)", () => {
     await open(page);
     const h1 = page.locator("main h1");
     await expect(h1).toHaveCount(1);
+    const eleven = await servedSectors(page);
+    note("sector set", eleven ? "eleven (/api/sectors)" : "four (the tape's market_daily)");
+    if (eleven && !eleven.sectors.some((x) => x.ret_1d != null)) {
+      // Re-check N2: a weekly-only eleven has no one-day move to read, so no risk word and no pill.
+      note("sector board", "weekly-only: no one-day move served");
+      await expect(h1).toHaveText(/^No one-day sector move can be read at the .+ close\.$/, { timeout: 30_000 });
+      await expect(hero(page).locator(".mrr-pill")).toHaveCount(0);
+      await expect(heatTiles(page)).toHaveCount(11);
+      return;
+    }
     await expect(h1).toHaveText(/^(?:Risk-on|Mixed|Risk-off)$/, { timeout: 30_000 });
     expect(await page.locator("h1").count()).toBe(1);
     const family = await h1.evaluate((el) => getComputedStyle(el).fontFamily);
@@ -221,8 +231,6 @@ test.describe("markets (checklist 05 E.3)", () => {
     await expect(pill).toHaveCount(1);
     const pillText = await contentText(pill);
     expect(pillText).toMatch(/^\d+ of \d+ sectors up$/);
-    const eleven = await servedSectors(page);
-    note("sector set", eleven ? "eleven (/api/sectors)" : "four (the tape's market_daily)");
     await expect(heatTiles(page)).toHaveCount(eleven ? 11 : 4);
     const tileTexts = await heatTiles(page).allInnerTexts();
     const green = tileTexts.map(tileValue).filter((v) => v != null && v.startsWith("+")).length;
@@ -497,7 +505,12 @@ test.describe("markets (checklist 05 E.3)", () => {
         if (row.ret_1w != null) expect(title, row.symbol).toContain(`1W: ${row.symbol} `);
         else if (row.reason_1w) expect(title, row.symbol).toContain(`1W: no move (${row.reason_1w})`);
       }
-      await expect(page.locator("#sector-heatmap")).toContainText("The eleven SPDR sector ETFs, best to worst");
+      // Re-check N2: the caption follows whether any one-day move is served.
+      await expect(page.locator("#sector-heatmap")).toContainText(
+        eleven.sectors.some((x) => x.ret_1d != null)
+          ? "The eleven SPDR sector ETFs, best to worst"
+          : "The eleven SPDR sector ETFs, in ticker order (no one-day move can be read)",
+      );
       await expect(page.locator("#sector-heatmap")).toContainText("tint steps at ±1% and ±2%");
       return;
     }
@@ -542,6 +555,35 @@ test.describe("markets (checklist 05 E.3)", () => {
     const symbols = await heatTiles(page).evaluateAll((els) => els.map((e) => e.getAttribute("data-symbol")));
     expect(symbols).toEqual(["XLV", "XLK", "XLF", "XLB", "XLC", "XLP", "XLU", "XLI", "XLRE", "XLY", "XLE"]);
     await expect(hero(page).locator(".mrr-pill")).toHaveText("7 of 11 sectors up");
+  });
+
+  test("10c. heatmap: a weekly-only eleven over a failed daily tape keeps its own hero line, no pill, ticker order (re-check F1a, N2; invented moves)", async ({ page }) => {
+    // Invented answer, not market data: weekly moves only, the one-day close missing.
+    const asOf = "2026-09-18";
+    const names: [string, string][] = [
+      ["XLB", "Materials"], ["XLC", "Communications"], ["XLE", "Energy"], ["XLF", "Financials"], ["XLI", "Industrials"], ["XLK", "Technology"],
+      ["XLP", "Staples"], ["XLRE", "Real estate"], ["XLU", "Utilities"], ["XLV", "Health care"], ["XLY", "Discretionary"],
+    ];
+    const body = {
+      as_of: asOf, source: "asset_prices", providers: ["Yahoo"],
+      sectors: names.map(([symbol, name], i) => ({
+        symbol, name, date: asOf, close: 100 + i, providers: ["Yahoo"],
+        ret_1d: null, prev_date: "2026-09-17", prev_close: null, ret_1w: (i - 5) / 2, week_date: "2026-09-11", week_close: (100 + i) / (1 + (i - 5) / 200),
+        reason_1d: "no close stored for 2026-09-17", reason_1w: null,
+      })),
+      freshness: {},
+    };
+    await page.route("**/api/sectors", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) }));
+    await page.route("**/api/market/daily**", (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ detail: "down" }) }));
+    await open(page);
+    await expect(heatTiles(page)).toHaveCount(11, { timeout: 30_000 });
+    await expect(page.locator("main h1")).toHaveText("No one-day sector move can be read at the Sep 18, 2026 close.");
+    await expect(hero(page).locator(".mrr-pill")).toHaveCount(0);
+    const symbols = await heatTiles(page).evaluateAll((els) => els.map((e) => e.getAttribute("data-symbol")));
+    expect(symbols).toEqual(names.map(([s]) => s));
+    await expect(page.locator("#sector-heatmap")).toContainText("in ticker order (no one-day move can be read) at the Sep 18, 2026 close");
+    await expect(page.locator("#sector-heatmap [data-symbol='XLK']")).toContainText("1W 0.0%");
+    await expect(page.locator("#markets-summary")).toContainText("No one-day sector move can be read at the Sep 18, 2026 close.");
   });
 
   test("11. surprises: as many rows as the API serves (ten), a σ cell per row, Calendar → lands on News #calendar", async ({ page }) => {
