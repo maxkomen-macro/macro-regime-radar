@@ -28,7 +28,8 @@ from pathlib import Path
 from typing import Any, Callable, Literal, TypeVar
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request, WebSocket
-from fastapi.exception_handlers import http_exception_handler
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -261,6 +262,29 @@ async def _method_not_allowed(request: Request, exc: Exception) -> Response:
     return enveloped if enveloped is not None else await http_exception_handler(request, exc)
 
 
+# The recession scenario's refusals name what was wrong and never echo the body back (post-merge review of the
+# legacy-body removal, 2026-12-07): FastAPI puts the rejected input in each error, and a JSON number past the
+# float range (1e999) parses to infinity, which the JSON response cannot carry, so the refusal answered 500.
+SCENARIO_PATH = "/api/recession/scenario"
+
+
+def _errors_without_input(exc: RequestValidationError) -> list[dict[str, Any]]:
+    return [{"type": e.get("type"), "loc": list(e.get("loc", ())), "msg": e.get("msg")} for e in exc.errors()]
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request: Request, exc: RequestValidationError) -> Response:
+    """FastAPI's own 422, except: the recession scenario route answers each error's type, location and
+    message without the input; and any other route whose rejected input cannot be written as JSON (a
+    non-finite number) answers the same reduced 422 rather than a 500. Every other 422 is unchanged."""
+    if request.url.path != SCENARIO_PATH:
+        try:
+            return await request_validation_exception_handler(request, exc)
+        except ValueError:  # "Out of range float values are not JSON compliant"
+            pass
+    return JSONResponse(status_code=422, content={"detail": _errors_without_input(exc)})
+
+
 @app.exception_handler(Exception)
 async def _unhandled(_: Request, exc: Exception) -> JSONResponse:
     log.exception("unhandled error: %s", type(exc).__name__)
@@ -351,7 +375,7 @@ def series_catalog() -> list[str]:
 
 @app.get("/series/latest", response_model=list[SeriesPoint])
 def series_latest_all() -> list[SeriesPoint]:
-    return [SeriesPoint(**r) for r in _guarded(db.latest_series_all)]
+    return [SeriesPoint(**r) for r in _guarded(lambda: db.latest_series_all(finite_only=True))]
 
 
 @app.get("/series/{series_id}/latest", response_model=SeriesPoint)

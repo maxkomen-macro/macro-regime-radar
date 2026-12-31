@@ -412,9 +412,405 @@
       "state": "sent",
       "tries": 1,
       "updated_at": "2026-12-05T08:12:54Z"
+    },
+    "2026-12-07": {
+      "memo_run_id": 47955291603,
+      "note": "2.0.0 OK  1796690348 98e67ed59e1d1-3b84f5f7075sm340445a91.1 - gsmtp",
+      "output_artifact": "memo-outcome-daily-2026-12-07-47955291603-1",
+      "overrides": [],
+      "paid_generation": {
+        "at": "2026-12-08T00:38:57Z",
+        "run": 47955291603,
+        "run_attempt": 1
+      },
+      "run_attempt": 1,
+      "source": {
+        "db_sha256": "95260c971f27dcedcdb1fce2911d926d6c2e3fd438ffd3acdae7b125ce1eafac",
+        "origin_attempt": 1,
+        "origin_run_id": 47954686819,
+        "pin_session": "2026-12-07",
+        "reason": null,
+        "state": "source",
+        "validated_at": "2026-12-08T00:35:39Z",
+        "validation_sha256": "3070f99be52e1f78ddb1ab645173371084d1dc094fefef7969c32a31e9bf8333"
+      },
+      "state": "sent",
+      "tries": 1,
+      "updated_at": "2026-12-08T00:39:10Z"
+    },
+    "2026-12-08": {
+      "memo_run_id": 48177687234,
+      "note": "2.0.0 OK  1796769351 46e09a7af769-8643d55d5b2sm498350a34.1 - gsmtp",
+      "output_artifact": "memo-outcome-daily-2026-12-08-48177687234-1",
+      "overrides": [],
+      "paid_generation": {
+        "at": "2026-12-08T22:35:40Z",
+        "run": 48177687234,
+        "run_attempt": 1
+      },
+      "run_attempt": 1,
+      "source": {
+        "db_sha256": "8c9f53c180faec86fed755bfb3ff256106517697b0607210f6fbadc75a34ef0d",
+        "origin_attempt": 1,
+        "origin_run_id": 48176291249,
+        "pin_session": "2026-12-08",
+        "reason": null,
+        "state": "source",
+        "validated_at": "2026-12-08T22:32:23Z",
+        "validation_sha256": "11ac92cbf2ad75d6122257e2de8d749f037c712202b23b80795822fb167f52d6"
+      },
+      "state": "sent",
+      "tries": 1,
+      "updated_at": "2026-12-08T22:35:53Z"
+    },
+    "2026-12-09": {
+      "memo_run_id": 48570834737,
+      "note": "2.0.0 OK  1796913798 d9443c01a7336-2f42c3c5eb3sm42336015ad.36 - gsmtp",
+      "output_artifact": "memo-outcome-daily-2026-12-09-48570834737-1",
+      "overrides": [],
+      "paid_generation": {
+        "at": "2026-12-10T14:43:07Z",
+        "run": 48570834737,
+        "run_attempt": 1
+      },
+      "run_attempt": 1,
+      "source": {
+        "db_sha256": "2615482c63fa31551078086416afe1d2b10694888bc11d3b74276f9b64487da8",
+        "origin_attempt": 1,
+        "origin_run_id": 48569849856,
+        "pin_session": "2026-12-09",
+        "reason": null,
+        "state": "source",
+        "validated_at": "2026-12-10T14:39:57Z",
+        "validation_sha256": "3b144eb3b3536a4d811cec9de7c2e7720ffc8940e512836777182d298d734bf1"
+      },
+      "state": "sent",
+      "tries": 1,
+      "updated_at": "2026-12-10T14:43:21Z"
+    },
+    "2026-12-10": {
+      "memo_run_id": 48713848842,
+      "note": "2.0.0 OK  1796963607 98e67ed59e1d1-3b8bf500fccsm1193654a91.12 - gsmtp",
+      "output_artifact": "memo-outcome-daily-2026-12-10-48713848842-1",
+      "overrides": [],
+      "paid_generation": {
+        "at": "2026-12-11T04:33:16Z",
+        "run": 48713848842,
+        "run_attempt": 1
+      },
+      "run_attempt": 1,
+      "source": {
+        "db_sha256": "5a50b8c6889a5d58674771e6534e700f38f812d96c5c14ab954eb7b42025905d",
+        "origin_attempt": 1,
+        "origin_run_id": 48713290469,
+        "pin_session": "2026-12-10",
+        "reason": null,
+        "state": "source",
+        "validated_at": "2026-12-11T04:29:58Z",
+        "validation_sha256": "83e07b9b5c6a389bc3d77ec2f1c9bb431d2833bf77aebb7d50b3e40ee0b17275"
+      },
+      "state": "sent",
+      "tries": 1,
+      "updated_at": "2026-12-11T04:33:29Z"
+    },
+    "2026-12-11": {
+      "memo_run_id": 48930023544,
+      "note": "2.0.0 OK  1797049258 af79cd13be357-94ae4c1919dsm383385285a.32 - gsmtp",
+      "output_artifact": "memo-outcome-daily-2026-12-11-48930023544-1",
+      "overrides": [],
+      "paid_generation": {
+        "at": "2026-12-12T04:20:49Z",
+        "run": 48930023544,
+        "run_attempt": 1
+      },
+      "run_attempt": 1,
+      "source": {
+        "db_sha256": "78347add342918c91971758f0efe4260af092189a1865a30662053a6ec7fc952",
+        "origin_attempt": 1,
+        "origin_run_id": 48929620031,
+        "pin_session": "2026-12-11",
+        "reason": null,
+        "state": "source",
+        "validated_at": "2026-12-12T04:17:43Z",
+        "validation_sha256": "b32693d48c492599c5cc9d96f870cb44b7c9feb292bd927959eb66cd3de0a5a0"
+      },
+      "state": "sent",
+      "tries": 1,
+      "updated_at": "2026-12-12T04:21:00Z"
+    },
+    "2026-12-14": {
+      "memo_run_id": 49501023655,
+      "note": "2.0.0 OK  1797324641 6a1803df08f44-92426a576bdsm6160206d6.35 - gsmtp",
+      "output_artifact": "memo-outcome-daily-2026-12-14-49501023655-1",
+      "overrides": [],
+      "paid_generation": {
+        "at": "2026-12-15T08:50:32Z",
+        "run": 49501023655,
+        "run_attempt": 1
+      },
+      "run_attempt": 1,
+      "source": {
+        "db_sha256": "332377d525ef3172120275cd726ad07020a503aa306d9d4e7b636d3c86190714",
+        "origin_attempt": 1,
+        "origin_run_id": 49500005833,
+        "pin_session": "2026-12-14",
+        "reason": null,
+        "state": "source",
+        "validated_at": "2026-12-15T08:47:07Z",
+        "validation_sha256": "81aad8449524de802bbed0318449334ec39be6f9fd2ba63d2e2e63646f6ec7b0"
+      },
+      "state": "sent",
+      "tries": 1,
+      "updated_at": "2026-12-15T08:50:42Z"
+    },
+    "2026-12-15": {
+      "memo_run_id": 49896234783,
+      "note": "2.0.0 OK  1797452736 98e67ed59e1d1-3b93531975csm12093379a91.15 - gsmtp",
+      "output_artifact": "memo-outcome-daily-2026-12-15-49896234783-1",
+      "overrides": [],
+      "paid_generation": {
+        "at": "2026-12-16T20:25:25Z",
+        "run": 49896234783,
+        "run_attempt": 1
+      },
+      "run_attempt": 1,
+      "source": {
+        "db_sha256": "d7c51259567b914834cd80bba3f3e315e4e5db19fff9abc9a48695d5e8e66e5b",
+        "origin_attempt": 1,
+        "origin_run_id": 49895274599,
+        "pin_session": "2026-12-15",
+        "reason": null,
+        "state": "source",
+        "validated_at": "2026-12-16T20:22:00Z",
+        "validation_sha256": "224e3d8a02c7d881ba706c55631e4974e8b9d52c3c8bd546280709a514a4e766"
+      },
+      "state": "sent",
+      "tries": 1,
+      "updated_at": "2026-12-16T20:25:37Z"
+    },
+    "2026-12-16": {
+      "memo_run_id": 49990528834,
+      "note": "2.0.0 OK  1797488299 6a1803df08f44-924355be88esm36643786d6.1 - gsmtp",
+      "output_artifact": "memo-outcome-daily-2026-12-16-49990528834-1",
+      "overrides": [],
+      "paid_generation": {
+        "at": "2026-12-17T06:18:09Z",
+        "run": 49990528834,
+        "run_attempt": 1
+      },
+      "run_attempt": 1,
+      "source": {
+        "db_sha256": "cfc04b2b16100ea8a1db2a2386b4b4df060cb9540d33fbe99b34ae570de0ce3c",
+        "origin_attempt": 1,
+        "origin_run_id": 49989396950,
+        "pin_session": "2026-12-16",
+        "reason": null,
+        "state": "source",
+        "validated_at": "2026-12-17T06:15:01Z",
+        "validation_sha256": "622dbca32758b6b612bdc630ce6dfde0758526f508ff746a45d3e9939d88c9c9"
+      },
+      "state": "sent",
+      "tries": 1,
+      "updated_at": "2026-12-17T06:18:20Z"
+    },
+    "2026-12-17": {
+      "memo_run_id": 50342910958,
+      "note": "2.0.0 OK  1797612873 6a1803df08f44-9243d9de52asm63630176d6.36 - gsmtp",
+      "output_artifact": "memo-outcome-daily-2026-12-17-50342910958-1",
+      "overrides": [],
+      "paid_generation": {
+        "at": "2026-12-18T16:54:24Z",
+        "run": 50342910958,
+        "run_attempt": 1
+      },
+      "run_attempt": 1,
+      "source": {
+        "db_sha256": "8486dc95cedc400ece8c2ac124d56a0bbd67ddb67bbe487536ac937283c12f17",
+        "origin_attempt": 1,
+        "origin_run_id": 50342038115,
+        "pin_session": "2026-12-17",
+        "reason": null,
+        "state": "source",
+        "validated_at": "2026-12-18T16:51:19Z",
+        "validation_sha256": "ca57ffd689a95c6eb09ff31ab1f214eb45cf481d871cb97a4939fd2d2477a619"
+      },
+      "state": "sent",
+      "tries": 1,
+      "updated_at": "2026-12-18T16:54:34Z"
+    },
+    "2026-12-18": {
+      "memo_run_id": 50449697832,
+      "note": "2.0.0 OK  1797658670 6a1803df08f44-9246ef15fadsm5472096d6.12 - gsmtp",
+      "output_artifact": "memo-outcome-daily-2026-12-18-50449697832-1",
+      "overrides": [],
+      "paid_generation": {
+        "at": "2026-12-19T05:37:41Z",
+        "run": 50449697832,
+        "run_attempt": 1
+      },
+      "run_attempt": 1,
+      "source": {
+        "db_sha256": "04aaa902d9a5ace8dcba44dbb33c1aefc6e4afb6d8c5eb307f18a6a38f865f2b",
+        "origin_attempt": 1,
+        "origin_run_id": 50448970482,
+        "pin_session": "2026-12-18",
+        "reason": null,
+        "state": "source",
+        "validated_at": "2026-12-19T05:34:28Z",
+        "validation_sha256": "2f306a9254695a5930e88287bc98d47b8ceeda704243a6f82328b8b2db1cc78b"
+      },
+      "state": "sent",
+      "tries": 1,
+      "updated_at": "2026-12-19T05:37:51Z"
+    },
+    "2026-12-21": {
+      "memo_run_id": 50995563235,
+      "note": "2.0.0 OK  1797922899 d2e1a72fcca58-8f24623bcfasm7427923b3a.18 - gsmtp",
+      "output_artifact": "memo-outcome-daily-2026-12-21-50995563235-1",
+      "overrides": [],
+      "paid_generation": {
+        "at": "2026-12-22T07:01:29Z",
+        "run": 50995563235,
+        "run_attempt": 1
+      },
+      "run_attempt": 1,
+      "source": {
+        "db_sha256": "5ee2206d2f28d0b30fa5d498beb3bedc629ff5b46acd4d2c040acd8d16fddfdb",
+        "origin_attempt": 1,
+        "origin_run_id": 50994278027,
+        "pin_session": "2026-12-21",
+        "reason": null,
+        "state": "source",
+        "validated_at": "2026-12-22T06:58:00Z",
+        "validation_sha256": "4b0f20557ea3cd4e1f13e7d93b87cc385d737b16dd69a1c4d4cf3fb1404ac4b3"
+      },
+      "state": "sent",
+      "tries": 1,
+      "updated_at": "2026-12-22T07:01:41Z"
+    },
+    "2026-12-22": {
+      "memo_run_id": 51527296894,
+      "note": "2.0.0 OK  1798094015 41be03b00d2f7-ce41d1535besm12915094a12.17 - gsmtp",
+      "output_artifact": "memo-outcome-daily-2026-12-22-51527296894-1",
+      "overrides": [],
+      "paid_generation": null,
+      "run_attempt": 1,
+      "source": {
+        "db_sha256": "a65e4892e16e028966bc30b8e691fea22938c657b0730f5757fc9804d4721920",
+        "origin_attempt": 1,
+        "origin_run_id": 51526190908,
+        "pin_session": "2026-12-22",
+        "reason": null,
+        "state": "source",
+        "validated_at": "2026-12-24T06:30:05Z",
+        "validation_sha256": "a9864c8d08dbc4e1cc182cc6afab7ac12aa23bbf7787604809b964117cc7ab8c"
+      },
+      "state": "sent",
+      "tries": 1,
+      "updated_at": "2026-12-24T06:33:37Z"
+    },
+    "2026-12-23": {
+      "memo_run_id": 51638217521,
+      "note": "2.0.0 OK  1798134815 46e09a7af769-8664d1bfebcsm17708732a34.12 - gsmtp",
+      "output_artifact": "memo-outcome-daily-2026-12-23-51638217521-1",
+      "overrides": [],
+      "paid_generation": {
+        "at": "2026-12-24T17:53:26Z",
+        "run": 51638217521,
+        "run_attempt": 1
+      },
+      "run_attempt": 1,
+      "source": {
+        "db_sha256": "6afec49a08df8ce051468e76d03ff75ab09208f67bf3ad289df18a5e49415947",
+        "origin_attempt": 1,
+        "origin_run_id": 51637486655,
+        "pin_session": "2026-12-23",
+        "reason": null,
+        "state": "source",
+        "validated_at": "2026-12-24T17:50:28Z",
+        "validation_sha256": "987ab2edcd142f5257aa5a933c460baa745a40787edadb26fa80d94e9d87228a"
+      },
+      "state": "sent",
+      "tries": 1,
+      "updated_at": "2026-12-24T17:53:36Z"
+    },
+    "2026-12-24": {
+      "memo_run_id": 51740659138,
+      "note": "2.0.0 OK  1798180681 586e51a60fabf-5278f2e76c0sm18885fac.6 - gsmtp",
+      "output_artifact": "memo-outcome-daily-2026-12-24-51740659138-1",
+      "overrides": [],
+      "paid_generation": {
+        "at": "2026-12-25T06:37:50Z",
+        "run": 51740659138,
+        "run_attempt": 1
+      },
+      "run_attempt": 1,
+      "source": {
+        "db_sha256": "b4c897e1103f0901aad7273e683ff086785ecd529f23e0b540477446fd941371",
+        "origin_attempt": 1,
+        "origin_run_id": 51739672219,
+        "pin_session": "2026-12-24",
+        "reason": null,
+        "state": "source",
+        "validated_at": "2026-12-25T06:34:23Z",
+        "validation_sha256": "e12dfa751bcc1941252cc9e34b0be4a19564250fa4728f16719e3ce6dd772210"
+      },
+      "state": "sent",
+      "tries": 1,
+      "updated_at": "2026-12-25T06:38:02Z"
+    },
+    "2026-12-28": {
+      "memo_run_id": 52390697124,
+      "note": "2.0.0 OK  1798493888 586e51a60fabf-528f7acbbb8sm7092028fac.1 - gsmtp",
+      "output_artifact": "memo-outcome-daily-2026-12-28-52390697124-1",
+      "overrides": [],
+      "paid_generation": {
+        "at": "2026-12-28T21:37:58Z",
+        "run": 52390697124,
+        "run_attempt": 1
+      },
+      "run_attempt": 1,
+      "source": {
+        "db_sha256": "a80838780cc915fac18e5a0300030e970ca1c05b0b45a6990320404f8671d84d",
+        "origin_attempt": 1,
+        "origin_run_id": 52389853357,
+        "pin_session": "2026-12-28",
+        "reason": null,
+        "state": "source",
+        "validated_at": "2026-12-28T21:35:10Z",
+        "validation_sha256": "5ac437f93bc35e7754616b91d20ff7cafee4240ad6c4b423a0779269c59c1488"
+      },
+      "state": "sent",
+      "tries": 1,
+      "updated_at": "2026-12-28T21:38:09Z"
+    },
+    "2026-12-29": {
+      "memo_run_id": 52698948725,
+      "note": "2.0.0 OK  1798614033 af79cd13be357-951dffe2adasm2503149485a.35 - gsmtp",
+      "output_artifact": "memo-outcome-daily-2026-12-29-52698948725-1",
+      "overrides": [],
+      "paid_generation": {
+        "at": "2026-12-30T07:00:23Z",
+        "run": 52698948725,
+        "run_attempt": 1
+      },
+      "run_attempt": 1,
+      "source": {
+        "db_sha256": "78b899fc08313c79d8ec14c3081d6818addde23b9635f6f805611f1ada507767",
+        "origin_attempt": 1,
+        "origin_run_id": 52697919505,
+        "pin_session": "2026-12-29",
+        "reason": null,
+        "state": "source",
+        "validated_at": "2026-12-30T06:56:57Z",
+        "validation_sha256": "4c7cc9fc186f2267e1704935bae033a7f3ddc7d17f22717341e9f4e2c7ff6d50"
+      },
+      "state": "sent",
+      "tries": 1,
+      "updated_at": "2026-12-30T07:00:34Z"
     }
   },
   "kind": "daily",
-  "published": "2026-12-04",
+  "published": "2026-12-29",
   "version": 1
 }
