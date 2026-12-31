@@ -91,6 +91,9 @@ def test_the_frozen_lattice_is_rebuilt_from_the_new_one(monkeypatch):
                                          "levels": [1], "values": [0.5]}
 
 
+WORK = {"used": 1.0, "cap": 10.0, "fd_solves": 1, "lattice_calls": 1, "q_cells": 0.0, "secs": 0.1}
+
+
 def _fake_study(tol_given: float, raw: float = 0.0, G_: float = 1.0, q: dict | None = None):
     """A stand-in for references(): vega's lattice run at pass 1's tolerance `tol_given`, resolved at tolerance 1
     with Q `q` (unqualified by default); every other quantity unresolved without a lattice."""
@@ -101,7 +104,7 @@ def _fake_study(tol_given: float, raw: float = 0.0, G_: float = 1.0, q: dict | N
         out = {n: {"status": "unresolved: not studied"} for n in quantities}
         lat = GR.lattice_seq(None, c, SimpleNamespace(name=G.VEGA), tol_given)
         out[G.VEGA] = {**GR.resolve(1.0, f, lat, q), "lattice": lat}
-        out["_work"] = 0
+        out["_work"] = dict(WORK)                        # references() always returns its work record
         return out
     return refs, (lambda r, c, sp, tol: _new_lattice(tol, raw=raw, G_=G_, name=sp.name))
 
@@ -130,7 +133,7 @@ def test_stage_b_rebuilds_the_frozen_reference_and_g5_explains_the_flip(monkeypa
     else:
         assert g5["unexplained"] == g5["differences"] and g5["pass"] is False
     # stage C: the frozen code run whole must give the rebuilt reference; any difference fails G-5
-    same = {"id": rec["id"], "quantities": rec["old"]}
+    same = {"id": rec["id"], "quantities": rec["old"], "work": dict(WORK), "cpu_s": 0.1}   # as refjob writes it
     assert A.report([], [rec], [same], None)["G-5"]["reconstruction_mismatch"] == []
     other = {"id": rec["id"], "quantities": {**rec["old"], G.VEGA: {**rec["old"][G.VEGA], "R": 1.5}}}
     assert len(A.report([], [rec], [other], None)["G-5"]["reconstruction_mismatch"]) == 1
@@ -295,7 +298,10 @@ def test_a_resolver_result_without_valid_inputs_fails_g5(monkeypatch):
     assert [u["quantity"] for u in g5["unverified"] if u["quantity"] == G.VEGA] == [G.VEGA]
     rec["resolve_inputs"][G.VEGA] = {"tol": 1.0}                              # present but not a whole call
     got = A.report([], [rec], [], None)["G-5"]["unverified"]
-    assert [u["why"] for u in got if u["quantity"] == G.VEGA][0].startswith("the recorded call has fields")
+    assert [u for u in got if u["quantity"] == G.VEGA] == [   # RC4-4: the record id, quantity and whole reason
+        {"id": rec["id"], "quantity": G.VEGA,
+         "why": "the recorded call has fields ['f', 'lattice', 'lattice_tol', 'q'] wrong "
+                "(stage B writes exactly ['f', 'lattice', 'lattice_tol', 'q', 'tol'])"}]
 
 
 def _refusal_record(group, idx, name, cfg):
@@ -305,7 +311,8 @@ def _refusal_record(group, idx, name, cfg):
     summ = {**{k: None for k in A.REF_KEYS}, "status": f"unresolved: {sp}",
             "lattice": {k: None for k in A.LAT_SUMMARY}}
     rec = {"id": c.id, "quantities": {name: summ}, "old": {name: json.loads(json.dumps(summ))},
-           "counterfactual": {}, "resolve_inputs": {}, "cpu_s": 0.5}     # stage B writes cpu_s on every record
+           "counterfactual": {}, "resolve_inputs": {}, "cpu_s": 0.5,     # stage B writes cpu_s on every record
+           "work": dict(WORK)}
     return rec
 
 
@@ -432,8 +439,10 @@ def _listed(q):
     return lambda g5: any(u["quantity"] == q for u in g5["unverified"])
 
 
-def _replay_bad(q):
-    return lambda g5: any(m["quantity"] == q for m in g5["replay_mismatch"])
+def _no_credit(q):
+    """The quantity is listed with the schema's reason and earns no rebuild (RC4-2, RC4-3)."""
+    return lambda g5: g5["rebuilt"] == 0 and any(u["quantity"] == q and "is not a finite float" in u["why"]
+                                                 for u in g5["unverified"])
 
 
 @pytest.mark.parametrize("edits,check", [
@@ -442,13 +451,14 @@ def _replay_bad(q):
     ([_set(("quantities", G.VEGA), [])], _listed(G.VEGA)),
     ([_set(("quantities",), [])], _listed(None)),
     ([_set(("old",), "x")], _listed(None)),
-    ([_set(("quantities", G.VEGA, "tol"), "1.0")], _replay_bad(G.VEGA)),             # was TypeError in a ratio
+    # was TypeError in a ratio; then a replay mismatch; now the schema refuses the type before replay (RC4-2, stricter)
+    ([_set(("quantities", G.VEGA, "tol"), "1.0")], _no_credit(G.VEGA)),
     ([_set(("quantities", G.VEGA, "tol"), "1.0"),
       lambda r: r["resolve_inputs"][G.VEGA].pop("q")], _listed(G.VEGA)),
     ([_set(("quantities", G.VEGA, "tol"), "1.0"), _set(("quantities", G.VEGA, "lattice_tol"), 0.5),
       _set(("quantities", G.VEGA, "R"), 2.0), lambda r: r["resolve_inputs"][G.VEGA].pop("q")], _listed(G.VEGA)),             # the reviewer's TypeError probe
     ([_set(("quantities", G.VEGA, "tol"), float("nan")),
-      _set(("quantities", G.VEGA, "R"), 2.0)], _replay_bad(G.VEGA)),
+      _set(("quantities", G.VEGA, "R"), 2.0)], _no_credit(G.VEGA)),
     ([_set(("quantities",), 1)], _listed(None)),                                       # CR13-AM9-1: was TypeError
     ([_set(("quantities",), [{}])], _listed(None)),
     ([_set(("quantities", G.VEGA, "tol"), 10 ** 400), _set(("quantities", G.VEGA, "lattice_tol"), 0.5),
@@ -520,6 +530,93 @@ def test_a_record_with_a_bad_cpu_time_counts_nothing(monkeypatch, studied):
     rec["cpu_s"] = 10 ** 400
     g5 = A.report([], [rec], [], None)["G-5"]
     assert g5["rebuilt"] == 0 and g5["refusals_verified"] == 0 and g5["pass"] is False
+
+
+def _sound(g5) -> bool:
+    """G-5's own verdict on the records given, completeness aside: nothing listed, nothing mismatched, every
+    quantity credited."""
+    return (not g5["unverified"] and not g5["unexplained"] and not g5["reconstruction_mismatch"]
+            and not g5["replay_mismatch"] and not g5["derivation_mismatch"] and not g5["rebuild_mismatch"]
+            and g5["rebuilt"] + g5["refusals_verified"] == g5["quantities"])
+
+
+@pytest.mark.parametrize("path,value", [
+    # RC4-1: a stored value of another type that Python's == calls equal (false == 0.0, 1 == 1.0, 1 == True)
+    (("quantities", G.VEGA, "diff"), False),
+    (("old", G.VEGA, "diff"), False),
+    (("counterfactual", G.VEGA, "diff"), False),
+    (("quantities", G.VEGA, "lattice", "u_bump"), False),
+    (("old", G.VEGA, "lattice", "u_bump"), False),
+    (("quantities", G.VEGA, "R"), 1),
+    (("old", G.VEGA, "u_FD"), 0),
+    (("counterfactual", G.VEGA, "corroborators", "Q", "qualified"), 1),
+    (("quantities", G.VEGA, "corroborators", "lattice", "agrees"), 1),
+    # RC4-2, the reviewer's probes on a recorded call, and more of the kind
+    (("resolve_inputs", G.VEGA, "q", "u_ref"), -99.0),
+    (("resolve_inputs", G.VEGA, "f", "flags"), {}),
+    (("resolve_inputs", G.VEGA, "q", "flags"), ""),
+    (("resolve_inputs", G.VEGA, "lattice", "u_bump_raw"), False),
+    (("resolve_inputs", G.VEGA, "f", "u_bump"), False),
+    (("resolve_inputs", G.VEGA, "f", "u_ref"), -0.01),
+    (("resolve_inputs", G.VEGA, "f", "R"), float("inf")),
+    (("resolve_inputs", G.VEGA, "f", "flags"), [1]),
+    (("resolve_inputs", G.VEGA, "lattice", "flags"), None),
+    (("resolve_inputs", G.VEGA, "lattice_tol"), -1.0),
+    (("resolve_inputs", G.VEGA, "f", "tol"), 0.0),
+    # stored summaries of the wrong type or sign
+    (("quantities", G.VEGA, "u"), -0.01),
+    (("quantities", G.VEGA, "status"), ""),
+    (("quantities", G.VEGA, "corroborated_by"), "lattice"),
+    (("quantities", G.VEGA, "lattice", "flags"), None),
+    (("quantities", G.VEGA, "lattice_stricter_why"), []),
+    (("old", G.VEGA, "lattice", "u_L"), 0.05),
+    (("counterfactual", G.VEGA, "tol"), float("nan")),
+])
+def test_a_damaged_quantity_loses_its_credit_from_a_sound_baseline(monkeypatch, path, value):
+    """RC4-1, RC4-2, RC4-3: from a record G-5 credits in full, one damaged value (of another type, sign or range,
+    or one == cannot tell apart) takes the quantity's credit away and G-5 no longer holds."""
+    rec = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.0, q=Q_AGREE)))
+    assert A.stage_b_why(rec) == []                                  # the fixture is writer-shaped
+    g5 = A.report([], [rec], [], None)["G-5"]
+    assert g5["rebuilt"] == 1 and not [u for u in g5["unverified"] if u["quantity"] in (G.VEGA, None)]
+    assert not g5["replay_mismatch"] and not g5["rebuild_mismatch"] and not g5["derivation_mismatch"]
+    _set(path, value)(rec)
+    g5 = A.report([], [rec], [], None)["G-5"]
+    assert g5["rebuilt"] == 0 and g5["pass"] is False and not _sound(g5)
+    assert any(u["quantity"] == G.VEGA for u in g5["unverified"]) or g5["replay_mismatch"] or g5["rebuild_mismatch"]
+    assert A.stage_b_why(rec) or g5["replay_mismatch"] or g5["rebuild_mismatch"]
+
+
+@pytest.mark.parametrize("path,value", [
+    ((G.VEGA, "diff"), False), ((G.VEGA, "R"), 1), ((G.VEGA, "lattice", "u_bump"), False),
+    ((G.VEGA, "corroborators", "Q", "agrees"), 1), ((G.VEGA, "tol"), "1.0"), ((GR.PRICE, "status"), ""),
+])
+def test_a_damaged_stage_c_value_is_a_mismatch(monkeypatch, path, value):
+    """RC4-1 for stage C: a frozen-run value of another type is a mismatch, though == calls it equal."""
+    rec = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.0, q=Q_AGREE)))
+    run = {"id": rec["id"], "quantities": json.loads(json.dumps(rec["old"])), "work": dict(WORK), "cpu_s": 0.1}
+    assert A.stage_c_why(run) == [] and A.report([], [rec], [run], None)["G-5"]["reconstruction_mismatch"] == []
+    _set(("quantities",) + path, value)(run)
+    out = A.report([], [rec], [run], None)
+    assert out["G-5"]["reconstruction_mismatch"] and out["G-5"]["pass"] is False
+    assert out["complete"]["stage_C_malformed"] == [rec["id"]] or out["G-5"]["reconstruction_mismatch"]
+
+
+def test_work_is_mandatory_and_a_duplicate_earns_no_credit(monkeypatch):
+    """RC4-5: work is metadata stage B always writes, so a record without it is malformed and earns no credit;
+    a duplicate of a context earns none for either copy."""
+    rec = json.loads(json.dumps(_stage_b(monkeypatch, 1.0, 0.0, q=Q_AGREE)))
+    assert A.report([], [rec], [], None)["G-5"]["rebuilt"] == 1
+    bare = {k: v for k, v in rec.items() if k != "work"}
+    out = A.report([], [bare], [], None)
+    assert out["G-5"]["rebuilt"] == 0 and out["complete"]["stage_B_malformed"] == [rec["id"]]
+    bad = json.loads(json.dumps(rec))
+    bad["work"]["fd_solves"] = 1.5
+    assert A.report([], [bad], [], None)["complete"]["stage_B_malformed"] == [rec["id"]]
+    out = A.report([], [rec, json.loads(json.dumps(rec))], [], None)
+    assert out["G-5"]["rebuilt"] == 0 and out["complete"]["stage_B_duplicates"] == [rec["id"]]
+    assert [u["why"] for u in out["G-5"]["unverified"] if u["quantity"] is None].count(
+        "a duplicate record of this context") == 2
 
 
 def test_refusal_summaries_must_have_every_field(monkeypatch):

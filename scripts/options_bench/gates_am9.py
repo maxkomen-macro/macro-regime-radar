@@ -242,7 +242,7 @@ def lattice_derivation(name: str, inp: dict, old_gr) -> list[str]:
             "u_seq_frozen": max(old_gr.LATTICE_F * lat["E"], old_gr.REF_FLOOR * tl),
             "u_bump": GR.LATTICE_BUMP_F * lat["u_bump_raw"]}
     want["u_L"] = want["u_seq"] + want["u_bump"]
-    return [k for k, v in want.items() if lat.get(k) != v]
+    return [k for k, v in want.items() if not _same(lat.get(k), v)]
 
 
 LAT_SUMMARY = ("G", "u_seq", "u_bump", "u_bump_raw", "u_L", "E", "flags")
@@ -251,6 +251,154 @@ LAT_SUMMARY = ("G", "u_seq", "u_bump", "u_bump_raw", "u_L", "E", "flags")
 NEW_SUMMARY_KEYS = frozenset(REF_KEYS) | {"lattice", "lattice_tol", "lattice_stricter_why"}   # stage B, studied
 OLD_SUMMARY_KEYS = frozenset(REF_KEYS) | {"lattice"}           # stage B's frozen summary, and either refusal summary
 INPUT_KEYS = frozenset(("tol", "f", "lattice", "q", "lattice_tol"))
+
+
+# ── one strict, type-aware record schema (outside re-check RC4-1, RC4-2) ────────────────────────────────────────
+# Every stage B and stage C record is checked against exactly what the writers (fulljob, refjob, _summary, _inputs,
+# resolve()) produce, field by field and type by type, before anything is counted or compared: a value of the wrong
+# type (JSON false for 0.0, "" for a list of flags), a negative uncertainty, a non-positive tolerance or a non-finite
+# number makes the whole record malformed. Python's == treats False == 0.0 and 1 == 1.0, so every comparison G-5 and
+# stage C make also goes through _same, which requires the same type at every level. The schema admits the nulls
+# the writers can produce and nothing else.
+
+class _P:
+    """A named predicate on one value."""
+    def __init__(self, what: str, ok):
+        self.what, self.ok = what, ok
+
+
+def _opt(p: _P) -> _P:
+    return _P(p.what + " or null", lambda v: v is None or p.ok(v))
+
+
+FIN = _P("a finite float", lambda v: type(v) is float and math.isfinite(v))
+NONNEG = _P("a finite float >= 0", lambda v: type(v) is float and math.isfinite(v) and v >= 0.0)
+POS = _P("a finite float > 0", lambda v: type(v) is float and math.isfinite(v) and v > 0.0)
+COUNT = _P("an int >= 0", lambda v: type(v) is int and v >= 0)
+NUM = _P("a finite number >= 0", lambda v: (type(v) is int and v >= 0) or NONNEG.ok(v))
+STR = _P("a non-empty string", lambda v: type(v) is str and v != "")
+STRS = _P("a list of strings", lambda v: type(v) is list and all(type(x) is str for x in v))
+BOOL = _P("a boolean", lambda v: type(v) is bool)
+NULL = _P("null", lambda v: v is None)
+
+_CORR = {"qualified": BOOL, "agrees": BOOL, "why": STRS}
+REF_SPEC = {"status": STR, "R": _opt(FIN), "u": _opt(NONNEG), "tol": POS, "R_FD": FIN, "u_FD": NONNEG,
+            "G_L": _opt(FIN), "u_L": _opt(NONNEG), "diff": _opt(NONNEG), "corroborated_by": _opt(STRS),
+            "corroborators": (None, {"Q": _CORR, "lattice": _CORR})}          # (None, spec): null or that record
+LAT_NEW_SPEC = {"G": _opt(FIN), "u_seq": _opt(NONNEG), "u_bump": _opt(NONNEG), "u_bump_raw": _opt(NONNEG),
+                "u_L": _opt(NONNEG), "E": _opt(NONNEG), "flags": STRS}
+LAT_OLD_SPEC = {**LAT_NEW_SPEC, "u_bump_raw": NULL, "u_L": NULL}               # _old_lattice drops both
+NEW_SPEC = {**REF_SPEC, "lattice": LAT_NEW_SPEC, "lattice_tol": POS, "lattice_stricter_why": _opt(STRS)}
+OLD_SPEC = {**REF_SPEC, "lattice": LAT_OLD_SPEC}
+REFUSAL_SPEC = {**{k: NULL for k in REF_KEYS}, "status": STR, "lattice": {k: NULL for k in LAT_SUMMARY}}
+INPUT_SPEC = {"tol": POS, "lattice_tol": POS,
+              "f": {"R": FIN, "u_ref": NONNEG, "u_bump": NONNEG, "flags": STRS, "tol": POS},
+              "lattice": {"G": _opt(FIN), "u_seq": _opt(NONNEG), "u_bump": _opt(NONNEG), "u_bump_raw": _opt(NONNEG),
+                          "u_L": _opt(NONNEG), "u_seq_frozen": _opt(NONNEG), "E": _opt(NONNEG), "flags": STRS},
+              "q": (None, {"G": _opt(FIN), "u_ref": _opt(NONNEG), "u_bump": _opt(NONNEG), "flags": STRS})}
+WORK_SPEC = {"used": NONNEG, "cap": POS, "fd_solves": COUNT, "lattice_calls": COUNT, "q_cells": NUM, "secs": NONNEG}
+
+
+def _schema_why(v, spec, what: str) -> list[str]:
+    """Every way `v` departs from `spec` (exact keys, then each value), named by its path."""
+    if isinstance(spec, tuple):                     # (None, record): null or that record
+        return [] if v is None else _schema_why(v, spec[1], what)
+    if isinstance(spec, dict):
+        if type(v) is not dict:
+            return [f"{what} is not a record"]
+        if set(v) != set(spec):
+            return [f"{what} has fields {sorted(map(str, set(v) ^ set(spec)))} wrong"]
+        return [w for k in spec for w in _schema_why(v[k], spec[k], f"{what}.{k}")]
+    if spec.ok(v):
+        return []
+    shown = repr(v)
+    return [f"{what} is not {spec.what} (got {shown[:40] + '...' if len(shown) > 40 else shown})"]
+
+
+def _same(a, b) -> bool:
+    """Equal and of the same type at every level (RC4-1: JSON false is not 0.0, 1 is not 1.0)."""
+    if type(a) is not type(b):
+        return False
+    if type(a) is dict:
+        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    if type(a) is list:
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def _studied(nv) -> bool:
+    return type(nv) is dict and set(nv) == NEW_SUMMARY_KEYS
+
+
+B_KEYS = frozenset(("id", "work", "cpu_s", "quantities", "old", "counterfactual", "resolve_inputs"))
+C_KEYS = frozenset(("id", "work", "cpu_s", "quantities"))
+
+
+def _top_why(x, keys: frozenset) -> list[str]:
+    if type(x) is not dict:
+        return ["the record is not a record"]
+    if set(x) != keys:
+        return [f"the record has fields {sorted(map(str, set(x) ^ keys))} wrong"]
+    return (_schema_why(x["id"], STR, "id") + _schema_why(x["work"], WORK_SPEC, "work")
+            + _schema_why(x["cpu_s"], NONNEG, "cpu_s"))
+
+
+def stage_b_top_why(x) -> list[str]:
+    """A stage B record's own fields: exactly what fulljob writes, its id, its work (mandatory metadata, as
+    references() always returns it; RC4-5), its CPU time and four records, the inputs and counterfactuals keyed by
+    exactly the studied quantities."""
+    why = _top_why(x, B_KEYS)
+    if why:
+        return why
+    for side in ("quantities", "old", "resolve_inputs", "counterfactual"):
+        if type(x[side]) is not dict:
+            why.append(f"{side} is not a record")
+    if why:
+        return why
+    studied = {q for q, v in x["quantities"].items() if _studied(v)}
+    for side in ("resolve_inputs", "counterfactual"):
+        if set(x[side]) != studied:
+            why.append(f"{side} is not for exactly the studied quantities")
+    return why
+
+
+def stage_b_quantity_why(x, q) -> list[str]:
+    """One quantity of a stage B record whose own fields are sound (stage_b_top_why): its new and frozen summary,
+    studied both ways or the same refusal shape both ways, and for a studied quantity its recorded call and
+    counterfactual, every value of its type (RC4-1, RC4-2)."""
+    nv, ov = x["quantities"].get(q), x["old"].get(q)
+    if _studied(nv):
+        return (_schema_why(nv, NEW_SPEC, f"{q} new summary") + _schema_why(ov, OLD_SPEC, f"{q} frozen summary")
+                + _schema_why(x["resolve_inputs"].get(q), INPUT_SPEC, f"{q} recorded call")
+                + _schema_why(x["counterfactual"].get(q), REF_SPEC, f"{q} counterfactual"))
+    return _schema_why(nv, REFUSAL_SPEC, f"{q} new summary") + _schema_why(ov, REFUSAL_SPEC, f"{q} frozen summary")
+
+
+def stage_b_why(x) -> list[str]:
+    """The whole stage B record against the schema: its own fields, exactly the reference study's quantities both
+    ways, and every quantity (completeness lists any record that fails)."""
+    why = stage_b_top_why(x)
+    if why:
+        return why
+    if set(x["quantities"]) != set(GR.QUANTITIES) or set(x["old"]) != set(GR.QUANTITIES):
+        why.append("the quantities are not exactly the reference study's")
+    return why + [w for q in sorted(set(x["quantities"]) | set(x["old"])) for w in stage_b_quantity_why(x, q)]
+
+
+def stage_c_why(x) -> list[str]:
+    """A stage C record that did not fail is exactly what refjob writes: its id, work and CPU time, and for each
+    quantity the frozen code's summary, a refusal (no FD value) or a studied frozen summary, every value of its
+    type."""
+    why = _top_why(x, C_KEYS)
+    if why:
+        return why
+    qs = x["quantities"]
+    if type(qs) is not dict or set(qs) != set(GR.QUANTITIES):
+        return ["the quantities are not exactly the reference study's"]
+    for q in GR.QUANTITIES:
+        refused = type(qs[q]) is dict and qs[q].get("R_FD") is None
+        why += _schema_why(qs[q], REFUSAL_SPEC if refused else OLD_SPEC, f"{q} frozen run")
+    return why
 
 
 def _keys_why(d, want, what: str) -> list[str]:
@@ -296,7 +444,7 @@ def inputs_why(inp) -> list[str]:
     for k in ("tol", "lattice_tol"):
         if type(inp[k]) is not float or not inp[k] > 0:
             why.append(f"the recorded {k} is not a positive number")
-    if not why and inp["f"]["tol"] != inp["tol"]:
+    if not why and not _same(inp["f"]["tol"], inp["tol"]):
         why.append("the recorded FD tol is not the call's tol")
     return why
 
@@ -325,7 +473,7 @@ def refusal_why(want: str, nv: dict, ov: dict) -> list[str]:
         ov["lattice"], LAT_SUMMARY, "the frozen lattice summary")
     if why:
         return why
-    if nv != ov:
+    if not _same(nv, ov):
         why.append("the refusal differs between the codes")
     if any(v is not None for k, v in nv.items() if k not in ("status", "lattice")) or any(
             v is not None for v in nv["lattice"].values()):
@@ -619,7 +767,14 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
                                              and not quantities_ok(x.get("quantities")))}
     complete["stage_B_bad_cpu"] = sorted(x["id"] for x in fulls if not _cpu_ok(x.get("cpu_s")))
     complete["stage_C_bad_cpu"] = sorted(x["id"] for x in refs if not _cpu_ok(x.get("cpu_s")))
-    full = {x["id"]: x for x in fulls if "error" not in x}
+    # RC4-1, RC4-2, RC4-5: the one strict schema, on every stage B and C record that did not fail
+    malformed_b = {x["id"]: stage_b_why(x) for x in fulls if "error" not in x}
+    malformed_c = {x["id"]: stage_c_why(x) for x in refs if "error" not in x}
+    complete["stage_B_malformed"] = sorted(k for k, v in malformed_b.items() if v)
+    complete["stage_C_malformed"] = sorted(k for k, v in malformed_c.items() if v)
+    dup_b = set(complete["stage_B_duplicates"])
+    # only sound, unique stage B records are read as references (G-1, G-2, stage C)
+    full = {x["id"]: x for x in fulls if "error" not in x and not malformed_b[x["id"]] and x["id"] not in dup_b}
     complete["pass"] = not any(complete.values())
     # G-1: dividend sensitivities answered by the FD route, inside the frozen claim regions, re-measure set; scored by
     # the frozen scorer (score_p3.score_greek) against stage B's reference: covered = no fail, no straddle, no
@@ -741,6 +896,15 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
             continue
         mark = (rebuilt, refusals, [len(v) for v in acc])
         try:
+            # RC4-1, RC4-2, RC4-5: the strict schema decides credit before anything is counted. A record whose own
+            # fields are unsound, or a duplicate of another record's context, earns no credit at all; a quantity
+            # whose summaries, recorded call or counterfactual depart from it in any field or type earns none either
+            top = stage_b_top_why(x)
+            credit_rec = not top and x["id"] not in dup_b
+            if x["id"] in dup_b:
+                unverified.append({"id": x["id"], "quantity": None, "why": "a duplicate record of this context"})
+            for w in top:
+                unverified.append({"id": x["id"], "quantity": None, "why": w})
             # CR12-AM9-1, CR13-AM9-1: a record or summary of the wrong shape is listed as unverified, never a crash
             qs, olds = x.get("quantities"), x.get("old")
             if not isinstance(qs, dict) or not all(isinstance(q, str) for q in qs):
@@ -775,13 +939,15 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
                 except Exception as e:
                     unverified.append({"id": x["id"], "quantity": q, "why": f"not a dev context: {e}"})
                     continue
+                qwhy = [] if top else stage_b_quantity_why(x, q)
                 if want is not None:
                     why_not = refusal_why(want, nv, ov)
                     if q in ri or q in cfs:
                         why_not.append("a refused quantity carries recorded inputs or a counterfactual")
+                    why_not = why_not or qwhy
                     if why_not:
                         unverified.append({"id": x["id"], "quantity": q, "why": "; ".join(why_not)})
-                    else:
+                    elif credit_rec:
                         refusals += 1
                 else:
                     why_not = (inputs_why(inp) + _keys_why(cfs.get(q), REF_KEYS, "the stored counterfactual")
@@ -790,6 +956,7 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
                     if not why_not:
                         why_not = (_keys_why(nv["lattice"], LAT_SUMMARY, "the new lattice summary")
                                    + _keys_why(ov["lattice"], LAT_SUMMARY, "the frozen lattice summary"))
+                    why_not = why_not or qwhy           # every value of its type before it is replayed (RC4-2)
                     if not why_not:
                         try:
                             bad = lattice_derivation(q, inp, old_gr)
@@ -801,16 +968,20 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
                 if want is None and not why_not:
                     if bad:
                         derivation_bad.append({"id": x["id"], "quantity": q, "fields": bad})
-                    rebuilt += 1
+                    marks = (len(replay_bad), len(rebuild_bad))
                     a_, b_ = {k: got_new.get(k) for k in CMP_KEYS}, {k: got_old.get(k) for k in CMP_KEYS}
-                    if (_ref_summary(got_new, inp["lattice"]) != _stored_summary(nv)
-                            or nv.get("lattice_tol") != inp.get("lattice_tol")
-                            or nv.get("lattice_stricter_why") != got_new.get("lattice_stricter_why")):   # CR10-AM9-1
-                        replay_bad.append({"id": x["id"], "quantity": q})
+                    # every comparison is type-aware (RC4-1): _same, never ==
+                    if (not _same(_ref_summary(got_new, inp["lattice"]), _stored_summary(nv))
+                            or not _same(nv.get("lattice_tol"), inp.get("lattice_tol"))
+                            or not _same(nv.get("lattice_stricter_why"), got_new.get("lattice_stricter_why"))):
+                        replay_bad.append({"id": x["id"], "quantity": q})                          # CR10-AM9-1
                     stored_cf = cfs[q]
-                    if (_ref_summary(got_old, frozen_lattice(inp, old_gr)) != _stored_summary(ov)
-                            or {k: got_cf.get(k) for k in REF_KEYS} != {k: stored_cf.get(k) for k in REF_KEYS}):  # CR10-AM9-2
+                    if (not _same(_ref_summary(got_old, frozen_lattice(inp, old_gr)), _stored_summary(ov))
+                            or not _same({k: got_cf.get(k) for k in REF_KEYS},
+                                         {k: stored_cf.get(k) for k in REF_KEYS})):               # CR10-AM9-2
                         rebuild_bad.append({"id": x["id"], "quantity": q})
+                    # RC4-3: credit only for a quantity whose rebuild matched everything stored for it
+                    rebuilt += credit_rec and not bad and marks == (len(replay_bad), len(rebuild_bad))
                     cf = {k: got_cf.get(k) for k in CMP_KEYS}
                     if got_new.get("lattice_stricter_why"):
                         stricter.append(f"{x['id']} {q}")
@@ -818,13 +989,13 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
                     ln = (got_new.get("corroborators") or {}).get("lattice") or {}
                     if bad:
                         cf = None                     # a mis-stated lattice explains nothing
-                if a_ == b_:
+                if _same(a_, b_):
                     continue
                 why = [w for w in (ln.get("why") or []) if w.startswith("lattice ")]
                 # explained only as a lattice qualification flip caused by E.2's stated bump alone, reproduced by the
                 # frozen resolver given that bump and the frozen u_seq, all rebuilt here (OR-4, CR6-AM9-1, RC-3)
                 flip = (bool(lo.get("qualified")) and not ln.get("qualified") and why == [GR.LATTICE_BUMP_WHY]
-                        and cf is not None and cf == a_)
+                        and cf is not None and _same(cf, a_))
                 lat = inp["lattice"] if want is None and not why_not else {}
                 d = {"id": x["id"], "quantity": q, "old": b_, "new": a_, "new_lattice_why": why,
                      "raw_over_tol": _ratio(lat.get("u_bump_raw"), nv.get("tol")),
@@ -843,7 +1014,13 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
     # and the lattice's G, u_seq, u_bump, E, flags; outside review OR-5)
     mismatch = []
     for x in refs:
-        if "error" in x or x["id"] not in full:
+        if "error" in x:
+            continue
+        if malformed_c[x["id"]]:                 # RC4-1: a malformed frozen run is a mismatch, never compared
+            mismatch.append({"id": x["id"], "quantity": None, "frozen_run": None, "stage_B": None,
+                             "why": malformed_c[x["id"]][:5]})
+            continue
+        if x["id"] not in full:
             continue
         qs, olds = x.get("quantities"), full[x["id"]].get("old")
         if not isinstance(qs, dict):
@@ -851,7 +1028,7 @@ def report(recs: list[dict], fulls: list[dict], refs: list[dict], g4_log: Path |
             continue
         for q, v in qs.items():
             st = (olds if isinstance(olds, dict) else {}).get(q) or {}
-            if v != st:
+            if not _same(v, st):
                 mismatch.append({"id": x["id"], "quantity": q, "frozen_run": v, "stage_B": st})
     g5 = {"contexts": len(full), "differences": diffs, "unexplained": unexplained,
           "by_cause": dict(Counter(d["cause"] for d in diffs)), "sample": want_c,
