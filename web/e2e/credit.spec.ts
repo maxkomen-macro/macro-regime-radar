@@ -29,10 +29,12 @@ const clean = (s: string) => s.replace(/\s+/g, " ").trim();
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const fmtMonYr = (iso: string) => `${MONTHS[Number(iso.slice(5, 7)) - 1]} ${iso.slice(0, 4)}`;
 const STATES = ["Normal", "Tight", "Stressed", "Crisis"];
+/** A stored state's on-screen name: Tight reads Strained (owner, 2026-12-07; credit/state-name.ts). */
+const shown = (state: string): string => (state === "Tight" ? "Strained" : state);
 /** Spread monitor card names in order (C.2) and the closed badge set. */
 const CARD_NAMES = ["High yield", "Investment grade", "BB", "Single-B", "CCC"];
-const BADGES = new Set(["Normal", "Stressed", "Crisis", "Tight", "Monitor", "Watch", "Distressed", "Unavailable"]);
-const TIGHT_DEF = "IG spreads above 150 bps: financing strain";
+const BADGES = new Set(["Normal", "Stressed", "Crisis", "Strained", "Monitor", "Watch", "Distressed", "Unavailable"]);
+const TIGHT_DEF = "IG spreads above 150 bps with high yield still at or under 400 bps";
 const GUARD = "Rate components unavailable; the all-in figure above is the stored monthly read.";
 /** The three NBER windows the hero caption names (oas-window.ts NBER_BANDS). */
 const NBER = [
@@ -104,7 +106,7 @@ async function served(page: Page): Promise<CreditMetrics> {
   return (await r.json()) as CreditMetrics;
 }
 async function awaitHero(page: Page): Promise<void> {
-  await expect(page.locator("main h1")).toHaveText(/^(?:Normal|Tight|Stressed|Crisis)$/, { timeout: 30_000 });
+  await expect(page.locator("main h1")).toHaveText(/^(?:Normal|Strained|Stressed|Crisis)$/, { timeout: 30_000 });
 }
 
 /** The dates both series carry, oldest first (the chart plots the intersection). */
@@ -190,7 +192,7 @@ test.describe("credit (checklist 06 E.3)", () => {
     const m = await served(page);
     const h1 = page.locator("main h1");
     await expect(h1).toHaveCount(1);
-    await expect(h1).toHaveText(m.credit_label, { timeout: 30_000 });
+    await expect(h1).toHaveText(shown(m.credit_label), { timeout: 30_000 });
     expect(STATES, `served label ${m.credit_label}`).toContain(m.credit_label);
     expect(await page.locator("h1").count()).toBe(1);
     const family = await h1.evaluate((el) => getComputedStyle(el).fontFamily);
@@ -301,7 +303,7 @@ test.describe("credit (checklist 06 E.3)", () => {
     const dts = summary(page).locator("dt");
     await expect.poll(() => dts.count(), { timeout: 30_000 }).toBe(6);
     await settle(page, 600);
-    expect((await dts.allTextContents()).map(clean)).toEqual(["HY OAS", "IG OAS", "CCC distress", "HY / IG ratio", `Stays ${m.credit_label} · 3m`, "LBO all-in"]);
+    expect((await dts.allTextContents()).map(clean)).toEqual(["HY OAS", "IG OAS", "CCC distress", "HY / IG ratio", `Stays ${shown(m.credit_label)} · 3m`, "LBO all-in"]);
     await expect(summary(page).locator("h2")).toHaveText(/^Credit summary$/i);
     for (const dd of await summary(page).locator("dd").all()) expect(clean(await dd.innerText())).not.toBe("");
     const stays = summary(page).locator("dd").nth(4);
@@ -378,20 +380,20 @@ test.describe("credit (checklist 06 E.3)", () => {
     await expect(table).toHaveCount(1, { timeout: 30_000 });
     expect(await table.getAttribute("aria-label")).toBe("Credit-state transition matrix 3M");
     await expect(odds(page).getByText("3-month transition odds")).toBeVisible();
-    expect((await table.locator("[role='columnheader']").allTextContents()).map(clean)).toEqual(["From ↓ to →", "→ Normal", "→ Tight", "→ Stressed", "→ Crisis"]);
+    expect((await table.locator("[role='columnheader']").allTextContents()).map(clean)).toEqual(["From ↓ to →", "→ Normal", "→ Strained", "→ Stressed", "→ Crisis"]);
     const cells3 = (await table.locator("[role='cell']").allTextContents()).map(clean);
     expect(cells3).toHaveLength(16);
     // The served label's row header carries aria-current and every cell of it the outline.
     const current = table.locator("[role='rowheader'][aria-current='true']");
     await expect(current).toHaveCount(1);
-    expect(clean((await current.textContent()) ?? "").replace(/\s*●$/, "")).toBe(m.credit_label);
+    expect(clean((await current.textContent()) ?? "").replace(/\s*●$/, "")).toBe(shown(m.credit_label));
     const currentRow = current.locator("xpath=..");
     for (const cell of await currentRow.locator("[role='cell']").all()) expect(await cell.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe("solid");
     // Iteration 1: a row with no months behind it (served transition_obs_3m, else
     // the Tight count) reads "No history" in every cell, never a measured 0%.
     const obs3 = (m as { transition_obs_3m?: Record<string, number> | null }).transition_obs_3m ?? null;
     const tightEmpty = obs3 ? obs3.Tight === 0 : m.tight_count === 0;
-    const tightRow = table.locator("[role='rowheader']").filter({ hasText: /^Tight/ }).locator("xpath=..");
+    const tightRow = table.locator("[role='rowheader']").filter({ hasText: /^Strained/ }).locator("xpath=..");
     const tightCells = (await tightRow.locator("[role='cell']").allTextContents()).map(clean);
     if (tightEmpty) expect(tightCells).toEqual(["No history", "No history", "No history", "No history"]);
     else for (const c of tightCells) expect(c).toMatch(/^\d+%$/);
@@ -434,10 +436,10 @@ test.describe("credit (checklist 06 E.3)", () => {
     expect(await table.getAttribute("aria-label")).toBe("Credit-state transition matrix 3M");
   });
 
-  test("9. jargon (P6): hovering the ladder's Tight opens the decision-3 tooltip, moving away closes it, Tab focus opens it, Escape closes it without moving focus; distress and NBER keep their affordances", async ({ page }) => {
+  test("9. jargon (P6): hovering the ladder's Strained opens the decision-3 tooltip, moving away closes it, Tab focus opens it, Escape closes it without moving focus; distress and NBER keep their affordances", async ({ page }) => {
     await open(page);
     await awaitHero(page);
-    const { term, tip } = jargon(financing(page), /^Tight$/);
+    const { term, tip } = jargon(financing(page), /^Strained$/);
     await expect(term).toHaveCount(1);
     await expect(term).toHaveAttribute("role", "button");
     await term.scrollIntoViewIfNeeded();
@@ -457,7 +459,7 @@ test.describe("credit (checklist 06 E.3)", () => {
       await page.keyboard.press("Tab");
       focused = await term.evaluate((el) => document.activeElement === el);
     }
-    expect(focused, "Tab reaches the ladder's Tight term").toBe(true);
+    expect(focused, "Tab reaches the ladder's Strained term").toBe(true);
     await expect(tip).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(tip).toBeHidden();
@@ -513,11 +515,11 @@ test.describe("credit (checklist 06 E.3)", () => {
     // Check order (credit.py:113-120): Crisis, Stressed, Tight, Normal.
     // innerText carries the Tag's text-transform (uppercase): compare case-insensitively.
     const lower = rowTexts.map((t) => t.toLowerCase());
-    expect(lower.map((t) => t.split(" ")[0])).toEqual(["crisis", "stressed", "tight", "normal"]);
-    for (const s of STATES) expect(lower.some((t) => t.startsWith(s.toLowerCase())), `ladder row for ${s}`).toBe(true);
+    expect(lower.map((t) => t.split(" ")[0])).toEqual(["crisis", "stressed", "strained", "normal"]);
+    for (const s of STATES.map(shown)) expect(lower.some((t) => t.startsWith(s.toLowerCase())), `ladder row for ${s}`).toBe(true);
     const today = rowTexts.filter((t) => t.includes("← today"));
     expect(today).toHaveLength(1);
-    expect(today[0].toLowerCase().startsWith(m.credit_label.toLowerCase()), `today row "${today[0]}" vs label ${m.credit_label}`).toBe(true);
+    expect(today[0].toLowerCase().startsWith(shown(m.credit_label).toLowerCase()), `today row "${today[0]}" vs label ${m.credit_label}`).toBe(true);
     expect(finText).toContain("Checked top-down; the first rule that matches names the state.");
     await financing(page).getByRole("link", { name: /Open LBO calculator/ }).click();
     await expect(page).toHaveURL(/\/app\/tools#lbo$/);
