@@ -88,7 +88,7 @@ describe("sectorBoard", () => {
     for (const moves of [undefined, { ...MOVES, as_of: null }, { ...MOVES, sectors: [move("XLB", "Materials", null)] }]) {
       const b = sectorBoard(moves, BARS, "2026-09-17");
       expect(b.set).toBe("four");
-      expect(b.date).toBe("2026-09-17");
+      expect(b.date).toBe("2026-09-18"); // the four's own shared close, not the tape-wide date passed in
       expect(b.freshness).toBeNull();
       expect(b.tiles.map((t) => [t.symbol, t.ret])).toEqual([["XLF", -1], ["XLE", 0], ["XLI", 1], ["XLK", 2]]);
       expect(b.tiles.every((t) => t.trace == null && t.reason == null && t.weekReason == null && t.week === 0.3)).toBe(true);
@@ -101,6 +101,8 @@ describe("sectorBoard", () => {
     const older = new Map(BARS);
     older.set("XLE", [{ ...bar("XLE", 0), date: "2026-09-17" }]);
     const four = sectorBoard(undefined, older, "2026-09-18");
+    expect(four.date).toBeNull(); // the four read different closes: the hero says "the latest stored close"
+    expect(sectorBoard(undefined, new Map(), "2026-09-18").date).toBe("2026-09-18"); // no move at all: the tape's date
     expect(four.tiles.map((t) => [t.symbol, t.date])).toEqual([["XLF", "2026-09-18"], ["XLE", "2026-09-17"], ["XLI", "2026-09-18"], ["XLK", "2026-09-18"]]);
     expect(sharedDate([four.tiles[0], four.tiles[3]])).toBe("2026-09-18");
     expect(sharedDate([four.tiles[0], four.tiles[1]])).toBeNull();

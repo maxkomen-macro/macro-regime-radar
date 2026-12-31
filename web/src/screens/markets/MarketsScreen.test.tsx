@@ -1358,6 +1358,7 @@ describe("MarketsScreen, eleven sectors served by /api/sectors", () => {
     renderMarkets();
     await awaitHero();
     await waitFor(() => expect(text(ddFor("Sectors · 1d"))).toBe("Technology +1.23% (Sep 18) leads · Energy -2.14% (Sep 17) lags"));
+    expect(text(hero())).toContain("Headline and pill read the one-day moves of the four stored sector ETFs at the latest stored close");
   });
 
   it("review F6: a flat sector prints 0.00% with no sign, untinted, and counts as not up", async () => {

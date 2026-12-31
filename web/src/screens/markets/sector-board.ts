@@ -118,7 +118,10 @@ export function sectorBoard(
     const ret = last?.ret_1d ?? null;
     return { symbol, name, ret, week: last?.ret_1w ?? null, trace: null, reason: null, weekReason: null, date: ret != null ? (last?.date ?? null) : null };
   });
-  return { set: "four", tiles, date: marketDailyDate, freshness: null };
+  // Re-check N1: the four are dated by their own closes (null, "the latest
+  // stored close", when they differ), never by the tape's newest bar of any symbol.
+  const served = tiles.filter((t) => t.ret != null);
+  return { set: "four", tiles, date: served.length ? sharedDate(served) : marketDailyDate, freshness: null };
 }
 
 /** The stamp every sector value prints (re-check F4b). The eleven: the
