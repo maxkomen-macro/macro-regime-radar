@@ -855,12 +855,12 @@
         "validated_at": "2027-01-01T07:22:17Z",
         "validation_sha256": "f0f9619c465bdc25b7aaefc5744944785ad5371cb9d9dbcc9ba06718fdfc5434"
       },
-      "state": "attempt",
+      "state": "sending",
       "tries": 1,
-      "updated_at": "2027-01-01T07:25:12Z"
+      "updated_at": "2027-01-01T07:25:28Z"
     }
   },
   "kind": "daily",
-  "published": "2026-12-30",
+  "published": "2026-12-31",
   "version": 1
 }
