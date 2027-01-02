@@ -27,12 +27,13 @@ import { Caption, StateNote, capStyle, eyebrowStyle, monoNoteStyle } from "../sh
 import { MetaWithStamp, Metric, SRC, Stamp } from "../shared/Stamp";
 import { useFreshReport } from "../shared/useFreshReport";
 import type { CreditPanelProps } from "./panel-props";
+import { creditStateName } from "./state-name";
 
 /** The null-value glyph the ledger prints (U+2014), never an em-dash aside. */
 const DASH = "—";
 
 /** The ladder top-down in check order (credit.py: Crisis, then Stressed,
- * then Tight, else Normal) with the state colour as an rgb triplet for the
+ * then Tight, else Normal; Tight shows as Strained, state-name.ts) with the state colour as an rgb triplet for the
  * current row's wash and outline (mockup credit.html:217). */
 const LADDER: { state: string; tone: TagTone; rgb: string; rule: (m: CreditMetrics) => string }[] = [
   { state: "Crisis", tone: "alert", rgb: "240,80,63", rule: () => "HY spread above 700 bps" },
@@ -169,7 +170,7 @@ function LadderTile({ m }: { m: CreditMetrics }) {
             }}
           >
             <Tag tone={row.tone} style={{ justifySelf: "start" }}>
-              {row.state === "Tight" ? <Jargon term="Tight">Tight</Jargon> : row.state}
+              {row.state === "Tight" ? <Jargon term="Strained">{creditStateName(row.state)}</Jargon> : row.state}
             </Tag>
             <span style={{ fontFamily: "var(--font-ui)", fontSize: 13, color: "var(--text-2)", minWidth: 0 }}>{row.rule(m)}</span>
             <span style={{ ...monoNoteStyle, whiteSpace: "nowrap" }}>{current ? "← today" : ""}</span>

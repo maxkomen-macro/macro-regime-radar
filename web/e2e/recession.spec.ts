@@ -415,7 +415,7 @@ test.describe("recession (checklist 07 E.3)", () => {
     await expect.poll(() => inView(page, "models"), { timeout: 15_000 }).toBe(true);
   });
 
-  test("8. curve monitor: the chart with the Inversion below 0 label, 30Y pressed, 5Y / 10Y / 30Y move the legend's first date forward and back, the tile lists the stored tenors and the missing six, no year-ago text", async ({ page }) => {
+  test("8. curve monitor: the chart with the Inversion below 0 label, 30Y pressed, 5Y / 10Y / 30Y move the legend's first date forward and back, the tile lists the stored tenors and links the full curve, no year-ago text", async ({ page }) => {
     await open(page);
     await awaitHero(page);
     const m = await served(page);
@@ -465,7 +465,9 @@ test.describe("recession (checklist 07 E.3)", () => {
       expect(curveText, `tenor ${t}`).toContain(t);
       expect(curveText, `tenor ${t} level`).toContain(`${(m.curve_shape[t] as number).toFixed(2)}%`);
     }
-    if (missing.length) expect(curveText).toContain(`Not stored: ${missing.join(" · ")}.`);
+    // Site audit 2026-12-01 #12: the note names what the tile reads and links the full curve; it never lists stored yields as missing.
+    expect(curveText).not.toContain("Not stored:");
+    if (missing.length) expect(curveText).toContain("This monitor reads the daily FRED 2Y and 10Y. The 3-month, 5-year and 30-year yields are on the Desk › Macro yield curve.");
     note("curve-shape", `stored ${stored.join(", ") || "none"} · missing ${missing.join(", ") || "none"}`);
     expect(lower(curveText)).not.toContain("year ago");
     expect(curveText).not.toContain("Bear steepener");

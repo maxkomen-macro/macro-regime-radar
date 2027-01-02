@@ -14,6 +14,7 @@ import Jargon from "../shared/Jargon";
 import type { StatusTone } from "../shared/SummaryCard";
 import type { TabHeroPillTone } from "../shared/TabHero";
 import { ladderFlags } from "./credit-rules";
+import { creditStateName } from "./state-name";
 import type { CreditPanelProps } from "./panel-props";
 
 export { ladderFlags };
@@ -171,7 +172,7 @@ export function ratioNormWord(ratio: number): "right on" | "near" | "above" | "b
 
 /* Decision 3: the state name explained on screen, with the affordance; the
    h1 stays plain (G3). */
-const TIGHT_LEAD = "Tight here means ";
+const TIGHT_LEAD = "Strained here means ";
 const TIGHT_TERM = "IG above 150 bps";
 const TIGHT_TAIL = " with high yield still at or under 400 bps.";
 
@@ -185,6 +186,7 @@ export function monthStamp(asOf: string): string {
 
 export function creditHero(m: CreditMetrics): CreditHeroCopy {
   const label = m.credit_label;
+  const name = creditStateName(label);
   const asOfIso = m.hy_series.length ? m.hy_series[m.hy_series.length - 1].date : null;
 
   // Rule 1: the pill is the only place besides the subhead that prints HY.
@@ -212,7 +214,7 @@ export function creditHero(m: CreditMetrics): CreditHeroCopy {
       null,
       parts.length ? `${parts.join(" ")} ` : "",
       TIGHT_LEAD,
-      createElement(Jargon, { term: "Tight" }, TIGHT_TERM),
+      createElement(Jargon, { term: "Strained" }, TIGHT_TERM),
       TIGHT_TAIL,
     );
   } else if (ledeText) {
@@ -222,13 +224,13 @@ export function creditHero(m: CreditMetrics): CreditHeroCopy {
   // Rule 5.
   const footnote: string[] = [];
   if (m.data_as_of) footnote.push(`Monthly spreads through ${monthStamp(m.data_as_of)}`);
-  footnote.push(asOfIso ? `Classification ${label} for ${fmtMonYr(asOfIso)}` : `Classification ${label}`);
+  footnote.push(asOfIso ? `Classification ${name} for ${fmtMonYr(asOfIso)}` : `Classification ${name}`);
 
   // Rule 7.
   const pillTone: TabHeroPillTone = label === "Normal" ? "mint" : "amber";
   const glow = label === "Crisis" ? CREDIT_GLOW.crisis : CREDIT_GLOW.amber;
 
-  return { headline: label, pill, pillTone, glow, subhead, lede, ledeText, footnote };
+  return { headline: name, pill, pillTone, glow, subhead, lede, ledeText, footnote };
 }
 
 /** "+29", "-3", "0": a whole-bps move without its unit (the strip closes the
@@ -278,7 +280,7 @@ export function ladderStrip(m: CreditMetrics | null, status: CreditStatus = "rea
     return {
       tone: "amber",
       title: `Watch · CCC ${distress ?? "—"}% of distress`,
-      detail: `Weakest rung stressed · index ${label}`,
+      detail: `Weakest rung stressed · index ${creditStateName(label)}`,
     };
   }
   if (past) {

@@ -15,9 +15,9 @@ import { renderWithProviders } from "../../test/utils";
 
 const css = (el: Element | null) => el?.getAttribute("style") ?? "";
 const ROWS = [
-  { label: "Model regime", value: "Goldilocks" },
+  { label: "Current regime", value: "Goldilocks" },
   { label: "Model probability", value: "64%" },
-  { label: "Model confidence", value: "Medium (50%)" },
+  { label: "Classifier confidence", value: "Medium (50%)" },
   { label: "Next 3 months", value: "Goldilocks holds at 88%" },
 ];
 

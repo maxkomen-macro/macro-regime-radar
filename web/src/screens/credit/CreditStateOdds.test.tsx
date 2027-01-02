@@ -129,8 +129,10 @@ const section = () => document.getElementById("credit-state-odds") as HTMLElemen
 const group = () => within(section()).getByRole("group", { name: "Transition horizon" });
 const option = (label: "3 months" | "6 months") => within(group()).getByRole("button", { name: label });
 const table = () => within(section()).getByRole("table");
+/** A stored state's on-screen name: Tight reads Strained (owner, 2026-12-07; state-name.ts). */
+const shown = (state: string): string => (state === "Tight" ? "Strained" : state);
 const gridRow = (state: string): HTMLElement => {
-  const header = within(table()).getByRole("rowheader", { name: state });
+  const header = within(table()).getByRole("rowheader", { name: shown(state) });
   return header.closest("[role='row']") as HTMLElement;
 };
 const cellTexts = (state: string) => [...gridRow(state).querySelectorAll("[role='cell']")].map((c) => text(c));
@@ -168,8 +170,8 @@ describe("CreditStateOdds (checklist 06 B.6 / E.1)", () => {
     expect(within(section()).getAllByRole("table")).toHaveLength(1);
     expect(eyebrowText()).toBe("3-month transition odds");
     const cols = within(grid).getAllByRole("columnheader").map((c) => text(c));
-    expect(cols).toEqual(["From ↓ to →", "→ Normal", "→ Tight", "→ Stressed", "→ Crisis"]);
-    expect(within(grid).getAllByRole("rowheader").map((r) => text(r).replace(/\s*●$/, ""))).toEqual([...STATES]);
+    expect(cols).toEqual(["From ↓ to →", "→ Normal", "→ Strained", "→ Stressed", "→ Crisis"]);
+    expect(within(grid).getAllByRole("rowheader").map((r) => text(r).replace(/\s*●$/, ""))).toEqual(STATES.map(shown));
     for (const state of ["Normal", "Stressed", "Crisis"]) expect(cellTexts(state), state).toEqual(CELLS_3M[state]);
   });
 
@@ -202,7 +204,7 @@ describe("CreditStateOdds (checklist 06 B.6 / E.1)", () => {
     for (const c of outlined("Normal")) expect(css(c)).toMatch(/rgba\(255, ?255, ?255, ?0?\.28\)/);
     for (const state of ["Tight", "Stressed", "Crisis"]) {
       expect(outlined(state), state).toHaveLength(0);
-      expect(within(table()).getByRole("rowheader", { name: state })).not.toHaveAttribute("aria-current");
+      expect(within(table()).getByRole("rowheader", { name: shown(state) })).not.toHaveAttribute("aria-current");
     }
   });
 
@@ -223,7 +225,7 @@ describe("CreditStateOdds (checklist 06 B.6 / E.1)", () => {
     for (const c of gridRow("Tight").querySelectorAll("[role='cell']")) expect(css(c)).toMatch(/background:\s*transparent/);
     expect(text(section())).not.toContain("never occurred");
     openDetails();
-    expect(text(section())).toContain("The Tight state has never occurred since 1996; its row reads No history, not zero risk.");
+    expect(text(section())).toContain("The Strained state has never occurred since 1996; its row reads No history, not zero risk.");
     expect(text(section())).not.toContain("historical months");
     fireEvent.click(option("6 months"));
     expect(cellTexts("Tight")).toEqual(["No history", "No history", "No history", "No history"]);
@@ -232,20 +234,27 @@ describe("CreditStateOdds (checklist 06 B.6 / E.1)", () => {
   it("the served month counts drive No history on either horizon and print under the matrix", () => {
     renderPanel(metrics({ ...TIGHT_3, transition_obs_3m: { Normal: 137, Tight: 0, Stressed: 158, Crisis: 60 }, transition_obs_6m: { Normal: 134, Tight: 3, Stressed: 158, Crisis: 60 } }));
     expect(cellTexts("Tight")).toEqual(["No history", "No history", "No history", "No history"]);
-    expect(text(section())).toContain("Months counted · Normal 137 · Tight 0 · Stressed 158 · Crisis 60");
+    expect(text(section())).toContain("Months counted · Normal 137 · Strained 0 · Stressed 158 · Crisis 60");
     fireEvent.click(option("6 months"));
     expect(cellTexts("Tight")).toEqual(["100%", "0%", "0%", "0%"]);
-    expect(text(section())).toContain("Months counted · Normal 134 · Tight 3 · Stressed 158 · Crisis 60");
+    expect(text(section())).toContain("Months counted · Normal 134 · Strained 3 · Stressed 158 · Crisis 60");
   });
 
   it("tight_count 3 renders numbers in the Tight row on both horizons and the only-3-historical-months sentence behind Details", () => {
     renderPanel(metrics(TIGHT_3));
     expect(cellTexts("Tight")).toEqual(["67%", "33%", "0%", "0%"]);
     openDetails();
-    expect(text(section())).toContain("Tight-state rows rest on only 3 historical months; treat those odds as anecdote.");
+    expect(text(section())).toContain("Strained-state rows rest on only 3 historical months; treat those odds as anecdote.");
     expect(text(section())).not.toContain("never occurred");
     fireEvent.click(option("6 months"));
     expect(cellTexts("Tight")).toEqual(["100%", "0%", "0%", "0%"]);
+  });
+
+  it("a served Tight label names the Strained state in the stay tile and the caption, never Tight", () => {
+    renderPanel(metrics({ ...TIGHT_3, credit_label: "Tight" }));
+    expect(tileValue("Stays Strained · 3m")).toBe("33%");
+    expect(text(section())).toContain("From today's Strained state, spreads stayed Strained three months later 33% of the time.");
+    expect(text(section())).not.toMatch(/\bTight\b/);
   });
 
   it("five or more Tight months drop the caveat altogether", () => {
@@ -255,15 +264,16 @@ describe("CreditStateOdds (checklist 06 B.6 / E.1)", () => {
     expect(text(section())).not.toContain("never occurred");
   });
 
-  it("the Tight row header is the Tight jargon affordance (decision 3)", () => {
+  it("the stored Tight row reads Strained (owner, 2026-12-07) and its header is the jargon affordance (decision 3)", () => {
     renderPanel();
-    const header = within(table()).getByRole("rowheader", { name: "Tight" });
-    const term = within(header).getByRole("button", { name: "Tight" });
+    expect(within(table()).queryByRole("rowheader", { name: "Tight" })).toBeNull();
+    const header = within(table()).getByRole("rowheader", { name: "Strained" });
+    const term = within(header).getByRole("button", { name: "Strained" });
     expect(term).toHaveClass("jargon");
     fireEvent.focus(term);
     const tip = screen.getByRole("tooltip");
     expect(tip).toBeVisible();
-    expect((tip.textContent ?? "").startsWith("IG spreads above 150 bps: financing strain")).toBe(true);
+    expect((tip.textContent ?? "").startsWith("IG spreads above 150 bps with high yield still at or under 400 bps")).toBe(true);
   });
 
   it("empty matrices render the 60-months note in place of the grid and no tiles", () => {

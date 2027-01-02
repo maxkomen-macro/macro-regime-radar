@@ -346,19 +346,19 @@ test.describe("CP1 bps on Credit", () => {
         const tip = term.locator("xpath=following-sibling::*[@role='tooltip']");
         await expect(tip, `jargon "${label}" opens its tooltip on focus`).toBeVisible({ timeout: 3_000 });
         hits.push(...bpHits(`"${label}" tooltip (focus)`, await tip.innerText()));
-        if (/^Tight$/i.test(label)) tight += 1;
+        if (/^Strained$/i.test(label)) tight += 1;
         await page.keyboard.press("Escape");
       }
-      expect(tight, "at least one Tight jargon affordance on /app/credit (the CP1 sentence lives in its tooltip)").toBeGreaterThanOrEqual(1);
+      expect(tight, "at least one Strained (stored Tight) jargon affordance on /app/credit (the CP1 sentence lives in its tooltip)").toBeGreaterThanOrEqual(1);
 
-      // The first Tight, opened by hover.
+      // The first Strained, opened by hover.
       await page.locator("body").focus().catch(() => undefined);
-      const firstTight = jargon.filter({ hasText: /^Tight$/ }).first();
+      const firstTight = jargon.filter({ hasText: /^Strained$/ }).first();
       await firstTight.scrollIntoViewIfNeeded();
       await firstTight.hover();
       const hoverTip = firstTight.locator("xpath=following-sibling::*[@role='tooltip']");
-      await expect(hoverTip, "the Tight tooltip opens on hover").toBeVisible({ timeout: 3_000 });
-      hits.push(...bpHits('"Tight" tooltip (hover)', await hoverTip.innerText()));
+      await expect(hoverTip, "the Strained tooltip opens on hover").toBeVisible({ timeout: 3_000 });
+      hits.push(...bpHits('"Strained" tooltip (hover)', await hoverTip.innerText()));
 
       expect(hits, `/app/credit @${width}: "N bp" where Credit says "bps"`).toEqual([]);
     });

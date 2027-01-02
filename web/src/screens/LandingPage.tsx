@@ -55,9 +55,9 @@ function liveRead(r: Regime): { sentence: string; probs: Record<string, number> 
   const gapPp = (leadP - runnerP) * 100;
   const readKind = gapPp < 10 ? "a coin-flip read" : gapPp < 25 ? "a contested read" : "a clear read";
   const sentence =
-    `The model puts ${fmtWholePct(leadP)} odds on ${names[leadKey]} against ` +
+    `The classifier puts ${fmtWholePct(leadP)} odds on ${names[leadKey]} against ` +
     `${fmtWholePct(runnerP)} ${names[runnerKey]}: ${readKind}. ` +
-    `Model confidence in the call is ${fmtWholePct(r.confidence)}.`;
+    `Classifier confidence in the call is ${fmtWholePct(r.confidence)}.`;
   return { sentence, probs };
 }
 

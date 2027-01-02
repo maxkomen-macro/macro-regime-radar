@@ -158,11 +158,11 @@ const CALLOUT_P1 = "The index says Normal; the weakest rung says stress. CCC spr
 const CALLOUT_P1_DETAILS = "Both are true: the two readings describe different rungs of the ladder.";
 const CALLOUT_P2 = "What it means: the market is charging default risk only for the marginal borrower. Watch single-B (297 bps today): stress migrating from CCC into B is how a Normal state turns Stressed (HY above 400 bps).";
 const DISCLOSURE_LINE =
-  "ICE BofA option-adjusted spread indices via FRED, monthly observations · classification checks rules top-down (Crisis, then Stressed, then Tight, else Normal) · transition odds are empirical frequencies from stored monthly states · classification and transition odds computed by the same analytics module the memo reads.";
+  "ICE BofA option-adjusted spread indices via FRED, monthly observations · classification checks rules top-down (Crisis, then Stressed, then Strained, else Normal) · transition odds are empirical frequencies from stored monthly states · classification and transition odds computed by the same analytics module the memo reads.";
 const SUMMARY_LABELS = ["HY OAS", "IG OAS", "CCC distress", "HY / IG ratio", "Stays Normal · 3m", "LBO all-in"];
 const IDS_IN_ORDER = ["credit-hero", "credit-summary", "oas", "quality-ladder", "credit-state-odds", "financing"];
 const CARD_NAMES = ["High yield", "Investment grade", "BB", "Single-B", "CCC"];
-const LINE2 = ["BB & below · Stressed above 400 bps, Crisis above 700 bps.", "BBB- or better · Tight above 150 bps.", "Crossover quality · no classification rule.", "Core of the high-yield index · no classification rule.", "Weakest credits · 104% of the 1,000 bps distress line."];
+const LINE2 = ["BB & below · Stressed above 400 bps, Crisis above 700 bps.", "BBB- or better · Strained above 150 bps.", "Crossover quality · no classification rule.", "Core of the high-yield index · no classification rule.", "Weakest credits · 104% of the 1,000 bps distress line."];
 
 /* ── routes ──────────────────────────────────────────────────────────────── */
 
@@ -314,7 +314,8 @@ describe("CreditScreen (checklist 06 E.1)", () => {
   ])("%s reads the %s pill and its glow, the h1 carrying the word", async (label, over, tone, glow) => {
     stubFetch(withMetrics(over));
     renderCredit();
-    await awaitHero(label);
+    // The stored Tight state's h1 reads Strained (owner, 2026-12-07; state-name.ts).
+    await awaitHero(label === "Tight" ? "Strained" : label);
     expect(hero().querySelector(".mrr-pill")).toHaveAttribute("data-tone", tone);
     expect(text(hero().querySelector(".mrr-pill"))).toBe(`HY OAS ${Math.round(over.hy_oas as number)} bps`);
     expect(css(hero().querySelector(".mrr-hero-glow"))).toMatch(glow);
@@ -329,16 +330,17 @@ describe("CreditScreen (checklist 06 E.1)", () => {
     expect(text(h2)).toContain("312 bps");
     const lede = hero().querySelector(".mrr-hero-lede") as HTMLElement;
     expect(text(lede)).toBe(`${TERCILE_TIGHT} ${LADDER_SENTENCE}`);
-    expect(text(lede)).not.toContain("Tight here means");
+    expect(text(lede)).not.toContain("Strained here means");
     expect(text(hero())).not.toContain("—");
   });
 
-  it("a Tight label adds the Tight lede sentence with the IG above 150 bps jargon affordance", async () => {
+  it("a Tight label reads Strained in the h1 and adds the Strained lede sentence with the IG above 150 bps jargon affordance", async () => {
     stubFetch(withMetrics(TIGHT));
     renderCredit();
-    await awaitHero("Tight");
+    await awaitHero("Strained");
+    expect(within(hero()).queryByRole("heading", { level: 1, name: "Tight" })).toBeNull();
     const lede = hero().querySelector(".mrr-hero-lede") as HTMLElement;
-    expect(text(lede)).toContain("Tight here means IG above 150 bps with high yield still at or under 400 bps.");
+    expect(text(lede)).toContain("Strained here means IG above 150 bps with high yield still at or under 400 bps.");
     expect(within(lede).getByRole("button", { name: "IG above 150 bps" })).toHaveClass("jargon");
     expect(text(within(hero()).getByRole("heading", { level: 2 }))).toBe("High yield at 372 bps, the 41st percentile since 1996, with investment grade at 160 bps.");
   });
@@ -540,15 +542,21 @@ describe("CreditScreen (checklist 06 E.1)", () => {
     expect(within(oas).getByRole("button", { name: "percentile" })).toHaveClass("jargon");
   });
 
-  it("the IG badge reads Tight inside a jargon affordance when ig_oas is 160, and CCC reads Watch under 1,000 bps", async () => {
+  it("the IG badge reads Strained inside a jargon affordance when ig_oas is 160, and CCC reads Watch under 1,000 bps", async () => {
     stubFetch(withMetrics(TIGHT));
     renderCredit();
-    await awaitHero("Tight");
+    await awaitHero("Strained");
     await awaitSection("oas");
     const ig = cardNamed("Investment grade");
-    expect(text(badgeOf(ig))).toBe("Tight");
+    expect(text(badgeOf(ig))).toBe("Strained");
     expect(badgeOf(ig)).toHaveAttribute("data-tone", "info");
-    expect(within(badgeOf(ig)).getByRole("button", { name: "Tight" })).toHaveClass("jargon");
+    expect(within(badgeOf(ig)).getByRole("button", { name: "Strained" })).toHaveClass("jargon");
+    // Owner, 2026-12-07: no visible text on the screen names the stored "Tight" state (Desk › Macro's "Tight" band is HY's
+    // 3-year range, a different screen).
+    await awaitSection("financing");
+    await awaitSection("credit-state-odds");
+    await waitFor(() => expect(text(screen.getByRole("main"))).toContain("Stays Strained"));
+    expect(text(screen.getByRole("main"))).not.toMatch(/\bTight\b/);
     expect(text(badgeOf(cardNamed("CCC")))).toBe("Watch");
     expect(badgeOf(cardNamed("CCC"))).toHaveAttribute("data-tone", "watch");
     expect(text(badgeOf(cardNamed("High yield")))).toBe("Normal");
@@ -674,7 +682,7 @@ describe("CreditScreen (checklist 06 E.1)", () => {
     expect(today).toBeDefined();
     expect(text(today)).toMatch(/^Normal/);
     expect(within(fin).getByRole("link", { name: /Open LBO calculator/ })).toHaveAttribute("href", "/app/tools#lbo");
-    expect(within(fin).getByRole("button", { name: "Tight" })).toHaveClass("jargon");
+    expect(within(fin).getByRole("button", { name: "Strained" })).toHaveClass("jargon");
   });
 
   it("renders the section ids in document order inside main and the DisclosureLine last with the B.8 sentence", async () => {

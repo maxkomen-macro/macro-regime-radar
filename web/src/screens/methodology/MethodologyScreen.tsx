@@ -483,7 +483,7 @@ export default function MethodologyScreen() {
               <div style={eyebrowStyle}>Credit states and transitions</div>
               <p style={{ ...prose, fontSize: "var(--fs-body-s)", marginTop: 6 }}>
                 ICE BofA option-adjusted spread indices (FRED BAMLH0A0HYM2, BAMLC0A0CM, and the BB / B / CCC ladders)
-                classified into Normal, Tight, Stressed and Crisis by fixed bps rules; percentiles since 1996; 3- and
+                classified into Normal, Strained (IG above 150 bps; stored as Tight), Stressed and Crisis by fixed bps rules; percentiles since 1996; 3- and
                 6-month transition matrices counted from monthly states. CCC vs the distress line is CCC OAS as a
                 percent of 1,000 bps; above 100% means past the line, not a share of issuers.{" "}
                 <ModuleLink to="/app/credit">Credit →</ModuleLink>
@@ -600,7 +600,7 @@ export default function MethodologyScreen() {
                   <Tag tone="neg" size="sm">Triggered</Tag>
                 </span>
                 <span>Alerts: Informational · Watch · Risk. Market read: Risk-On · Risk-Off · Mixed. Model vs market: Aligned · Diverges.</span>
-                <span>Credit states: Normal · Tight · Stressed · Crisis (HY / IG bps ladders on the Credit tab).</span>
+                <span>Credit states: Normal · Strained · Stressed · Crisis (HY / IG bps ladders on the Credit tab).</span>
                 <span>News significance 1–5: ≥ 4.5 critical · ≥ 3.5 high impact · ≥ 2.5 notable · below routine.</span>
               </div>
             </Card>

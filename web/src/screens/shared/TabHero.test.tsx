@@ -130,10 +130,10 @@ describe("TabHero (checklist 02 B.1)", () => {
 
   it("footnote items are joined with an aria-hidden separator", () => {
     renderWithProviders(
-      <TabHero eyebrow="Current regime" headline="Goldilocks" footnote={["Macro regime for Jul 2026 (2 months old)", "Model confidence: Medium (50%)", "Updated Sep 09, 2026"]} freshness={FRESHNESS} note="Prices are context, not the tape." />,
+      <TabHero eyebrow="Current regime" headline="Goldilocks" footnote={["Macro regime for Jul 2026 (2 months old)", "Classifier confidence: Medium (50%)", "Updated Sep 09, 2026"]} freshness={FRESHNESS} note="Prices are context, not the tape." />,
     );
     const hero = section();
-    expect(hero.textContent).toMatch(/Macro regime for Jul 2026 \(2 months old\)\s*•\s*Model confidence: Medium \(50%\)\s*•\s*Updated Sep 09, 2026/);
+    expect(hero.textContent).toMatch(/Macro regime for Jul 2026 \(2 months old\)\s*•\s*Classifier confidence: Medium \(50%\)\s*•\s*Updated Sep 09, 2026/);
     const separators = [...hero.querySelectorAll("[aria-hidden='true']")].filter((s) => s.textContent?.trim() === "•");
     expect(separators).toHaveLength(2);
     // Freshness chips follow (DeskRead's FreshnessChip carries a "Noun: Word" title), then the note.

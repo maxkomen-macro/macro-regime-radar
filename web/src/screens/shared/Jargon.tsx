@@ -10,7 +10,7 @@ const DEFS: Record<string, string> = {
   "model odds":
     "The classifier's odds for each regime: a strength score from the two trends, not a fitted probability. The four sum to 100%, and the label's odds lead by construction.",
   conviction:
-    "How firmly the model holds its top call — separate from the odds themselves. Low conviction with close odds means the read could flip on one data print.",
+    "How firmly the regime classifier holds its top call — separate from the odds themselves. Low conviction with close odds means the read could flip on one data print.",
   "2s10s":
     "The 10-year Treasury yield minus the 2-year. Below zero (\"inverted\") has preceded most US recessions.",
   bps: "Basis points — hundredths of a percent. 100 bps = 1.00%.",
@@ -53,8 +53,8 @@ const DEFS: Record<string, string> = {
     "A bucket of historical months sharing one condition — a signal being triggered, or the market sitting in one regime.",
   tenor: "A maturity point on the yield curve — the 2Y and 10Y are the stored tenors.",
   IG: "Investment grade: bonds rated BBB− or better. Their spread is the calm end of the credit market.",
-  Tight:
-    "IG spreads above 150 bps: financing strain. The name means tight financing conditions, not tight spreads; it is a worse state than Normal, with high yield still at or under 400 bps.",
+  Strained:
+    "IG spreads above 150 bps with high yield still at or under 400 bps: investment-grade borrowers paying up, a worse state than Normal and milder than Stressed.",
   drawdown:
     "Peak-to-trough loss. A −50% drawdown needs a +100% recovery to get back to even.",
   "efficient frontier":

@@ -43,6 +43,7 @@ import SpreadMonitor from "./SpreadMonitor";
 import QualityLadder from "./QualityLadder";
 import CreditStateOdds from "./CreditStateOdds";
 import FinancingConditions from "./FinancingConditions";
+import { creditStateName } from "./state-name";
 
 /* ── small shared bits ─────────────────────────────────────────────────── */
 
@@ -286,7 +287,7 @@ export default function CreditScreen() {
     },
     {
       id: "stay3",
-      label: m ? `Stays ${m.credit_label} · 3m` : "Stay odds · 3m",
+      label: m ? `Stays ${creditStateName(m.credit_label)} · 3m` : "Stay odds · 3m",
       value: val((x) =>
         stay3 != null ? `${fmtProb(stay3)} of past months` : Object.keys(x.transition_3m ?? {}).length ? DASH : "not enough monthly history (needs 60 months)",
       ),
@@ -348,7 +349,7 @@ export default function CreditScreen() {
       {/* ── source line ──────────────────────────────────────────────── */}
       <DisclosureLine>
         ICE BofA option-adjusted spread indices via FRED, monthly observations · classification checks rules top-down (Crisis, then
-        Stressed, then Tight, else Normal) · transition odds are empirical frequencies from stored monthly states · classification and
+        Stressed, then Strained, else Normal) · transition odds are empirical frequencies from stored monthly states · classification and
         transition odds computed by the same analytics module the memo reads.
       </DisclosureLine>
     </div>

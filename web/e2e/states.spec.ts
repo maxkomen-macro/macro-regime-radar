@@ -562,7 +562,7 @@ const EMPTY_CELLS: EmptyCell[] = [
       // matrix row itself now reads "No history" (transition_obs_3m/_6m are 0).
       await expect(section(page, "credit-state-odds")).toContainText("No history", { timeout: 20_000 });
       await section(page, "credit-state-odds").getByRole("button", { name: /Details/ }).click();
-      await expect(section(page, "credit-state-odds")).toContainText("The Tight state has never occurred since 1996; its row reads No history, not zero risk.", { timeout: 20_000 }); // CreditStateOdds.tsx (the row now prints "No history")
+      await expect(section(page, "credit-state-odds")).toContainText("The Strained state has never occurred since 1996; its row reads No history, not zero risk.", { timeout: 20_000 }); // CreditStateOdds.tsx (the row now prints "No history")
     },
   },
   {
@@ -653,7 +653,7 @@ const STALE_CELLS: StaleCell[] = [
       // A3: the chip reads the ICE BofA series' served states (the weakest one's §5 word), marked stale.
       await expect(chip(page, "credit-hero", "ICE BofA via FRED")).toHaveAttribute("title", startsWith(`ICE BofA via FRED: ${STALE_CREDIT_WORD}.`), { timeout: 20_000 });
       await expect(chip(page, "credit-hero", "ICE BofA via FRED")).toHaveAttribute("data-stale", "true");
-      await expect(page.locator("main h1")).toHaveText(/^(?:Normal|Tight|Stressed|Crisis)$/);
+      await expect(page.locator("main h1")).toHaveText(/^(?:Normal|Strained|Stressed|Crisis)$/);
       await expect(section(page, "credit-summary")).not.toContainText(NOTE_ERROR);
     },
   },

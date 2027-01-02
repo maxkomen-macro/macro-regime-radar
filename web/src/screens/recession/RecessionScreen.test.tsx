@@ -162,7 +162,9 @@ const CARD_COEF_LINES = [
 ];
 const CURVE_CARD_CAPTION = "The 10Y–2Y spread holds at +33 bps (0.33%), the 33rd percentile of 30 years. An inverted curve has preceded most US recessions.";
 const CURVE_CAPTION = "Below the dashed zero line the curve is inverted: short money costs more than long money, which only happens when markets expect cuts ahead. Every shaded recession was preceded by a dip below zero.";
-const NOT_STORED = "Not stored: 1M · 3M · 6M · 1Y · 5Y · 30Y. The model reads the daily FRED 2Y and 10Y series only; other tenors are outside its inputs by design.";
+/** Site audit 2026-12-01 #12: the tile says what it reads and where the rest of the curve is, never "Not stored" for
+ * yields the site stores (Desk › Macro's curve, the header's 30Y). */
+const TENOR_NOTE = "This monitor reads the daily FRED 2Y and 10Y. The 3-month, 5-year and 30-year yields are on the Desk › Macro yield curve.";
 const SHAPE_CAPTION = "Two stored tenors: 2Y at 4.63% and 10Y at 4.96%, a +33 bps upward slope.";
 /** The pre-X3 disclosure title, kept as the panel's lead line. */
 const SENS_LEAD = "Move the model's five inputs and watch 11.6% respond.";
@@ -732,7 +734,9 @@ describe("RecessionScreen (checklist 07 E.1)", () => {
     expect(text(tile)).toContain("4.63%");
     expect(text(tile)).toContain("10Y");
     expect(text(tile)).toContain("4.96%");
-    expect(text(tile)).toContain(NOT_STORED);
+    expect(text(tile)).toContain(TENOR_NOTE);
+    expect(text(tile)).not.toContain("Not stored");
+    expect(within(tile).getByRole("link", { name: "Desk › Macro yield curve" })).toHaveAttribute("href", "/desk/macro");
     expect(text(tile)).toContain(SHAPE_CAPTION);
     expect(within(tile).getByRole("button", { name: "tenors" })).toHaveClass("jargon");
     expect(text(section).toLowerCase()).not.toContain("year ago");

@@ -119,7 +119,7 @@ describe("heroCopy (checklist 03 C.1, decision 4)", () => {
 
   it("lede is the D5 paragraph verbatim, with the dash placeholder when a trend is null", () => {
     expect(heroCopy(regime()).lede).toBe(
-      "Goldilocks means industrial production rising while the CPI level falls over the last three monthly readings: the equity-friendly quadrant. The call rests on a growth trend of +0.31 and an inflation trend of -0.42; model confidence of 47% is a separate reading of how firmly the classifier holds the call.",
+      "Goldilocks means industrial production rising while the CPI level falls over the last three monthly readings: the equity-friendly quadrant. The call rests on a growth trend of +0.31 and an inflation trend of -0.42; classifier confidence of 47% is a separate reading of how firmly the classifier holds the call.",
     );
     expect(heroCopy(regime({ label: "Overheating", ...odds(0.2, 0.55, 0.15, 0.1) })).lede).toMatch(
       /^Overheating means industrial production and the CPI level both rising over the last three monthly readings: real assets lead, duration suffers\. The call rests on/,
@@ -133,13 +133,13 @@ describe("heroCopy (checklist 03 C.1, decision 4)", () => {
 
   it("footnote carries the regime month and the model-confidence word (Iteration 1 step 6: no browser-counted age; the Macro chip carries the served state)", () => {
     const copy = heroCopy(regime());
-    expect(copy.footnote).toEqual(["Macro regime for Sep 2026", "Model confidence: Medium (47%)"]);
+    expect(copy.footnote).toEqual(["Macro regime for Sep 2026", "Classifier confidence: Medium (47%)"]);
     expect(heroCopy(regime({ date: "2026-07-01" })).footnote[0]).toBe("Macro regime for Jul 2026");
     expect(copy.footnote.join(" ")).not.toMatch(/\bold\)/);
     // convictionWord thresholds: High at 0.6, Medium at 0.4, Low below.
-    expect(heroCopy(regime({ confidence: 0.61 })).footnote[1]).toBe("Model confidence: High (61%)");
-    expect(heroCopy(regime({ confidence: 0.4 })).footnote[1]).toBe("Model confidence: Medium (40%)");
-    expect(heroCopy(regime({ confidence: 0.39 })).footnote[1]).toBe("Model confidence: Low (39%)");
+    expect(heroCopy(regime({ confidence: 0.61 })).footnote[1]).toBe("Classifier confidence: High (61%)");
+    expect(heroCopy(regime({ confidence: 0.4 })).footnote[1]).toBe("Classifier confidence: Medium (40%)");
+    expect(heroCopy(regime({ confidence: 0.39 })).footnote[1]).toBe("Classifier confidence: Low (39%)");
   });
 
   it("pill tone and glow follow the regime: mint, amber, amber, gray", () => {

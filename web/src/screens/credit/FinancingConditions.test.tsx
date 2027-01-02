@@ -97,7 +97,7 @@ const PENDING = () => new Promise<never>(() => {});
 const RULES = ["HY spread above 700 bps", "HY spread above 400 bps", "IG spread above 150 bps", "None of the above · HY 312, IG 94"];
 const CAPTION_C20 = "Fed Funds plus the high-yield spread: the rough rate a leveraged buyout pays on its debt. Pre-GFC deals borrowed near ~7.2%; the 2022 peak touched ~11.4%.";
 const GUARD = "Rate components unavailable; the all-in figure above is the stored monthly read.";
-const TIGHT_DEF = "IG spreads above 150 bps: financing strain";
+const TIGHT_DEF = "IG spreads above 150 bps with high yield still at or under 400 bps";
 
 /* ── harness ─────────────────────────────────────────────────────────────── */
 
@@ -252,7 +252,7 @@ describe("FinancingConditions (checklist 06 B.7 / E.1)", () => {
     await waitFor(() => expect(text(section())).toContain("Fed funds 4.33%"));
   });
 
-  it("the classification ladder lists Crisis, Stressed, Tight, Normal in check order with the rule texts, exactly one ← today row naming the label, and the caption", async () => {
+  it("the classification ladder lists Crisis, Stressed, Strained (stored Tight), Normal in check order with the rule texts, exactly one ← today row naming the label, and the caption", async () => {
     renderPanel();
     const rows = ladderRows();
     expect(rows).toHaveLength(4);
@@ -262,7 +262,7 @@ describe("FinancingConditions (checklist 06 B.7 / E.1)", () => {
     });
     expect(text(rows[0])).toMatch(/^Crisis/);
     expect(text(rows[1])).toMatch(/^Stressed/);
-    expect(text(rows[2])).toMatch(/^Tight/);
+    expect(text(rows[2])).toMatch(/^Strained/);
     expect(text(rows[3])).toMatch(/^Normal/);
     expect(todayRows()).toHaveLength(1);
     expect(text(todayRows()[0])).toMatch(/^Normal/);
@@ -271,7 +271,7 @@ describe("FinancingConditions (checklist 06 B.7 / E.1)", () => {
     expect((text(ladder()).match(/← today/g) ?? []).length).toBe(1);
   });
 
-  it("the ← today row follows the served label: Stressed marks the second row, Tight the third", () => {
+  it("the ← today row follows the served label: Stressed marks the second row, Tight (shown Strained) the third", () => {
     const stressed = renderPanel(metrics(STRESSED));
     expect(todayRows()).toHaveLength(1);
     expect(text(todayRows()[0])).toMatch(/^Stressed/);
@@ -280,7 +280,7 @@ describe("FinancingConditions (checklist 06 B.7 / E.1)", () => {
 
     renderPanel(metrics(TIGHT));
     expect(todayRows()).toHaveLength(1);
-    expect(text(todayRows()[0])).toMatch(/^Tight/);
+    expect(text(todayRows()[0])).toMatch(/^Strained/);
     expect(text(todayRows()[0])).toContain("IG spread above 150 bps");
     expect(text(ladderRows()[3])).toContain("None of the above · HY 372, IG 160");
   });
@@ -295,9 +295,9 @@ describe("FinancingConditions (checklist 06 B.7 / E.1)", () => {
     expect(todayRows()).toHaveLength(1);
   });
 
-  it("the ladder's Tight is a jargon affordance: focus opens the decision-3 tooltip, Escape closes it without moving focus, hover opens it too (the P6 check)", () => {
+  it("the ladder's Strained is a jargon affordance: focus opens the decision-3 tooltip, Escape closes it without moving focus, hover opens it too (the P6 check)", () => {
     renderPanel();
-    const term = within(ladder()).getByRole("button", { name: "Tight" });
+    const term = within(ladder()).getByRole("button", { name: "Strained" });
     expect(term).toHaveClass("jargon");
     expect(within(ladder()).queryByRole("tooltip")).toBeNull();
     fireEvent.focus(term);

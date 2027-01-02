@@ -301,7 +301,7 @@ async function awaitSection(id: string): Promise<HTMLElement> {
 }
 const strip = async () => within(summary()).findByRole("button", { name: /Open the alert feed\.$/ });
 
-const LABELS_WATCH = ["Model regime", "Leading odds", "Odds", "Model confidence", "Model vs market", "Next 3 months", "Key takeaway", "What changed", "Watch", "Invalidates", "NBER recession model"];
+const LABELS_WATCH = ["Regime call", "Leading odds", "Odds", "Classifier confidence", "Model vs market", "Next 3 months", "Key takeaway", "What changed", "Watch", "Invalidates", "NBER recession model"];
 const LABELS_TRIGGERED = LABELS_WATCH.map((l) => (l === "Watch" ? "Triggered" : l));
 const KEY_LABELS = ["Fed funds", "Growth trend", "Inflation trend", "10Y Treasury", "VIX", "Yield curve 2s10s", "Recession odds"];
 const IDS_IN_ORDER = ["regime-hero", "regime-summary", "signals", "key-levels", "markets-glance", "whats-priced", "us10y", "macro-calendar", "macro-charts", "read-through"];
@@ -333,15 +333,15 @@ describe("DashboardScreen (checklist 03 E.1)", () => {
     expect(within(hero()).getByRole("heading", { level: 2 })).toHaveTextContent("A clear lead over Recession Risk at 31% of the same four-way odds.");
     const heroText = text(hero());
     expect(heroText).toContain("Goldilocks means industrial production rising while the CPI level falls over the last three monthly readings: the equity-friendly quadrant.");
-    expect(heroText).toContain("The call rests on a growth trend of +0.31 and an inflation trend of -0.42; model confidence of 47% is a separate reading of how firmly the classifier holds the call.");
+    expect(heroText).toContain("The call rests on a growth trend of +0.31 and an inflation trend of -0.42; classifier confidence of 47% is a separate reading of how firmly the classifier holds the call.");
     expect(heroText).toContain("Recession Risk here is the classifier's fourth quadrant; the NBER recession model is a separate reading, shown in the summary.");
-    expect(within(hero()).getByRole("button", { name: "model confidence" })).toHaveClass("jargon");
+    expect(within(hero()).getByRole("button", { name: "classifier confidence" })).toHaveClass("jargon");
     expect(within(hero()).getByRole("link", { name: /Explore the regime/ })).toHaveAttribute("href", "/app/regime-lab");
     expect(within(hero()).getByRole("link", { name: /View model details/ })).toHaveAttribute("href", "/app/methodology#models");
     // Iteration 1 step 6 (A3): the month without a browser-counted age; the Macro chip carries the served state.
     expect(heroText).toContain("Macro regime for Sep 2026");
     expect(heroText).not.toMatch(/Macro regime for Sep 2026 \(/);
-    expect(heroText).toContain("Model confidence: Medium (47%)");
+    expect(heroText).toContain("Classifier confidence: Medium (47%)");
     // The pill is the only place the hero's prose prints the dominant figure.
     // Iteration 2 F1 gives the chart its own numbers by design - the legend
     // carries each regime's latest value and the marker labels the called
@@ -399,7 +399,7 @@ describe("DashboardScreen (checklist 03 E.1)", () => {
     expect(within(summary()).getByRole("heading", { level: 2 })).toHaveTextContent("Model & market summary");
     await waitFor(() => expect(dts()).toEqual(LABELS_WATCH));
     expect(text(ddFor("Leading odds"))).toBe("58%");
-    expect(text(ddFor("Model confidence"))).toBe("Medium (47%)");
+    expect(text(ddFor("Classifier confidence"))).toBe("Medium (47%)");
     expect(text(ddFor("Odds"))).toContain("GL 58%");
     expect(ddFor("Odds").querySelector(".mrr-odds")).not.toBeNull();
     // fix/site-audit D-b: the Model & market summary's four odds carry the rounding note.
@@ -473,11 +473,11 @@ describe("DashboardScreen (checklist 03 E.1)", () => {
     expect(text(ddFor("Watch"))).not.toContain("clear");
   });
 
-  it("Model regime is a link to /app/regime-lab", async () => {
+  it("Regime call is a link to /app/regime-lab", async () => {
     renderDashboard();
     await awaitHero();
-    await waitFor(() => expect(dts()).toContain("Model regime"));
-    const link = within(ddFor("Model regime")).getByRole("link", { name: "Goldilocks" });
+    await waitFor(() => expect(dts()).toContain("Regime call"));
+    const link = within(ddFor("Regime call")).getByRole("link", { name: "Goldilocks" });
     expect(link).toHaveAttribute("href", "/app/regime-lab");
   });
 
