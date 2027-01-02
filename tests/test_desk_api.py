@@ -615,6 +615,8 @@ ROUTES: dict[tuple[str, str], tuple[str, int, dict | Callable[[TestClient], dict
     ("GET", "/api/regime/scenarios"): ("/api/regime/scenarios", 200, None),
     ("GET", "/api/lbo/defaults"): ("/api/lbo/defaults", 200, None),
     ("GET", "/api/allocation"): ("/api/allocation", 200, None),  # the copy keeps asset_prices
+    # the Markets sector heatmap: a copy without the sector ETFs answers each one null with its reason
+    ("GET", "/api/sectors"): ("/api/sectors", 200, None),
     # calculators over stored data
     ("POST", "/api/regime/scenario"): ("/api/regime/scenario", 200, {"scenario_key": "rate_shock"}),
     # the served model's own feature keys (curve_ebp's or the all-FRED curve_baa's), read at sweep time

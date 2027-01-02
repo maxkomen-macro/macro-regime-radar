@@ -135,4 +135,15 @@ describe("marketsHero (checklist 05 C.1)", () => {
     expect(JSON.stringify(input)).toBe(before);
     expect(Object.keys(a).sort()).toEqual(["basis", "glow", "headline", "pill", "pillTone"]);
   });
+  it("eleven sectors (Max, 2026-12-07): the same quarter rungs over eleven, and the basis names the eleven SPDR sector ETFs", () => {
+    const reads = (up: number) =>
+      Array.from({ length: 11 }, (_, k) => ({ symbol: `S${k}`, name: `Sector ${k}`, ret: k < up ? 0.4 : -0.4 }));
+    expect(marketsHero(reads(9), "2026-09-18", "eleven")).toMatchObject({ headline: "Risk-on", pill: "9 of 11 sectors up" });
+    expect(marketsHero(reads(8), "2026-09-18", "eleven")).toMatchObject({ headline: "Mixed", pill: "8 of 11 sectors up" });
+    expect(marketsHero(reads(3), "2026-09-18", "eleven").headline).toBe("Mixed");
+    expect(marketsHero(reads(2), "2026-09-18", "eleven")).toMatchObject({ headline: "Risk-off", pill: "2 of 11 sectors up" });
+    expect(marketsHero(reads(5), "2026-09-18", "eleven").basis).toBe(
+      "Headline and pill read the one-day moves of the eleven SPDR sector ETFs at the Sep 18, 2026 close; the session sentence is the live tape.",
+    );
+  });
 });

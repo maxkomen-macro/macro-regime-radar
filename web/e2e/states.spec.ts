@@ -520,7 +520,11 @@ const EMPTY_CELLS: EmptyCell[] = [
   {
     key: "markets-daily",
     def: byTab("markets"),
-    prepare: (page) => emptyEndpoint(page, "/api/market/daily", []),
+    // The eleven sector ETFs (/api/sectors) emptied too, so the heatmap and the hero fall back to the tape's four.
+    prepare: async (page) => {
+      await emptyEndpoint(page, "/api/market/daily", []);
+      await emptyEndpoint(page, "/api/sectors", { as_of: null, source: "asset_prices", providers: [], sectors: [] });
+    },
     check: async (page) => {
       await expect(section(page, "markets-hero")).toContainText("No sector closes on file yet.", { timeout: 20_000 }); // MarketsScreen.tsx:599
       const tiles = section(page, "sector-heatmap").locator("[style*='var(--r-tile)']");
